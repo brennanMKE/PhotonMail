@@ -43,31 +43,21 @@ package struct MIMEParameters: Sendable {
 
     /// The value of `parameter` as text. For showing only: undecodable bytes are replaced, and it
     /// can contain control characters and direction marks.
+    ///
+    /// Without a character set, encoded words are decoded. RFC 2047 forbids them in parameters, but
+    /// they are common in file names.
     package func text(of parameter: MIMEParameter) -> String {
-        // #0018 plugs in here, and only here:
-        // - convert `value` from `charset` with its converter, which knows more character sets;
-        // - when `charset` is nil, decode encoded words. RFC 2047 forbids them in parameters, but
-        //   they are common in file names.
-        // ``AttachmentName`` cleans the result, so it must stay the last step.
-        Self.convert(parameter.value, from: parameter.charset, in: bytes)
-    }
-
-    /// Knows ISO-8859-1 and UTF-8, which includes US-ASCII. Anything else is read as UTF-8.
-    private static func convert(_ value: ByteView, from charset: ByteView?, in bytes: ByteBuffer) -> String {
-        guard let charset, charset.equalsCaseInsensitive("iso-8859-1", in: bytes) else { return value.string(in: bytes) }
-        var output = ByteBuffer()
-        bytes.withSpan(of: value) { span in
-            for index in span.indices {
-                let byte = span[index]
-                if byte < 0x80 {
-                    output.append(byte)
-                } else {
-                    output.append(0xC0 | byte >> 6)
-                    output.append(0x80 | byte & 0x3F)
-                }
+        var text = ByteBuffer()
+        bytes.withSpan(of: parameter.value) { value in
+            guard let name = parameter.charset else {
+                EncodedWords.decode(value, into: &text)
+                return
             }
+            var converter = CharsetConverter(from: bytes.withSpan(of: name) { Charset(name: $0) })
+            converter.convert(value, into: &text)
+            converter.finish(into: &text)
         }
-        return output.readableView.string(in: output)
+        return text.readableView.string(in: text)
     }
 
     // MARK: Parsing

@@ -68,7 +68,7 @@ private func name(_ type: ContentType) -> String { type.type.string(in: type.byt
         ("a/b; c; =d; \"e\"=f; g=h", ["g=h"]),
         ("a/b; c=; d=e", ["c=", "d=e"]),
         ("a/b/c; d=e", ["d=e"]),
-        ("a/b; c=d\0", ["c=d\0"]),
+        ("a/b; c=d\0", ["c=d\u{FFFD}"]),
     ])
     func malformedParametersAreReadAndDoubtful(value: String, parameters: [String]) throws {
         let result = try contentType(value)
@@ -169,14 +169,13 @@ private func name(_ type: ContentType) -> String { type.type.string(in: type.byt
         #expect(result.isDoubtful)
     }
 
-    /// The bytes and the character set's name stay available for #0018.
-    @Test func unknownCharacterSetKeepsTheBytes() throws {
+    @Test func bytesAndCharacterSetStayAvailable() throws {
         let parameters = try contentType("a/b; n*=Shift_JIS'ja'%83%65").parameters
         let parameter = try #require(parameters.first(named: "N"))
         #expect(parameter.charset?.string(in: parameters.bytes) == "Shift_JIS")
         #expect(parameter.language?.string(in: parameters.bytes) == "ja")
         #expect(parameters.bytes.withSpan(of: parameter.value) { span in span.indices.map { span[$0] } } == [0x83, 0x65])
-        #expect(parameters.text(of: parameter) == "\u{FFFD}e")
+        #expect(parameters.text(of: parameter) == "\u{30C6}")
     }
 
     @Test func limitsAreExact() throws {
@@ -346,12 +345,27 @@ private func name(_ type: ContentType) -> String { type.type.string(in: type.byt
         #expect(try AttachmentName(disposition: nil, type: contentType("a/b")) == nil)
     }
 
-    /// Accepted but not decoded until #0018 is connected in ``MIMEParameters/text(of:)``.
-    @Test func encodedWordsAreKeptAsSent() throws {
-        for value in ["\"=?utf-8?Q?caf=C3=A9.txt?=\"", "=?utf-8?Q?caf=C3=A9.txt?="] {
-            let name = try #require(try AttachmentName(disposition: disposition("attachment; filename=" + value), type: contentType("a/b")))
-            #expect(name.original == "=?utf-8?Q?caf=C3=A9.txt?=")
-            #expect(name.forSaving == "=_utf-8_Q_caf=C3=A9.txt_=")
+    @Test(arguments: [
+        ("\"=?utf-8?Q?caf=C3=A9.txt?=\"", "caf\u{E9}.txt"), ("=?utf-8?Q?caf=C3=A9.txt?=", "caf\u{E9}.txt"),
+        ("\"=?iso-8859-1?Q?caf=E9?= =?utf-8?B?LnR4dA==?=\"", "caf\u{E9}.txt"),
+        // Decoding must not bring back what cleaning removes.
+        ("\"=?utf-8?B?Li4vLi4vZXZpbC5zaA==?=\"", "evil.sh"),            // ../../evil.sh
+        ("\"=?utf-8?Q?a=00=0D=0Ab=E2=80=AEtxt.exe?=\"", "a\u{FFFD}\u{FFFD}\u{FFFD}btxt.exe"),
+    ])
+    func encodedWordsAreDecodedBeforeCleaning(value: String, forSaving: String) throws {
+        let name = try #require(try AttachmentName(disposition: disposition("attachment; filename=" + value), type: contentType("a/b")))
+        #expect(name.forSaving == forSaving)
+    }
+
+    @Test func extendedNamesUseTheirCharacterSet() throws {
+        for (value, expected) in [
+            ("windows-1252''%80.txt", "\u{20AC}.txt"), ("shift_jis''%93%FA%96%7B.txt", "\u{65E5}\u{672C}.txt"),
+            // Percent encoding is the only encoding here, so this isn't an encoded word.
+            ("utf-8''%3D%3Futf-8%3FQ%3Fa%3F%3D", "=_utf-8_Q_a_="),
+            ("utf-8''%2E%2E%2Fx", "x"),
+        ] {
+            let name = try #require(try AttachmentName(disposition: disposition("attachment; filename*=" + value), type: contentType("a/b")))
+            #expect(name.forSaving == expected)
         }
     }
 }
