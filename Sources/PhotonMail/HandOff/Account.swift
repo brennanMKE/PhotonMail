@@ -1,0 +1,322 @@
+import HTTPCore
+
+/// An accepted command.
+struct Operation<Command: MailCommand>: Sendable {
+    let id: OperationID
+    let agent: Agent
+    let command: Command
+}
+
+/// What a request puts in an account's queue.
+enum AccountRequest<Command: MailCommand, Reply: MailReply>: Sendable {
+    case perform(Operation<Command>)
+    case subscribe(Subscriber<Reply>)
+}
+
+/// One account's queue and results, shared by requests and the task that does the work.
+final class Account<Worker: MailWorker, C: Clock>: Sendable where C.Duration == Duration {
+    typealias Request = AccountRequest<Worker.Command, Worker.Reply>
+    typealias Outcome = MailOutcome<Worker.Reply>
+
+    let store: ResultStore<Worker.Command, Worker.Reply, C.Instant>
+    fileprivate let queue: BoundedAsyncQueue<Request>
+    fileprivate let worker: Worker
+    fileprivate let limits: HandOffLimits
+    fileprivate let clock: C
+    fileprivate let isTokenValid: @Sendable (Agent) async -> Bool
+
+    init(worker: Worker, limits: HandOffLimits, clock: C, isTokenValid: @escaping @Sendable (Agent) async -> Bool) {
+        self.worker = worker
+        self.limits = limits
+        self.clock = clock
+        self.isTokenValid = isTokenValid
+        store = ResultStore(limits: limits)
+        queue = BoundedAsyncQueue(capacity: limits.places)
+    }
+
+    // MARK: Called by requests
+
+    /// Takes the two locks one after the other, never together.
+    func add(_ request: Request, for agent: AgentID) throws(HandOffRefusal) {
+        try store.takePlace(for: agent)
+        // Everything in the queue has a place, and there are as many places as the queue holds. So
+        // it can't be full, and `false` means that it was closed since the line above.
+        guard queue.trySend(request) else {
+            store.releasePlace(of: agent)
+            throw .closed
+        }
+    }
+
+    func outcome(of id: OperationID, for agent: AgentID) -> Outcome? {
+        store.outcome(of: id, for: agent, now: clock.now)
+    }
+
+    func close() {
+        store.close()
+        queue.finish()
+    }
+
+    // MARK: The account's task
+
+    func run() async {
+        guard store.open() else { return }
+        await withTaskGroup(of: Step<Worker>.self) { group in
+            var state = AccountState(account: self)
+            state.start(in: &group)
+            while !state.hasEnded, let step = await group.next() { state.handle(step, in: &group) }
+            // What is left only waits: for time to pass, a token check, or a subscriber to leave.
+            group.cancelAll()
+        }
+    }
+
+    fileprivate func carryOut(_ operation: Operation<Worker.Command>, unless stopped: BoundedAsyncQueue<Void>) async -> Outcome {
+        guard operation.command.isRead else { return await carryOut(operation) }
+        return await withTaskGroup(of: Outcome?.self) { group in
+            group.addTask { await self.carryOut(operation) }
+            group.addTask {
+                _ = await stopped.next()
+                return nil
+            }
+            var outcome = await group.next() ?? nil
+            group.cancelAll()
+            while let next = await group.next() { outcome = outcome ?? next }
+            return outcome ?? .notDone(.nobodyWaiting)
+        }
+    }
+
+    private func carryOut(_ operation: Operation<Worker.Command>) async -> Outcome {
+        let isValid = await isTokenValid(operation.agent)
+        // First, because a check that was cancelled may answer anything.
+        if Task.isCancelled { return .notDone(.shuttingDown) }
+        guard isValid else { return .notDone(.tokenRefused) }
+        do {
+            let reply = try await worker.perform(operation.command, as: operation.id, for: operation.agent)
+            return reply.byteCount <= limits.replyBytes ? .done(reply) : .doneReplyTooLarge
+        } catch {
+            switch error {
+            case .refused(let reason): return .notDone(.refused(reason))
+            case .failed(let reason): return .failed(reason)
+            }
+        }
+    }
+}
+
+/// Something the account's task waited for.
+private enum Step<Worker: MailWorker>: Sendable {
+    /// A request arrived, or `nil` if the queue is closed.
+    case request(AccountRequest<Worker.Command, Worker.Reply>?)
+    case finished(MailOutcome<Worker.Reply>)
+    case checkedStream(Int, isValid: Bool)
+    case streamEnded(Int)
+    case resultsExpired
+}
+
+/// Everything the account's task knows. Only that task touches it, so it needs no lock.
+private struct AccountState<Worker: MailWorker, C: Clock> where C.Duration == Duration {
+    typealias Command = Worker.Command
+    typealias Outcome = MailOutcome<Worker.Reply>
+    typealias Event = MailEvent<Worker.Reply>
+    typealias Tasks = TaskGroup<Step<Worker>>
+
+    private struct Running {
+        let operation: Operation<Command>
+        let stop = BoundedAsyncQueue<Void>(capacity: 1)
+        /// It was stopped and its outcome reported, but the worker hasn't returned yet.
+        var isAbandoned = false
+    }
+
+    private struct Stream {
+        let subscriber: Subscriber<Worker.Reply>
+        var isOpen = false
+    }
+
+    private let account: Account<Worker, C>
+    private var store: ResultStore<Command, Worker.Reply, C.Instant> { account.store }
+    /// Each holds a place, so there are at most `limits.places`.
+    private var waiting: [Operation<Command>] = []
+    private var running: Running?
+    private var streams: [Int: Stream] = [:]
+    private var lastStream = 0
+    private var hasResults = false
+    private var isTimerSet = false
+    private var isClosing = false
+
+    init(account: Account<Worker, C>) { self.account = account }
+
+    var hasEnded: Bool { isClosing && running == nil }
+
+    func start(in tasks: inout Tasks) { waitForRequest(in: &tasks) }
+
+    mutating func handle(_ step: Step<Worker>, in tasks: inout Tasks) {
+        switch step {
+        case .request(let request):
+            if let request { receive(request, in: &tasks) }
+            if request != nil, store.isOpen {
+                waitForRequest(in: &tasks)
+            } else {
+                shutDown(in: &tasks)
+            }
+        case .finished(let outcome):
+            guard let ended = running else { break }
+            running = nil
+            if !ended.isAbandoned { report(outcome, of: ended.operation) }
+        case .checkedStream(let number, let isValid):
+            guard let subscriber = streams[number]?.subscriber else { break }
+            if isValid {
+                streams[number]?.isOpen = true
+                _ = subscriber.events.trySend(.opened)
+            } else {
+                _ = subscriber.events.trySend(.refused(.tokenRefused))
+                endStream(number)
+            }
+        case .streamEnded(let number):
+            endStream(number)
+        case .resultsExpired:
+            isTimerSet = false
+            hasResults = store.removeExpired(now: account.clock.now)
+        }
+        startNext(in: &tasks)
+        if hasResults, !isTimerSet { setTimer(in: &tasks) }
+    }
+
+    private func waitForRequest(in tasks: inout Tasks) {
+        tasks.addTask { [queue = account.queue] in .request(await queue.next()) }
+    }
+
+    /// One timer frees the memory of expired results, and none runs while there are no results. It
+    /// wakes once per lifetime at most, so a result may stay in memory for up to two, but nobody
+    /// can fetch it after one.
+    private mutating func setTimer(in tasks: inout Tasks) {
+        isTimerSet = true
+        let instant = account.clock.now.advanced(by: account.limits.resultLifetime)
+        tasks.addTask { [clock = account.clock] in
+            try? await clock.sleep(until: instant, tolerance: nil)
+            return .resultsExpired
+        }
+    }
+
+    // MARK: Commands
+
+    private mutating func receive(_ request: Account<Worker, C>.Request, in tasks: inout Tasks) {
+        switch request {
+        case .subscribe(let subscriber):
+            store.releasePlace(of: subscriber.agent.id)
+            addStream(subscriber, in: &tasks)
+        case .perform(let operation):
+            if isNew(operation) {
+                waiting.append(operation)
+            } else {
+                store.releasePlace(of: operation.agent.id)
+            }
+        }
+    }
+
+    /// Whether to carry out `operation`. If its key was used before, answers it instead.
+    private func isNew(_ operation: Operation<Command>) -> Bool {
+        let first: Command
+        var outcome: Outcome?
+        if let running, !running.isAbandoned, running.operation.id == operation.id {
+            first = running.operation.command
+        } else if let same = waiting.first(where: { $0.id == operation.id }) {
+            first = same.command
+        } else if let entry = store.entry(operation.id, now: account.clock.now), entry.outcome.isFinal {
+            first = entry.command
+            outcome = entry.outcome
+        } else {
+            return true
+        }
+        if first != operation.command {
+            send(.keyReused(operation.id), to: operation.agent.id)
+        } else if let outcome {
+            send(.finished(operation.id, outcome), to: operation.agent.id)
+        }
+        return false
+    }
+
+    private mutating func startNext(in tasks: inout Tasks) {
+        guard running == nil, !waiting.isEmpty, store.isOpen else { return }
+        let next = Running(operation: waiting.removeFirst())
+        running = next
+        store.releasePlace(of: next.operation.agent.id)
+        tasks.addTask { [account] in .finished(await account.carryOut(next.operation, unless: next.stop)) }
+    }
+
+    /// Keeps the outcome before sending it, so an agent that hears of it can fetch it.
+    private mutating func report(_ outcome: Outcome, of operation: Operation<Command>) {
+        let expires = account.clock.now.advanced(by: account.limits.resultLifetime)
+        store.keep(outcome, of: operation.command, as: operation.id, for: operation.agent.id, until: expires)
+        hasResults = true
+        send(.finished(operation.id, outcome), to: operation.agent.id)
+    }
+
+    /// Stops the reads of `agent`, or of everyone.
+    private mutating func stopReads(of agent: AgentID?, because reason: Outcome.Reason) {
+        func isUnwanted(_ operation: Operation<Command>) -> Bool {
+            operation.command.isRead && (agent == nil || operation.agent.id == agent)
+        }
+        var stopped = waiting.filter(isUnwanted)
+        waiting.removeAll(where: isUnwanted)
+        for operation in stopped { store.releasePlace(of: operation.agent.id) }
+        if let current = running, !current.isAbandoned, isUnwanted(current.operation) {
+            running?.isAbandoned = true
+            current.stop.finish()
+            stopped.insert(current.operation, at: 0)
+        }
+        for operation in stopped { report(.notDone(reason), of: operation) }
+    }
+
+    // MARK: Streams
+
+    private mutating func addStream(_ subscriber: Subscriber<Worker.Reply>, in tasks: inout Tasks) {
+        guard streams.values.count(where: { $0.subscriber.agent.id == subscriber.agent.id }) < account.limits.streamsPerAgent
+        else {
+            _ = subscriber.events.trySend(.refused(.tooManyStreams))
+            return subscriber.end()
+        }
+        lastStream += 1
+        let number = lastStream
+        streams[number] = Stream(subscriber: subscriber)
+        tasks.addTask { [account] in .checkedStream(number, isValid: await account.isTokenValid(subscriber.agent)) }
+        tasks.addTask {
+            await subscriber.waitUntilEnded()
+            return .streamEnded(number)
+        }
+    }
+
+    /// Never waits for an agent: a stream with no room is ended, which its own task then reports
+    /// as ``Step/streamEnded(_:)``.
+    private func send(_ event: Event, to agent: AgentID) {
+        for stream in streams.values where stream.isOpen && stream.subscriber.agent.id == agent {
+            if !stream.subscriber.events.trySend(event) { stream.subscriber.end() }
+        }
+    }
+
+    private mutating func endStream(_ number: Int) {
+        guard let subscriber = streams.removeValue(forKey: number)?.subscriber else { return }
+        subscriber.end()
+        let agent = subscriber.agent.id
+        if !streams.values.contains(where: { $0.subscriber.agent.id == agent }) {
+            stopReads(of: agent, because: .nobodyWaiting)
+        }
+    }
+
+    // MARK: Shutdown
+
+    /// Runs when no task waits on the queue. After `close`, nothing can be added to it, so nothing
+    /// is left behind.
+    private mutating func shutDown(in tasks: inout Tasks) {
+        isClosing = true
+        account.close()
+        while let request = account.queue.tryNext() { receive(request, in: &tasks) }
+        stopReads(of: nil, because: .shuttingDown)
+        let changes = waiting
+        waiting = []
+        for operation in changes {
+            store.releasePlace(of: operation.agent.id)
+            report(.notDone(.shuttingDown), of: operation)
+        }
+        // Now, not after the running change: the server waits for its connections to close.
+        for stream in streams.values { stream.subscriber.end() }
+        streams = [:]
+    }
+}
