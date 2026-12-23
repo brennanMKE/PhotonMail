@@ -1,6 +1,6 @@
 # PhotonMail
 
-PhotonMail is a dependency-free Swift 6 service that gives AI agents scoped access to a mail account over IMAP and SMTP, on macOS 15 or later first and then Linux. The design and milestone plan is `docs/PLAN.md`. Planned work, bugs, protocol conformance gaps, security problems and performance work all belong here.
+PhotonMail is Swift 6 middleware for PhotonHTTP that gives AI agents scoped access to a mail account over IMAP and SMTP, on macOS 15 or later first and then Linux. The design and milestone plan is `docs/PLAN.md`. Planned work, bugs, protocol conformance gaps, security problems and performance work all belong here.
 
 This file is the local guide for managing issues in this project. The companion Mac app (Issues.app) watches the `issues/` folder and renders the current state. Markdown files (and `project.json`) are the source of truth — there is no generated artifact or index to keep in sync.
 
@@ -303,7 +303,7 @@ The `*` matches the U+202F. Substitute the actual timestamp; if you don't know w
 
 ## Module conventions for this project
 
-Use the target names from `docs/PLAN.md` section 3: `MailCore`, `IMAP`, `SMTP`, `MailTransport`, `Policy`, `Outbox`, `AuditLog`, `AgentInterface`, `photonmail`, `MailTestSupport`. For work outside a target, use `Package`, `Tooling` or `Docs`.
+Use the target names from `docs/PLAN.md` section 3: `MailCore`, `IMAP`, `SMTP`, `MailTransport`, `Policy`, `Outbox`, `AuditLog`, `AgentInterface`, `PhotonMail`, `photonmail`, `MailTestSupport`. For work outside a target, use `Package`, `Tooling` or `Docs`.
 
 ## Milestones
 
@@ -311,7 +311,7 @@ Milestones and their goals are defined in `docs/PLAN.md` section 9. Work them in
 
 | Id | Milestone | Issues | Done when |
 |---|---|---|---|
-| M0 | Foundations | #0001–#0008 | `scripts/check.sh` passes from a clean clone, and a test drives a scripted server over the in-memory transport |
+| M0 | Foundations | #0001–#0009 | `scripts/check.sh` passes from a clean clone, a test drives a scripted server over the in-memory transport, and the middleware runs in a PhotonHTTP server |
 | M1 | Messages | not filed | Malformed fixtures never crash or exceed limits |
 | M2 | IMAP, read-only | not filed | A test proves no command that changes the mailbox can be sent |
 | M3 | Roles and agents | not filed | Every action is tested both granted and refused |
