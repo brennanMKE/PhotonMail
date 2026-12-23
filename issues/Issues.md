@@ -307,7 +307,7 @@ Use the target names from `docs/PLAN.md` section 3: `MailCore`, `IMAP`, `SMTP`, 
 
 ## Milestones
 
-Milestones and their goals are defined in `docs/PLAN.md` section 9. Work them in order; the issue number is only a filing order. Within a milestone, take the lowest-numbered `open` issue whose **Blocked by** issues are all `resolved` or `closed`. Issues for a later milestone are filed when the one before it is nearly done. A decision or spike that a later milestone can't start without is filed early, in M0. #0010, #0011 and #0014 wait for the owner's decision: an agent prepares the proposal and leaves the issue `open`. M1 may start while #0010 and #0014 wait; M2 may not.
+Milestones and their goals are defined in `docs/PLAN.md` section 9. Work them in order; the issue number is only a filing order. Within a milestone, take the lowest-numbered `open` issue whose **Blocked by** issues are all `resolved` or `closed`. Issues for a later milestone are filed when the one before it is nearly done. A decision or spike that a later milestone can't start without is filed early, in M0. #0010 and #0014 wait for the owner's decision: an agent prepares the proposal and leaves the issue `open`. M1 may start while #0010 and #0014 wait; M2 may not.
 
 | Id | Milestone | Issues | Done when |
 |---|---|---|---|

@@ -58,6 +58,41 @@ has. The two projects coordinate on design, architecture and testing.
 - A mail failure must not stop the server. An error thrown from a component's `run` shuts PhotonHTTP
   down, so PhotonMail handles its own failures and reports itself unavailable.
 
+### Mail work runs outside the request
+
+**Decided 2026-12-23:** no HTTP request waits for mail work. A request sends an event into the mail
+system and is answered at once; results come back as events.
+
+```
+request ──> check ──> bounded queue ──> mail system (tasks) ──> IMAP / SMTP
+   │                                          │
+   └── 202 and an operation ID                └──> events ──> agent's stream (SSE or WebSocket)
+```
+
+- **In.** The handler checks the connection and token, puts a command in a bounded queue without
+  waiting, and returns `202 Accepted` with an operation ID. If the queue is full or closed, it
+  returns 503. It never touches a mail connection, the ledger or an account's state.
+- **Out.** Each agent has a stream with a bounded buffer. Server-Sent Events are the default: they
+  are plain HTTP, and MCP over HTTP already answers a call with an event stream. WebSockets are for
+  interactions that need both directions on one connection.
+- **`202` means accepted, not done.** For a send it means "waiting for approval", never "sent".
+- **Lost streams.** A result stays available by operation ID for a limited time, to the same agent
+  only. Reads are cancelled when nobody wants them. An accepted change or send carries on, and an
+  agent repeating it with the same key gets the first result instead of a second action.
+- **Slow agents.** When an agent's buffer is full its stream is closed. The mail system never waits
+  for an agent.
+- **Inside.** One task owns each account's connections, and one task owns the ledger. Policy and
+  limits are checked there, so an accepted command can still be refused, with an event saying why.
+- **Threads.** Mail work is Swift tasks on Swift's own pool, which has about one thread per core.
+  PhotonMail creates no threads and no dispatch queues, and nothing blocks a pool thread. Forcing
+  the ledger to disk does block, so it uses PhotonHTTP's blocking pool. Long parsing is done in
+  pieces, so it doesn't hold a core.
+- **Shutdown.** When the server drains, new commands get 503, streams end, commands that haven't
+  started are reported as not done, and a send in progress is recorded before the task ends.
+
+What requests still share is the moment of handing over: adding to the queue takes a short lock and
+never waits. Requests for paths that aren't PhotonMail's touch none of this.
+
 Proposed targets:
 
 | Target | Job |
@@ -189,8 +224,9 @@ per message**.
 - **Sync changes only,** using UIDs and, where supported, CONDSTORE/QRESYNC.
 - **Stream large content.** Memory use must not depend on attachment size.
 - **Bounded everything.** No unbounded buffers, queues or caches.
-- **One owner per connection.** Accounts share no mutable state. The send ledger is the
-  deliberate exception: a limit on the whole service needs one owner, and sends are rare.
+- **One owner per connection.** Accounts share no mutable state. The send ledger has one owner
+  task, because a limit on the whole service needs one count. Requests never wait for either
+  (section 3).
 
 How each cost is measured is #0012. A goal without a measurement doesn't count as met.
 
@@ -251,7 +287,7 @@ Each ends with passing tests. Automated tests use scripted servers, never a real
 
 - **M0 Foundations.** Package on PhotonHTTP, bounded reader, mail connection, test support, a
   middleware skeleton with its request checks, efficiency measures, CI. Also the decisions and
-  the TLS spike that M2 can't start without (#0010, #0011, #0013, #0014).
+  the TLS spike that M2 can't start without (#0010, #0013, #0014).
 - **M1 Messages.** Parse and write headers, addresses, MIME, encoded words and charsets.
   *Done when* malformed fixtures never crash or exceed limits.
 - **M2 IMAP, read-only.** TLS, login, folders, search, partial fetch, IDLE, reconnect.
@@ -293,11 +329,8 @@ Sending comes last on purpose: roles, audit and drafts are proven before anythin
    from another package. Suggested: `photonmail` embeds PhotonHTTP's server, and other custom
    servers can add the middleware too. Mail and public sites should not share a process by default
    (section 6).
-9. **Sharing a mail connection** (before #0009, whose status flag is the first shared state; #0011).
-   Requests from several agents need the same account's IMAP connection, and sends need one ledger,
-   while PhotonHTTP forbids requests waiting on shared state. This needs the owner's approval as an
-   exception. Suggested limits: only PhotonMail's own paths, suspend and never block a thread, one
-   owner per account, bounded queues with timeouts.
+9. **Sharing a mail connection.** Decided 2026-12-23: requests don't share it. They send events
+   into the mail system and never wait for it (section 3; #0011).
 
 ## 11. Standards
 
