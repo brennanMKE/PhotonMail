@@ -208,8 +208,10 @@ It is MailBroker's best feature, but needs stored mail (section 10, decision 5).
 
 **Do differently:** keep a connection open with IDLE instead of polling every few minutes.
 
-**Overlap to settle:** MailBroker has open issues for drafting (#0039) and approved sending
-(#0040). Building both here and there would be duplicate work (section 10, decision 7).
+**Decided 2026-12-23:** PhotonMail owns drafting and approved sending, and MailBroker stays
+read-only. Its issues #0039 and #0040 are closed in favour of this plan. Two of their criteria
+carry over to M5: a sent reply threads correctly (`In-Reply-To`, `References`), and it appears in
+Sent, saved by the provider (Gmail does this) or by us with `APPEND`.
 
 ## 9. Milestones
 
@@ -249,9 +251,7 @@ Sending comes last on purpose: roles, audit and drafts are proven before anythin
    as MailBroker's is.
 6. **How agents connect** (before M3). Suggested: a Unix socket with a small MCP command in front,
    so nothing listens on the network.
-7. **MailBroker's future** (before M4). Suggested: MailBroker stays read-only, and its drafting
-   and sending issues are closed in favour of PhotonMail.
-8. **License.** PhotonHTTP uses MIT.
+7. **License.** PhotonHTTP uses MIT.
 
 ## 11. Standards
 
