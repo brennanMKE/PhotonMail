@@ -3,6 +3,11 @@
 Options for #0010, prepared 2026-12-23. **Nothing here is decided.** The answer covers decisions 1, 2, 6
 and 8 in [PLAN.md](PLAN.md) section 10.
 
+**Changed on 2026-12-23.** The owner decided that agents connect over HTTPS, from a company network or
+homelab ([PLAN.md](PLAN.md) section 10). This paper assumed agents on the same machine and a Unix
+socket. What it says about files, users and approval still holds when an agent runs on PhotonMail's
+machine.
+
 **Question.** Which user and process hold the mail password, and how does PhotonMail tell the owner
 from an agent running as the owner?
 

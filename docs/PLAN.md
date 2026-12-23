@@ -112,8 +112,8 @@ together with the other:
 
 A request also reads the map of accounts, which never changes, and its own stream, which it shares
 only with the account's task. Opening a stream is a command too, so it needs no shared table.
-Requests for paths that aren't PhotonMail's touch none of this. **The owner approved these two locks on 2026-12-23,** on PhotonMail's own paths only. Anything
-more needs a new approval. #0012 benchmarks them under contention.
+Requests for paths that aren't PhotonMail's touch none of this. **The owner approved these two locks on 2026-12-23,** on PhotonMail's own paths only. Others
+inside PhotonMail are allowed if they never block a request or its response. #0012 benchmarks them under contention.
 
 Proposed targets:
 
@@ -219,7 +219,7 @@ people it reaches. The approval screen and recipient allowlists are the protecti
 | Hostile or malformed mail | Bounds-checked parsers with limits on size, header count and nesting |
 | Credentials leaking | Never in logs, errors, audit records or agent results |
 | Interception | TLS required with certificate checks; never falls back to cleartext |
-| Agent requests from the network or a web page | Loopback or a Unix socket only by default, checked by the middleware on each request's connection (#0015); a token on every request; `Host` and `Origin` checked, which also stops DNS rebinding |
+| Requests from strangers on the network, or from a web page | HTTPS, and a token on every request (M3). Until then only this machine by default, checked by the middleware on each request's connection (#0015); `Host` and `Origin` checked, which also stops DNS rebinding |
 | Text that misleads the owner at approval, in `photonmail check` or in the audit log | Text from agents and mail is shown with control characters, terminal escapes and direction marks made visible; addresses are shown in full |
 | A flaw in a public site served by the same process | It would share memory with the mail credentials, so the default is a separate PhotonHTTP process for mail |
 
@@ -327,12 +327,31 @@ Each ends with passing tests. Automated tests use scripted servers, never a real
 
 Sending comes last on purpose: roles, audit and drafts are proven before anything can leave.
 
-## 10. Open decisions
+## 10. Decisions
+
+### Decided by the owner, 2026-12-23
+
+- **PhotonMail is its own Swift package on top of PhotonHTTP.** People run one program,
+  `photonmail`. The stock `photon` doesn't load it.
+- **Interface: HTTPS with a certificate.** A REST-like API, and MCP over HTTPS, possibly on its own
+  port. Slow work still answers `202` with an ID, and the result comes later (section 3).
+- **It runs on a company network or homelab,** so agents reach it over the network. It should work
+  well with Tailscale, which provides certificates.
+- **iCloud is not a target.** PhotonMail connects to IMAP and SMTP servers.
+- **Locks inside PhotonMail are allowed** if they never block a request or its response.
+
+This replaces the earlier suggestion of a Unix socket with nothing on the network. Until agents have
+tokens (M3), the server keeps refusing other machines unless it is configured otherwise (#0015).
+Serving HTTPS is #0025.
+
+### Open
 
 1. **How approval proves a person is there** (before M2, with decision 2; #0010). Suggested: Touch
    ID on macOS, with MailBroker's matching code and the message's recipients in the prompt. Linux
    needs its own answer, such as a separate service user.
-   Options, also for decisions 2, 6 and 8: [TRUST.md](TRUST.md). Waiting for the owner.
+   Options: [TRUST.md](TRUST.md). It assumes agents on the same machine. On a separate machine,
+   agents can't reach PhotonMail's files, so what remains is how the owner approves over the network
+   without an agent being able to. Waiting for the owner.
 2. **Where credentials live** (before M2; #0010). Suggested: a file only the service user can read
    at first, then the Keychain once releases are signed with a stable identity: it ties access to
    the code signature, so unsigned rebuilds cause prompts. Options: [TRUST.md](TRUST.md).
@@ -346,17 +365,14 @@ Sending comes last on purpose: roles, audit and drafts are proven before anythin
    Suggested: store no message bodies, only the ledger, drafts and audit log. A cache would be
    faster and allow reply tracking, but must be encrypted, as MailBroker's is.
    Options: [STORAGE.md](STORAGE.md). Waiting for the owner.
-6. **How agents connect** (before M3; part of #0010). Now HTTP through PhotonHTTP. Suggested: a Unix
-   socket with a small MCP command in front, so nothing listens on the network, with MCP over HTTP
-   on loopback as an option. Options: [TRUST.md](TRUST.md).
+6. **How agents connect.** Decided 2026-12-23: over HTTPS, see above.
 7. **License.** PhotonHTTP uses MIT.
-8. **Which program hosts it** (before M3; part of #0010). The shipped `photon` can't load middleware
-   from another package. Suggested: `photonmail` embeds PhotonHTTP's server, and other custom
-   servers can add the middleware too. Mail and public sites should not share a process by default
-   (section 6). Options: [TRUST.md](TRUST.md).
+8. **Which program hosts it.** Decided 2026-12-23: `photonmail`, see above. Mail and public sites
+   should not share a process by default (section 6).
 9. **Sharing a mail connection.** Decided 2026-12-23: requests don't share it. They send events
    into the mail system and never wait for it (section 3; #0011). The two
-   short locks at the hand-off are approved, on PhotonMail's own paths only.
+   short locks at the hand-off are approved, and others inside PhotonMail too, if they never block a
+   request.
 
 ## 11. Standards
 
