@@ -102,11 +102,11 @@ Proposed targets:
 | `SMTP` | SMTP submission state machine |
 | `MailTransport` | Mail connections over PhotonHTTP's transports: deadlines, TLS rules, send certainty |
 | `Policy` | Roles, scopes and decisions; pure functions with no I/O |
-| `Outbox` | Drafts, approvals, send limits, the send ledger |
+| `Outbox` | Drafts, approvals, send limits, the send ledger. `SMTP` imports it, never the reverse |
 | `AuditLog` | Append-only record of requests and decisions |
-| `AgentInterface` | MCP tools and agent tokens |
+| `AgentInterface` | MCP tools and agent tokens. It doesn't import `Outbox`, so it can't approve |
 | `PhotonMail` | The PhotonHTTP middleware and component that ties the rest together |
-| `photonmail` | Command line, and a server with only PhotonMail in it |
+| `PhotonMailCommand` | The `photonmail` program: command line, and a server with only PhotonMail in it. Named so because `photonmail` and `PhotonMail` collide on a case-insensitive disk |
 | `MailTestSupport` | Transport faults and scripted IMAP and SMTP servers, over PhotonHTTP's in-memory transports |
 
 ## 4. Roles

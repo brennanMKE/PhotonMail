@@ -1,0 +1,15 @@
+{
+  "originHash" : "3ff40be73751ebd9444a2dd22bfef33f7704885ee09e5b4b0b366e0bb3f02fd0",
+  "pins" : [
+    {
+      "identity" : "photonhttp",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/brennanMKE/PhotonHTTP.git",
+      "state" : {
+        "revision" : "e6324ecabe7a6b71b9193cefa8b58efe2c58f9fc",
+        "version" : "0.1.1"
+      }
+    }
+  ],
+  "version" : 3
+}

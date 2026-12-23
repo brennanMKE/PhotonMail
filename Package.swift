@@ -1,0 +1,74 @@
+// swift-tools-version: 6.4
+// Targets follow docs/PLAN.md section 3. The edges between them are part of the security design:
+// change the plan before changing them.
+
+import PackageDescription
+
+let swiftSettings: [SwiftSetting] = [
+    .enableUpcomingFeature("InternalImportsByDefault"),
+    .enableUpcomingFeature("ExistentialAny"),
+]
+
+func photon(_ product: String) -> Target.Dependency {
+    .product(name: product, package: "PhotonHTTP")
+}
+
+func library(_ name: String, _ dependencies: [Target.Dependency] = []) -> Target {
+    .target(name: name, dependencies: dependencies, swiftSettings: swiftSettings)
+}
+
+func tests(_ name: String, _ dependencies: [Target.Dependency] = []) -> Target {
+    .testTarget(
+        name: "\(name)Tests",
+        dependencies: [.target(name: name)] + dependencies,
+        swiftSettings: swiftSettings)
+}
+
+let package = Package(
+    name: "PhotonMail",
+    platforms: [.macOS(.v15)],
+    products: [
+        .library(name: "PhotonMail", targets: ["PhotonMail"]),
+        .executable(name: "photonmail", targets: ["PhotonMailCommand"]),
+    ],
+    dependencies: [
+        // HTTP/1.1 only; OpenSSL is TLS on Linux and does nothing on macOS.
+        .package(url: "https://github.com/brennanMKE/PhotonHTTP.git", exact: "0.1.1", traits: ["OpenSSL"]),
+    ],
+    targets: [
+        library("MailCore", [photon("HTTPCore")]),
+        library("MailTransport", ["MailCore", photon("HTTPCore"), photon("NetworkTransport")]),
+        library("IMAP", ["MailCore", "MailTransport"]),
+        library("Policy", ["MailCore"]),
+        library("AuditLog", ["MailCore"]),
+        library("Outbox", ["MailCore", "Policy", "AuditLog"]),
+        // Imports Outbox, never the reverse: Outbox alone can create an approved message.
+        library("SMTP", ["MailCore", "MailTransport", "Outbox"]),
+        // No Outbox here, so agent code can't reach the approval functions.
+        library("AgentInterface", ["MailCore", "Policy", photon("HTTPCore")]),
+        // The only target that connects the parts.
+        library("PhotonMail", [
+            "MailCore", "MailTransport", "IMAP", "SMTP", "Policy", "Outbox", "AuditLog", "AgentInterface",
+            photon("HTTPCore"),
+        ]),
+        // Not named "photonmail": it would collide with PhotonMail on a case-insensitive disk.
+        .executableTarget(
+            name: "PhotonMailCommand",
+            dependencies: ["PhotonMail", photon("HTTPCore"), photon("HTTP1"), photon("HTTPServer"), photon("NetworkTransport")],
+            swiftSettings: swiftSettings),
+        library("MailTestSupport", ["MailCore", "MailTransport", photon("HTTPCore"), photon("HTTPTestSupport")]),
+
+        tests("MailCore", ["MailTestSupport"]),
+        tests("MailTransport", ["MailTestSupport", photon("HTTPTestSupport")]),
+        tests("IMAP", ["MailTestSupport"]),
+        tests("Policy"),
+        tests("AuditLog"),
+        tests("Outbox"),
+        tests("SMTP", ["MailTestSupport"]),
+        tests("AgentInterface"),
+        tests("PhotonMail", ["MailTestSupport", photon("HTTP1"), photon("HTTPServer"), photon("HTTPTestSupport")]),
+        tests("PhotonMailCommand"),
+        tests("MailTestSupport", [photon("HTTPTestSupport")]),
+    ],
+    swiftLanguageModes: [.v6]
+)
