@@ -6,12 +6,17 @@ public import HTTPCore
 /// the chain and runs it. It answers requests under ``Configuration/path`` and passes all others
 /// on unchanged.
 ///
+/// It refuses requests from other machines, web pages and proxies: see ``AccessRules``. Don't put
+/// it behind a reverse proxy.
+///
 /// It has no mail features yet, only a status, a test command and the event stream that carries
 /// the command's result.
 public struct PhotonMail: HTTPMiddleware, ServerComponent {
     public struct Configuration: Sendable {
         /// PhotonMail answers this path and everything below it.
         public var path = "/mail"
+        /// Who gets an answer there. By default only programs on this machine.
+        public var access = AccessRules()
 
         public init() {}
     }
@@ -44,8 +49,10 @@ public struct PhotonMail: HTTPMiddleware, ServerComponent {
         guard Self.isValid(configuration.path) else { throw .invalidPath(configuration.path) }
         let path = Array(configuration.path.utf8)
         self.path = path
-        answer = { request, context in
-            try await service.answer(request, below: path.count, context: context)
+        answer = { [access = configuration.access] request, context in
+            // First, and the same for every reason and path, so it tells the sender nothing.
+            guard access.allow(request, from: context.connection) else { return .mail(HTTPStatus(code: 403)) }
+            return try await service.answer(request, below: path.count)
         }
         work = { await service.run(server: $0) }
     }

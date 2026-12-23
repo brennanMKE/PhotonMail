@@ -33,6 +33,18 @@ mail for a domain or relay mail for other programs.
 | Receipts | Read mail from listed senders, save attachments | See any other mail |
 | Notifier | Send to one fixed address, a few times a day | Read any mail |
 
+## Trying it
+
+```bash
+swift run photonmail serve --port 8025
+curl -N http://localhost:8025/mail/events &
+curl -d hello http://localhost:8025/mail/test
+```
+
+There is no mail in it yet: the test command only comes back as an event. PhotonMail answers
+programs on this machine only. Don't put it behind a reverse proxy, which would make every request
+look local.
+
 ## Platforms
 
 macOS 15 or later first, then Linux.

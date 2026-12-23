@@ -18,6 +18,7 @@ struct PhotonMailCommand {
     enum Command: Equatable {
         case version
         case serve(port: UInt16)
+        case serveSocket(path: String)
 
         /// Returns `nil` for arguments that aren't a command.
         init?(_ arguments: [String]) {
@@ -27,6 +28,8 @@ struct PhotonMailCommand {
             case 3 where arguments[0] == "serve" && arguments[1] == "--port":
                 guard let port = UInt16(arguments[2]) else { return nil }
                 self = .serve(port: port)
+            case 3 where arguments[0] == "serve" && arguments[1] == "--socket" && !arguments[2].isEmpty:
+                self = .serveSocket(path: arguments[2])
             default:
                 return nil
             }
@@ -34,7 +37,8 @@ struct PhotonMailCommand {
     }
 
     static let usage = """
-        usage: photonmail serve --port <port>   answer on 127.0.0.1 only; 0 picks a free port
+        usage: photonmail serve --port <port>     answer on 127.0.0.1 only; 0 picks a free port
+               photonmail serve --socket <path>   answer on a Unix socket, for this user only
                photonmail --version
         """
 
@@ -48,17 +52,25 @@ struct PhotonMailCommand {
         case .version:
             print("photonmail \(PhotonMailVersion.current)")
         case .serve(let port):
-            do { try await serve(port: port) }
-            catch {
-                fputs("photonmail: \(error)\n", stderr)
-                exit(1)
+            await serve { .byteStream(try BSDSocketListener(configuration: .init(host: "127.0.0.1", port: port))) }
+        case .serveSocket(let path):
+            await serve {
+                try SocketFolder.prepare(for: path)
+                return .byteStream(try UnixSocketListener(path: path), name: "unix")
             }
         }
     }
 
+    private static func serve(on makeListener: @Sendable () throws -> ServerListener) async {
+        do { try await serve(try makeListener()) }
+        catch {
+            fputs("photonmail: \(error)\n", stderr)
+            exit(1)
+        }
+    }
+
     /// Serves PhotonMail, and nothing else, until SIGINT or SIGTERM.
-    static func serve(port: UInt16) async throws {
-        let listener = try BSDSocketListener(configuration: .init(host: "127.0.0.1", port: port))
+    static func serve(_ listener: ServerListener) async throws {
         let mail = try PhotonMail()
         let server = Server(listeners: [listener], protocols: [HTTP1()]) {
             mail

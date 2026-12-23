@@ -23,6 +23,7 @@ private final class Marker {}
 @Test(arguments: [
     (["--version"], PhotonMailCommand.Command.version), (["serve", "--port", "0"], .serve(port: 0)),
     (["serve", "--port", "65535"], .serve(port: 65535)), (["serve", "--port", "65536"], nil), (["serve", "--port", "x"], nil),
+    (["serve", "--socket", "/a/b"], .serveSocket(path: "/a/b")), (["serve", "--socket", ""], nil),
     (["serve"], nil), ([], nil), (["--nope"], nil), (["--version", "extra"], nil),
 ] as [([String], PhotonMailCommand.Command?)])
 func readsArguments(arguments: [String], command: PhotonMailCommand.Command?) {
@@ -57,6 +58,47 @@ func readsArguments(arguments: [String], command: PhotonMailCommand.Command?) {
         #expect(text().hasSuffix("0\r\n\r\n"))
         await events.close(.normal)
         #expect(try await child.waitForExit(timeout: .seconds(5)) == 0)
+    }
+
+    @Test func servesOnAUnixSocketInAPrivateFolder() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "pm-\(UInt32.random(in: 0 ... .max))")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let path = folder.appending(path: "s").path()
+        let child = try ChildProcess(executable: program, arguments: ["serve", "--socket", path])
+        defer { child.kill() }
+        _ = try await child.waitForLine { $0.hasPrefix("listening on unix:") ? true : nil }
+        let mode = try FileManager.default.attributesOfItem(atPath: folder.path())[.posixPermissions] as? Int
+        #expect(mode == 0o700)
+
+        let client = try await BSDSocketTransport.connect(unixPath: path)
+        let request = "GET /mail/status HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+        try await client.send(ByteBuffer(bytes: request.utf8), endOfStream: false)
+        var received = ByteBuffer()
+        while try await client.receive(into: &received, maxLength: 4096) > 0 {}
+        #expect(received.readableView.string(in: received).hasPrefix("HTTP/1.1 200 "))
+        await client.close(.normal)
+
+        child.signal(SIGTERM)
+        #expect(try await child.waitForExit(timeout: .seconds(5)) == 0)
+        #expect(!FileManager.default.fileExists(atPath: path))
+    }
+
+    @Test func aFolderOthersCanOpenIsRefused() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "pm-\(UInt32.random(in: 0 ... .max))")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let path = folder.appending(path: "s").path()
+        for (mode, isAllowed) in [(0o755, false), (0o710, false), (0o701, false), (0o700, true)] {
+            try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: folder.path())
+            if isAllowed { try SocketFolder.prepare(for: path) } else {
+                #expect(throws: SocketFolder.Problem.self) { try SocketFolder.prepare(for: path) }
+            }
+        }
+        let link = folder.appending(path: "link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: folder)
+        #expect(throws: SocketFolder.Problem.self) { try SocketFolder.prepare(for: link.path() + "/s") }
+        // Belongs to root.
+        #expect(throws: SocketFolder.Problem.self) { try SocketFolder.prepare(for: "/s") }
     }
 
     @Test func aPortInUseIsReported() async throws {

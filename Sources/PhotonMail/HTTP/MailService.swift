@@ -53,7 +53,7 @@ where C.Duration == Duration, Worker.Command == TestCommand, Worker.Reply == Tes
     }
 
     /// Answers a request whose path is PhotonMail's for its first `prefix` bytes.
-    func answer(_ request: HTTPRequest, below prefix: Int, context: RequestContext) async throws -> HTTPResponse {
+    func answer(_ request: HTTPRequest, below prefix: Int) async throws -> HTTPResponse {
         let route = route(request, below: prefix)
         let allowed: HTTPMethod = if case .test = route { .post } else { .get }
         if case .unknown = route { return .mail(.notFound) }

@@ -26,9 +26,21 @@ struct Elsewhere: HTTPHandler {
     }
 }
 
+extension ConnectionInfo {
+    static func from(_ host: String) -> ConnectionInfo {
+        ConnectionInfo(
+            localAddress: TransportAddress(host: "127.0.0.1", port: 80), remoteAddress: TransportAddress(host: host, port: 50000))
+    }
+    static let loopback = from("127.0.0.1")
+}
+
 /// One HTTP/1.1 connection, read as text.
 struct TestClient {
     let transport: InMemoryTransport
+
+    init(_ listener: InMemoryListener, from info: ConnectionInfo = .loopback) async {
+        transport = await listener.connect(server: InMemoryTransport.Configuration(info: info))
+    }
 
     func send(_ method: String, _ path: String, headers: [String] = [], body: String? = nil) async throws {
         var lines = ["\(method) \(path) HTTP/1.1", "Host: localhost"] + headers
@@ -65,16 +77,21 @@ struct MailServer {
         func run(server: ServerHandle) async throws { try await mail.run(server: server) }
     }
 
-    init(limits: HandOffLimits = HandOffLimits()) throws {
+    init(limits: HandOffLimits = HandOffLimits(), access: AccessRules = AccessRules()) throws {
         let secret = try #require(OperationSecret(Array(0..<32)))
         handOff = MailHandOff(workers: [.test: worker], secret: secret, limits: limits, clock: clock, isTokenValid: { _ in true })
-        let mail = try PhotonMail(service: MailService(handOff: handOff, clock: clock))
+        var configuration = PhotonMail.Configuration()
+        configuration.access = access
+        let mail = try PhotonMail(configuration: configuration, service: MailService(handOff: handOff, clock: clock))
         server = Server(listeners: [listener], protocols: [HTTP1()], handler: MiddlewareHandler(mail: mail))
     }
 
     /// Runs the server during `body`, then shuts it down and waits for every task to end.
-    static func run(limits: HandOffLimits = HandOffLimits(), _ body: (MailServer) async throws -> Void) async throws {
-        let mail = try MailServer(limits: limits)
+    static func run(
+        limits: HandOffLimits = HandOffLimits(), access: AccessRules = AccessRules(),
+        _ body: (MailServer) async throws -> Void
+    ) async throws {
+        let mail = try MailServer(limits: limits, access: access)
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask { try await mail.server.run() }
             defer { group.cancelAll() }
@@ -88,7 +105,7 @@ struct MailServer {
         #expect(mail.clock.sleeperCount == 0)
     }
 
-    func connect() async -> TestClient { TestClient(transport: await listener.connect()) }
+    func connect(from info: ConnectionInfo = .loopback) async -> TestClient { await TestClient(listener, from: info) }
 
     /// The whole response to one request on its own connection.
     func request(_ method: String, _ path: String, headers: [String] = [], body: String? = nil) async throws -> String {
@@ -275,7 +292,7 @@ struct MailServer {
             _ = try await server.waitUntilRunning()
             var response = ""
             while !response.hasPrefix("HTTP/1.1 200 ") {
-                let client = TestClient(transport: await listener.connect())
+                let client = await TestClient(listener)
                 try await client.send("GET", "/mail/status", headers: ["Connection: close"])
                 response = try await client.read()
             }
