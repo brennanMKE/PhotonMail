@@ -236,11 +236,10 @@ Status flow: `open` → `in-progress` → `resolved`. **Never set `closed`** —
 ### Build / verify command for this project
 
 ```bash
-swift build
-swift test      # must show tests executing and a passing summary
+scripts/check.sh
 ```
 
-Once #0003 lands, `scripts/check.sh` runs both plus the project's own checks; use it instead.
+It builds, runs every test and checks the project's own rules (`scripts/check_rules.py`). It must end with `check: passed`.
 
 Automated tests use in-memory transports and scripted servers, **never a real mailbox or mail provider**.
 

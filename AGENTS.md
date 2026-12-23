@@ -34,7 +34,7 @@ simply retry. Report what happened.
 ```bash
 swift build -j 2
 swift test -j 2 --filter MailCoreTests     # while working on one target
-swift test -j 2                            # before you report back
+scripts/check.sh                           # before you report back: build, all tests, project rules
 ```
 
 - Read the output: tests must have run, not only compiled.
