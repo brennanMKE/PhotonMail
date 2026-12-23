@@ -1,6 +1,7 @@
 # PhotonMail
 
-An email service for AI agents, written in Swift. PhotonMail holds the mail account's
+An email service for AI agents, written in Swift. It runs as middleware in
+[PhotonHTTP](https://github.com/brennanMKE/PhotonHTTP). PhotonMail holds the mail account's
 credentials and connects to the provider over IMAP and SMTP. Each agent gets its own token with
 a scoped role, so it can do its job without ever having the password.
 
@@ -20,7 +21,7 @@ mail for a domain or relay mail for other programs.
   confused agent can't email 100,000 inboxes.
 - **Everything is audited.** Every agent request is recorded, including refused ones.
 - **Efficient.** The same approach as [PhotonHTTP](https://github.com/brennanMKE/PhotonHTTP):
-  Swift 6, no package dependencies, value-type protocol state machines, bytes parsed in place,
+  Swift 6, no package dependencies besides PhotonHTTP, value-type protocol state machines, bytes parsed in place,
   bounded memory and no polling where the server can push.
 
 ## Example roles

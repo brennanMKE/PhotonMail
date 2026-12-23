@@ -1,6 +1,7 @@
 # PhotonMail: initial plan
 
-PhotonMail is a local service that lets AI agents work with email through scoped roles. It holds
+PhotonMail lets AI agents work with email through scoped roles. It runs as middleware in
+[PhotonHTTP](https://github.com/brennanMKE/PhotonHTTP) and builds on that project's code. It holds
 the account credentials, speaks IMAP and SMTP to the mail provider, and enforces what each agent
 may do. This is the starting plan: names, defaults and file formats below are proposals until a
 milestone settles them.
@@ -39,20 +40,37 @@ owner ── approve / reject ────────────────�
 - The **outbox** is the only code that can reach SMTP.
 - The owner's approval channel is separate from the agent interface.
 
+### Running inside PhotonHTTP
+
+**Decided 2026-12-23:** PhotonMail is middleware in PhotonHTTP and uses what that project already
+has. The two projects coordinate on design, architecture and testing.
+
+- One value goes in the server's chain. As `HTTPMiddleware` it answers agent requests under its own
+  path and passes everything else on. As `ServerComponent` it owns the mail connections, which
+  start and stop with the server.
+- PhotonHTTP supplies the HTTP server, TLS, Unix sockets, byte buffer, transports and in-memory
+  test transports. PhotonMail doesn't write its own versions. Something missing that isn't about
+  mail is proposed to PhotonHTTP first.
+- PhotonHTTP's `docs/PRIORITY.md` applies: PhotonMail adds no cost and no shared state to requests
+  that aren't for it, and never blocks an event-loop thread.
+- A mail failure must not stop the server. An error thrown from a component's `run` shuts PhotonHTTP
+  down, so PhotonMail handles its own failures and reports itself unavailable.
+
 Proposed targets:
 
 | Target | Job |
 |---|---|
-| `MailCore` | Byte buffers, addresses, message and MIME parsing and writing |
+| `MailCore` | Bounded line and literal reading, addresses, message and MIME parsing and writing |
 | `IMAP` | IMAP client state machine |
 | `SMTP` | SMTP submission state machine |
-| `MailTransport` | TCP and TLS connections |
+| `MailTransport` | Mail connections over PhotonHTTP's transports: deadlines, TLS rules, send certainty |
 | `Policy` | Roles, scopes and decisions; pure functions with no I/O |
 | `Outbox` | Drafts, approvals, send limits, the send ledger |
 | `AuditLog` | Append-only record of requests and decisions |
 | `AgentInterface` | MCP tools and agent tokens |
-| `photonmail` | The service and command line |
-| `MailTestSupport` | In-memory transports and scripted IMAP and SMTP servers |
+| `PhotonMail` | The PhotonHTTP middleware and component that ties the rest together |
+| `photonmail` | Command line, and a server with only PhotonMail in it |
+| `MailTestSupport` | Transport faults and scripted IMAP and SMTP servers, over PhotonHTTP's in-memory transports |
 
 ## 4. Roles
 
@@ -138,6 +156,8 @@ people it reaches. The approval screen and recipient allowlists are the protecti
 | Hostile or malformed mail | Bounds-checked parsers with limits on size, header count and nesting |
 | Credentials leaking | Never in logs, errors, audit records or agent results |
 | Interception | TLS required with certificate checks; never falls back to cleartext |
+| Agent requests from the network or a web page | Loopback or a Unix socket only by default; a token on every request; `Host` and `Origin` checked, which also stops DNS rebinding |
+| A flaw in a public site served by the same process | It would share memory with the mail credentials, so the default is a separate PhotonHTTP process for mail |
 
 **The hardest one:** an agent with a shell, running as the same user as PhotonMail, can reach
 whatever that user can. A token doesn't stop it from reading PhotonMail's files or running the
@@ -175,8 +195,8 @@ per message**.
 | Typed throws | Protocol errors without existential boxes in parsers |
 | Strict concurrency | The compiler rejects accidental sharing |
 
-Conventions kept from PhotonHTTP: Swift 6 language mode, no package dependencies (system
-libraries only), Swift Testing, a reference parser with differential tests that split input at
+Conventions kept from PhotonHTTP: Swift 6 language mode, no package dependencies except
+PhotonHTTP (otherwise system libraries only), Swift Testing, a reference parser with differential tests that split input at
 every byte, and measuring before optimizing.
 
 ## 8. Ideas from MailBroker
@@ -217,7 +237,8 @@ Sent, saved by the provider (Gmail does this) or by us with `APPEND`.
 
 Each ends with passing tests. Automated tests use scripted servers, never a real mailbox.
 
-- **M0 Foundations.** Package layout, byte buffer, transport protocol, test support, CI.
+- **M0 Foundations.** Package on PhotonHTTP, bounded reader, mail connection, test support, a
+  middleware skeleton, CI.
 - **M1 Messages.** Parse and write headers, addresses, MIME, encoded words and charsets.
   *Done when* malformed fixtures never crash or exceed limits.
 - **M2 IMAP, read-only.** TLS, login, folders, search, partial fetch, IDLE, reconnect.
@@ -249,9 +270,16 @@ Sending comes last on purpose: roles, audit and drafts are proven before anythin
 5. **Local mail storage** (before M3). Suggested: store no message bodies, only the ledger,
    drafts and audit log. A cache would be faster and allow reply tracking, but must be encrypted,
    as MailBroker's is.
-6. **How agents connect** (before M3). Suggested: a Unix socket with a small MCP command in front,
-   so nothing listens on the network.
+6. **How agents connect** (before M3). Now HTTP through PhotonHTTP. Suggested: a Unix socket with a
+   small MCP command in front, so nothing listens on the network, with MCP over HTTP on loopback as
+   an option.
 7. **License.** PhotonHTTP uses MIT.
+8. **Which program hosts it** (before M3). The shipped `photon` can't load middleware from another
+   package. Suggested: `photonmail` embeds PhotonHTTP's server, and other custom servers can add the
+   middleware too. Mail and public sites should not share a process by default (section 6).
+9. **Sharing a mail connection** (during M2). Requests from several agents need the same account's
+   IMAP connection, while PhotonHTTP forbids requests waiting on shared state. Agree with PhotonHTTP
+   how that rule applies to waiting on a remote mail server.
 
 ## 11. Standards
 
