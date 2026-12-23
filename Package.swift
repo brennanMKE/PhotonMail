@@ -59,7 +59,7 @@ let package = Package(
         library("MailTestSupport", ["MailCore", "MailTransport", photon("HTTPCore"), photon("HTTPTestSupport")]),
 
         tests("MailCore", ["MailTestSupport", photon("HTTPTestSupport")]),
-        tests("MailTransport", ["MailTestSupport", photon("HTTPTestSupport")]),
+        tests("MailTransport", ["MailTestSupport", photon("HTTPTestSupport"), photon("NetworkTransport")]),
         tests("IMAP", ["MailTestSupport"]),
         tests("Policy"),
         tests("AuditLog"),
