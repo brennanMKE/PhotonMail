@@ -130,6 +130,7 @@ Proposed targets:
 | `PhotonMail` | The PhotonHTTP middleware and component that ties the rest together |
 | `PhotonMailCommand` | The `photonmail` program: command line, and a server with only PhotonMail in it. Named so because `photonmail` and `PhotonMail` collide on a case-insensitive disk |
 | `MailTestSupport` | Transport faults and scripted IMAP and SMTP servers, over PhotonHTTP's in-memory transports |
+| `MailBench` | Benchmarks, for development only; not a product |
 
 ## 4. Roles
 
@@ -250,7 +251,16 @@ per message**.
   task, because a limit on the whole service needs one count. Requests never wait for either
   (section 3).
 
-How each cost is measured is #0012. A goal without a measurement doesn't count as met.
+A goal without a measurement doesn't count as met. The limits are set in each milestone's issues.
+
+| Cost | How it is measured | With |
+|---|---|---|
+| Idle work | Wake-ups asked for in a period, and sends in it | `ManualClock.wakeUps(in:)`, `CountingTransport` |
+| Round trips | Commands in a scripted exchange | The `commands` that `ScriptedServer.run` returns |
+| Bytes fetched | Bytes, sends and receives in each direction | `CountingTransport`, or `TestConnection.counts` |
+| Memory for each message | The largest buffer given for receiving | `CountingTransport.Counts.largestReceiveBuffer` |
+| Time and allocations | Release build, by hand | `MailBench` ([benchmarks/README.md](benchmarks/README.md)) |
+| Waiting at the hand-off, and threads competing | 16 and 64 connections over loopback | `MailBench contention` and `together` |
 
 ### Swift features to use
 

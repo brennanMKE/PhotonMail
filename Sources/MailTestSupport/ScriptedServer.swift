@@ -67,8 +67,8 @@ package enum ScriptedServer {
         connection: TestConnection = TestConnection(),
         clock: ManualClock = ManualClock(),
         client: (
-            sending MailInput<FaultyTransport<InMemoryTransport>, ManualClock>,
-            sending MailOutput<FaultyTransport<InMemoryTransport>, ManualClock>
+            sending MailInput<TestConnection.Client, ManualClock>,
+            sending MailOutput<TestConnection.Client, ManualClock>
         ) async throws -> Result
     ) async throws -> (result: Result, commands: [String]) {
         async let server = play(script, on: connection.server, clock: clock)

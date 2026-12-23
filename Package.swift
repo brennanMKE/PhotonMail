@@ -57,6 +57,11 @@ let package = Package(
             name: "PhotonMailCommand",
             dependencies: ["PhotonMail", photon("HTTPCore"), photon("HTTP1"), photon("HTTPServer"), photon("NetworkTransport")],
             swiftSettings: swiftSettings),
+        // Benchmarks, for development only: not a product. See docs/benchmarks/README.md.
+        .executableTarget(
+            name: "MailBench",
+            dependencies: ["MailCore", "PhotonMail", photon("HTTPCore"), photon("HTTP1"), photon("HTTPServer"), photon("NetworkTransport")],
+            swiftSettings: swiftSettings),
         library("MailTestSupport", ["MailCore", "MailTransport", photon("HTTPCore"), photon("HTTPTestSupport")]),
 
         tests("MailCore", ["MailTestSupport", photon("HTTPTestSupport")]),

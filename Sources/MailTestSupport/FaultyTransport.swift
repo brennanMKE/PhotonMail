@@ -57,7 +57,9 @@ package struct FaultyTransport<Base: ByteStreamTransport>: ByteStreamTransport {
 
 /// The two ends of a test connection. The client's end reports itself as secure.
 package struct TestConnection: Sendable {
-    package let client: FaultyTransport<InMemoryTransport>
+    package typealias Client = FaultyTransport<CountingTransport<InMemoryTransport>>
+
+    package let client: Client
     package let server: InMemoryTransport
 
     /// - Parameters:
@@ -74,7 +76,10 @@ package struct TestConnection: Sendable {
         let pair = InMemoryTransport.makePair(
             client: .init(receiveChunking: clientChunking, info: info),
             server: .init(bufferCapacity: unreadLimit, segmentSize: min(4096, unreadLimit), receiveChunking: serverChunking, info: info))
-        client = FaultyTransport(pair.client)
+        client = FaultyTransport(CountingTransport(pair.client))
         server = pair.server
     }
+
+    /// What the client sent and received.
+    package var counts: CountingTransport<InMemoryTransport>.Counts { client.base.counts }
 }

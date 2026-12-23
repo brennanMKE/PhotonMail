@@ -6,8 +6,8 @@ import MailTransport
 import Testing
 
 @Suite(.timeLimit(.minutes(1))) struct ScriptedServerTests {
-    typealias Input = MailInput<FaultyTransport<InMemoryTransport>, ManualClock>
-    typealias Output = MailOutput<FaultyTransport<InMemoryTransport>, ManualClock>
+    typealias Input = MailInput<TestConnection.Client, ManualClock>
+    typealias Output = MailOutput<TestConnection.Client, ManualClock>
 
     /// Reads lines for the small hand-written clients below.
     struct Lines {

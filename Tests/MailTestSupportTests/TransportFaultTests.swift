@@ -45,7 +45,7 @@ import Testing
             group.cancelAll()
             #expect(await group.next() == .failure(.cancelled))
         }
-        #expect(connection.client.base.isClosed)
+        #expect(connection.client.base.base.isClosed)
     }
 
     @Test(arguments: [0, 1, 5])
@@ -58,7 +58,7 @@ import Testing
                 try await output.send(ByteBuffer("message"))
             }
         }
-        #expect(connection.client.base.sentBytes.readableBytes == accepted + 4)
+        #expect(connection.client.base.base.sentBytes.readableBytes == accepted + 4)
     }
 
     @Test func readsAreDividedAsAsked() async throws {

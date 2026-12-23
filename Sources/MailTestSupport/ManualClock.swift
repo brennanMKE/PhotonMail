@@ -29,6 +29,11 @@ package final class ManualClock: Clock, Sendable {
 
     /// The deadline of every sleep asked for so far, in order.
     package var requestedSleeps: [Instant] { state.withLock { $0.requested } }
+    /// How many times the code under test asked to be woken in `period`, counting sleeps that were
+    /// cancelled before that. An idle connection should ask rarely.
+    package func wakeUps(in period: Range<Instant>) -> Int {
+        requestedSleeps.count { period.contains($0) }
+    }
     /// How many tasks are sleeping now.
     package var sleeperCount: Int { state.withLock { $0.sleepers.count } }
 
