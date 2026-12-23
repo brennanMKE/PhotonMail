@@ -61,7 +61,8 @@ A role grants **actions** within **limits**. Everything not granted is refused.
 - **Actions:** `headers`, `read`, `attachments`, `label`, `move`, `draft`, `send`. They name what
   the agent does, not the protocol, so JMAP or a provider API could be added later without
   changing roles.
-- **Limits on mail:** account, folders, senders, age.
+- **Limits on mail:** account, folders, people, age. People are named **groups** of addresses and
+  domains, such as "Boat Project", and mail matches when a member is in From, To or Cc.
 - **Limits on sending:** allowed recipients, reply-only (existing threads), approval, rate.
 
 ```json
@@ -84,7 +85,8 @@ A role grants **actions** within **limits**. Everything not granted is refused.
 
 Rules:
 - One token per agent, stored only as a hash, revocable without affecting other agents.
-- Mail outside a role looks the same as mail that doesn't exist.
+- Mail outside a role looks the same as mail that doesn't exist. The error lists what the role
+  *can* see and tells the agent to say so, so it doesn't answer with the wrong folder's mail.
 - Agents can't read or change roles, limits or approvals.
 - `photonmail check` validates the config and explains in words what each role allows.
 
@@ -177,17 +179,37 @@ Conventions kept from PhotonHTTP: Swift 6 language mode, no package dependencies
 libraries only), Swift Testing, a reference parser with differential tests that split input at
 every byte, and measuring before optimizing.
 
-## 8. Relation to MailBroker
+## 8. Ideas from MailBroker
 
 MailBroker is an existing, separate project in Go. It gives agents **read-only** access to mail
-from chosen groups of people, and tracks which threads need a reply. PhotonMail differs in
-acting on mail: labelling, moving, drafting and sending. The two overlap on reading.
+from chosen groups of people and tracks which threads need a reply. PhotonMail also acts on mail:
+labelling, moving, drafting and sending.
 
-Lessons to carry over:
-- An app password can do everything, so read-only access must come from our own code: open folders
-  with `EXAMINE` and fetch with `BODY.PEEK[]`.
-- Any local process can reach `localhost`, so the owner's side needs its own login.
-- The macOS Keychain ties access to the code signature, so unsigned rebuilds cause prompts.
+**Borrow:**
+
+| Idea | In PhotonMail |
+|---|---|
+| Groups of people as the unit of access | A limit in roles (section 4) |
+| Read-only enforced by our own code, because an app password can do everything | `EXAMINE` and `BODY.PEEK[]` for roles that can't change mail, plus tests that list every command sent |
+| Separate agent and owner interfaces; neither serves the other's functions | Section 3 |
+| Touch ID login that shows a matching code, so a prompt you didn't start is recognizable | Approvals (section 10) |
+| A thin MCP command that forwards to the service and holds no data or credentials | `photonmail mcp` |
+| Untrusted-content notice in tool descriptions and at the top of each result | From M3 |
+| Errors that say what the agent can see | Section 4 |
+| Messages identified by `Message-ID`, falling back to folder, UIDVALIDITY and UID | M2 |
+| Threads from the provider's IDs, or built from `References` and `In-Reply-To` | M2 |
+| Quoted replies trimmed from the text agents get | M3; it also saves agent tokens |
+| Aliases count as you only once you confirm them | Reply handling, M4 |
+| "Test connection" before an account is saved, with provider presets | M2 |
+| Sandbox instructions for each agent tool | M3 docs |
+
+**Consider later:** "needs reply" and "waiting on them" status, with deadlines in business days.
+It is MailBroker's best feature, but needs stored mail (section 10, decision 5).
+
+**Do differently:** keep a connection open with IDLE instead of polling every few minutes.
+
+**Overlap to settle:** MailBroker has open issues for drafting (#0039) and approved sending
+(#0040). Building both here and there would be duplicate work (section 10, decision 7).
 
 ## 9. Milestones
 
@@ -211,20 +233,25 @@ Sending comes last on purpose: roles, audit and drafts are proven before anythin
 
 ## 10. Open decisions
 
-1. **How approval proves a person is there** (before M5). Suggested: Touch ID on macOS. Linux
-   needs its own answer, such as a separate service user.
+1. **How approval proves a person is there** (before M5). Suggested: Touch ID on macOS, with
+   MailBroker's matching code and the message's recipients in the prompt. Linux needs its own
+   answer, such as a separate service user.
 2. **Where credentials live** (before M2). Suggested: a file only the service user can read at
-   first, then the Keychain once releases are signed with a stable identity.
+   first, then the Keychain once releases are signed with a stable identity: it ties access to
+   the code signature, so unsigned rebuilds cause prompts.
 3. **STARTTLS** (during M2). Port 993 for IMAP and 465 for SMTP use TLS from the start, which is
    simpler and safer. Some providers offer SMTP only on 587 with STARTTLS, and Network.framework
    isn't designed to add TLS to an open connection. Needs a spike.
 4. **OAuth** (after M5). App passwords cover personal Gmail, iCloud and Fastmail. Microsoft
    accounts need OAuth.
 5. **Local mail storage** (before M3). Suggested: store no message bodies, only the ledger,
-   drafts and audit log. A cache would be faster but must be encrypted.
+   drafts and audit log. A cache would be faster and allow reply tracking, but must be encrypted,
+   as MailBroker's is.
 6. **How agents connect** (before M3). Suggested: a Unix socket with a small MCP command in front,
    so nothing listens on the network.
-7. **License.** PhotonHTTP uses MIT.
+7. **MailBroker's future** (before M4). Suggested: MailBroker stays read-only, and its drafting
+   and sending issues are closed in favour of PhotonMail.
+8. **License.** PhotonHTTP uses MIT.
 
 ## 11. Standards
 
