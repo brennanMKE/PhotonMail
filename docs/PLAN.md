@@ -335,6 +335,7 @@ Sending comes last on purpose: roles, audit and drafts are proven before anythin
 5. **Local mail storage** (before M2, because it decides whether M2 needs IDLE and sync; #0014).
    Suggested: store no message bodies, only the ledger, drafts and audit log. A cache would be
    faster and allow reply tracking, but must be encrypted, as MailBroker's is.
+   Options: [STORAGE.md](STORAGE.md). Waiting for the owner.
 6. **How agents connect** (before M3; part of #0010). Now HTTP through PhotonHTTP. Suggested: a Unix
    socket with a small MCP command in front, so nothing listens on the network, with MCP over HTTP
    on loopback as an option. Options: [TRUST.md](TRUST.md).
