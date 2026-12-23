@@ -26,3 +26,6 @@ DerivedData/
 *.sqlite-wal
 *.mbox
 /.test-identity
+
+# Agent worktrees
+/.claude/worktrees/
