@@ -1,0 +1,14 @@
+* text=auto
+
+*.swift text eol=lf diff=swift
+*.sh    text eol=lf
+*.md    text eol=lf
+*.json  text eol=lf
+
+# Mail fixtures are exact bytes: CRLF line endings, odd charsets and malformed input matter.
+*.eml   -text
+Tests/**/Fixtures/** -text
+
+*.png   binary
+*.jpg   binary
+*.pdf   binary

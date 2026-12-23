@@ -1,0 +1,37 @@
+# PhotonMail
+
+An email service for AI agents, written in Swift. PhotonMail holds the mail account's
+credentials and connects to the provider over IMAP and SMTP. Each agent gets its own token with
+a scoped role, so it can do its job without ever having the password.
+
+**Status: planning.** There is no code yet. The design and milestones are in
+[docs/PLAN.md](docs/PLAN.md).
+
+PhotonMail is a client of your existing mail provider, not a mail server: it doesn't receive
+mail for a domain or relay mail for other programs.
+
+## Goals
+
+- **Scoped roles.** A role says which folders an agent can see and which actions it can take:
+  read, label, move, draft or send. Anything not granted is refused, in code.
+- **You approve what is sent.** Agents write drafts. By default nothing leaves until you approve
+  that exact message; editing it afterwards cancels the approval.
+- **Hard limits on sending.** Limits count recipients, not messages, and survive a restart. A
+  confused agent can't email 100,000 inboxes.
+- **Everything is audited.** Every agent request is recorded, including refused ones.
+- **Efficient.** The same approach as [PhotonHTTP](https://github.com/brennanMKE/PhotonHTTP):
+  Swift 6, no package dependencies, value-type protocol state machines, bytes parsed in place,
+  bounded memory and no polling where the server can push.
+
+## Example roles
+
+| Role | Can | Can't |
+|---|---|---|
+| Triage | See Inbox headers, apply labels | Read bodies, draft, send |
+| Support | Read one folder, draft replies in its threads | Start new threads, send without approval |
+| Receipts | Read mail from listed senders, save attachments | See any other mail |
+| Notifier | Send to one fixed address, a few times a day | Read any mail |
+
+## Platforms
+
+macOS 15 or later first, then Linux.

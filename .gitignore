@@ -1,0 +1,28 @@
+.DS_Store
+
+# Swift Package Manager and Xcode
+/.build
+/Packages
+xcuserdata/
+DerivedData/
+.swiftpm/configuration/registries.json
+.swiftpm/xcode/package.xcworkspace/contents.xcworkspacedata
+.netrc
+
+# Release artifacts
+/dist/
+
+# Secrets and local state: never commit credentials, tokens, real mail or a real config
+.env
+.env.*
+*.pem
+*.key
+*.p12
+/photonmail.json
+/credentials/
+/run/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.mbox
+/.test-identity

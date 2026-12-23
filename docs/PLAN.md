@@ -1,0 +1,232 @@
+# PhotonMail: initial plan
+
+PhotonMail is a local service that lets AI agents work with email through scoped roles. It holds
+the account credentials, speaks IMAP and SMTP to the mail provider, and enforces what each agent
+may do. This is the starting plan: names, defaults and file formats below are proposals until a
+milestone settles them.
+
+## 1. Priorities
+
+When two of these conflict, the higher one wins.
+
+1. **No agent can exceed its role.** Limits are enforced in code, never by a prompt.
+2. **No mail is sent by mistake.** Sending needs approval by default and is always rate limited.
+3. **Efficiency.** Little CPU, memory and network use, especially when idle.
+4. **Features.**
+
+## 2. Scope
+
+**In:** IMAP (read, search, label, move, save drafts), SMTP submission, MIME, roles, approvals,
+send limits, an audit log, an MCP interface for agents and a command line for the owner.
+
+**Out:**
+- Being a mail server or relay.
+- POP3: it has no folders, flags, search or drafts for a role to act on.
+- Permanent delete. Agents can move mail to Trash at most.
+- Bulk or marketing mail, at any setting.
+
+## 3. How it fits together
+
+```
+agent ── MCP ──> agent interface ──> policy ──> mailbox ── IMAP ──> provider
+                                       │
+                                       └─────> outbox ─── SMTP ──> provider
+                                                 ▲
+owner ── approve / reject ───────────────────────┘
+```
+
+- Every agent request passes through **policy**. No other path leads to the mailbox or outbox.
+- The **outbox** is the only code that can reach SMTP.
+- The owner's approval channel is separate from the agent interface.
+
+Proposed targets:
+
+| Target | Job |
+|---|---|
+| `MailCore` | Byte buffers, addresses, message and MIME parsing and writing |
+| `IMAP` | IMAP client state machine |
+| `SMTP` | SMTP submission state machine |
+| `MailTransport` | TCP and TLS connections |
+| `Policy` | Roles, scopes and decisions; pure functions with no I/O |
+| `Outbox` | Drafts, approvals, send limits, the send ledger |
+| `AuditLog` | Append-only record of requests and decisions |
+| `AgentInterface` | MCP tools and agent tokens |
+| `photonmail` | The service and command line |
+| `MailTestSupport` | In-memory transports and scripted IMAP and SMTP servers |
+
+## 4. Roles
+
+A role grants **actions** within **limits**. Everything not granted is refused.
+
+- **Actions:** `headers`, `read`, `attachments`, `label`, `move`, `draft`, `send`. They name what
+  the agent does, not the protocol, so JMAP or a provider API could be added later without
+  changing roles.
+- **Limits on mail:** account, folders, senders, age.
+- **Limits on sending:** allowed recipients, reply-only (existing threads), approval, rate.
+
+```json
+{
+  "roles": {
+    "support": {
+      "account": "work",
+      "folders": ["Support"],
+      "actions": ["headers", "read", "draft", "send"],
+      "send": {
+        "approval": "always",
+        "replyOnly": true,
+        "recipientsPerMessage": 3,
+        "recipientsPerDay": 20
+      }
+    }
+  }
+}
+```
+
+Rules:
+- One token per agent, stored only as a hash, revocable without affecting other agents.
+- Mail outside a role looks the same as mail that doesn't exist.
+- Agents can't read or change roles, limits or approvals.
+- `photonmail check` validates the config and explains in words what each role allows.
+
+## 5. Sending
+
+### Approval
+
+1. The agent submits a draft. PhotonMail builds the final message and checks it against the role.
+2. The owner sees the real recipients (including Bcc), subject, body and attachments.
+3. Approval is tied to a hash of the exact message bytes and recipient list. Any change cancels it.
+4. An approval works once and expires.
+5. Limits are checked when a draft is submitted and again just before sending.
+
+A role may skip approval only if it also has a fixed list of allowed recipients.
+
+### Rate limits
+
+Limits count **recipients** (To, Cc and Bcc together), because one message can have thousands.
+
+| Limit | Proposed default | Who can change it |
+|---|---:|---|
+| Recipients per message | 10 | Owner, in the config |
+| Recipients per hour, per agent | 20 | Owner, in the config |
+| Recipients per day, per agent | 50 | Owner, in the config |
+| Recipients per day, per account | 100 | Owner, in the config |
+| Absolute ceiling per day, whole service | 500 | Nobody: fixed in the code |
+
+- **Limits apply to approved mail too.** Approval doesn't bypass them.
+- **Count first, then send.** Recipients are recorded on disk before the message goes to SMTP.
+  If the ledger can't be read or written, nothing is sent.
+- **Restarts don't reset anything,** and neither does moving the clock back.
+- **No blind retries.** If the connection drops after the message body was sent, it may have been
+  delivered. It is marked "unknown" for the owner to decide.
+- **Over the limit means stop, not queue.** A backlog must not go out when the window reopens.
+- **A stop switch** halts all sending at once. Repeated limit hits trip it automatically, and
+  only the owner can turn sending back on.
+
+One gap can't be closed here: a mailing-list address counts as one recipient, however many
+people it reaches. The approval screen and recipient allowlists are the protection.
+
+## 6. Threats
+
+| Threat | Answer |
+|---|---|
+| Mail containing instructions for the agent (prompt injection) | Assume the agent can be fooled. Roles, approval and limits hold regardless. Mail content is marked as untrusted in tool results |
+| Private mail leaked in a reply | Approval shows the full message; reply-only and recipient allowlists |
+| A `Reply-To` that redirects a reply | Changed reply addresses are pointed out at approval |
+| Header injection through a subject or name | CR, LF and NUL refused in header values; headers are built only by our writer |
+| Hostile or malformed mail | Bounds-checked parsers with limits on size, header count and nesting |
+| Credentials leaking | Never in logs, errors, audit records or agent results |
+| Interception | TLS required with certificate checks; never falls back to cleartext |
+
+**The hardest one:** an agent with a shell, running as the same user as PhotonMail, can reach
+whatever that user can. A token doesn't stop it from reading PhotonMail's files or running the
+approve command. Approval therefore needs proof that a person is there (Touch ID on macOS), or
+the service must run as a different user from the agents. This has to be settled before sending
+is built (section 10).
+
+## 7. Efficiency
+
+The principles come from PhotonHTTP's `docs/PERFORMANCE.md`, but the workload differs. PhotonHTTP
+repeats a small request millions of times. PhotonMail spends most of its life idle or waiting for
+a mail server, so the costs that matter are **idle work, round trips, bytes fetched and memory
+per message**.
+
+- **Sleep when idle.** Use IMAP IDLE where the server has it, instead of polling.
+- **Few round trips.** Reuse connections and pipeline IMAP commands where that is safe.
+- **Fetch only what is needed.** Headers and structure first, then single body parts. Never
+  download an attachment to show a subject line.
+- **Sync changes only,** using UIDs and, where supported, CONDSTORE/QRESYNC.
+- **Stream large content.** Memory use must not depend on attachment size.
+- **Bounded everything.** No unbounded buffers, queues or caches.
+- **One owner per connection.** Accounts share no mutable state. The send ledger is the
+  deliberate exception: a limit on the whole service needs one owner, and sends are rare.
+
+### Swift features to use
+
+| Feature | Where |
+|---|---|
+| Noncopyable types (`~Copyable`) | An approval is consumed by sending, so using it twice doesn't compile |
+| Access control | Only `Outbox` can create the value that `SMTP` needs to send, so unapproved mail has no route |
+| Generic type states | A read-only mailbox session has no methods that change mail |
+| `Span` / `RawSpan` | Parse in place, bounds-checked, without copying |
+| Value-type state machines | `mutating func handle(_ event:) -> Action`: no I/O, tested without a network |
+| Structured concurrency | Account and connection lifetimes are task trees; stopping the service stops everything |
+| Typed throws | Protocol errors without existential boxes in parsers |
+| Strict concurrency | The compiler rejects accidental sharing |
+
+Conventions kept from PhotonHTTP: Swift 6 language mode, no package dependencies (system
+libraries only), Swift Testing, a reference parser with differential tests that split input at
+every byte, and measuring before optimizing.
+
+## 8. Relation to MailBroker
+
+MailBroker is an existing, separate project in Go. It gives agents **read-only** access to mail
+from chosen groups of people, and tracks which threads need a reply. PhotonMail differs in
+acting on mail: labelling, moving, drafting and sending. The two overlap on reading.
+
+Lessons to carry over:
+- An app password can do everything, so read-only access must come from our own code: open folders
+  with `EXAMINE` and fetch with `BODY.PEEK[]`.
+- Any local process can reach `localhost`, so the owner's side needs its own login.
+- The macOS Keychain ties access to the code signature, so unsigned rebuilds cause prompts.
+
+## 9. Milestones
+
+Each ends with passing tests. Automated tests use scripted servers, never a real mailbox.
+
+- **M0 Foundations.** Package layout, byte buffer, transport protocol, test support, CI.
+- **M1 Messages.** Parse and write headers, addresses, MIME, encoded words and charsets.
+  *Done when* malformed fixtures never crash or exceed limits.
+- **M2 IMAP, read-only.** TLS, login, folders, search, partial fetch, IDLE, reconnect.
+  *Done when* a test proves no command that changes the mailbox can be sent.
+- **M3 Roles and agents.** Policy, tokens, audit log, MCP tools, `photonmail check`.
+  *Done when* every action is tested both granted and refused. **First useful release:** agents
+  can read and search.
+- **M4 Organize and draft.** Label, move, Trash, and drafts saved to the account.
+- **M5 Send.** SMTP submission, approval, limits, the ledger and the stop switch.
+  *Done when* tests cover a 100,000-recipient message, a loop of 100,000 single messages, a crash
+  at each step of a send, a full disk and a clock moved back, and none exceeds the limits.
+- **M6 Release.** Linux, packages, service files, install guide.
+
+Sending comes last on purpose: roles, audit and drafts are proven before anything can leave.
+
+## 10. Open decisions
+
+1. **How approval proves a person is there** (before M5). Suggested: Touch ID on macOS. Linux
+   needs its own answer, such as a separate service user.
+2. **Where credentials live** (before M2). Suggested: a file only the service user can read at
+   first, then the Keychain once releases are signed with a stable identity.
+3. **STARTTLS** (during M2). Port 993 for IMAP and 465 for SMTP use TLS from the start, which is
+   simpler and safer. Some providers offer SMTP only on 587 with STARTTLS, and Network.framework
+   isn't designed to add TLS to an open connection. Needs a spike.
+4. **OAuth** (after M5). App passwords cover personal Gmail, iCloud and Fastmail. Microsoft
+   accounts need OAuth.
+5. **Local mail storage** (before M3). Suggested: store no message bodies, only the ledger,
+   drafts and audit log. A cache would be faster but must be encrypted.
+6. **How agents connect** (before M3). Suggested: a Unix socket with a small MCP command in front,
+   so nothing listens on the network.
+7. **License.** PhotonHTTP uses MIT.
+
+## 11. Standards
+
+IMAP: RFC 9051 and 3501, IDLE 2177, MOVE 6851, CONDSTORE/QRESYNC 7162. SMTP: RFC 5321, submission
+6409, TLS for mail 8314. Messages: RFC 5322, MIME 2045–2047.
