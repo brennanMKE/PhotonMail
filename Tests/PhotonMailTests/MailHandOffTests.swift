@@ -1,0 +1,480 @@
+import MailTestSupport
+import Synchronization
+import Testing
+@testable import PhotonMail
+
+/// Calling these from a function that isn't `async` shows that a request never suspends.
+private func requestsDoNotSuspend(_ handOff: FakeHandOff) throws {
+    let id = try handOff.submit(.read("x"), from: alice, to: work)
+    _ = try handOff.openStream(for: alice, on: work)
+    _ = handOff.result(of: id, for: alice, in: work)
+}
+
+@Suite(.timeLimit(.minutes(1))) struct MailHandOffTests {
+    // MARK: Results
+
+    @Test func outcomeArrivesAsAnEventAndCanBeFetched() async throws {
+        try await Fixture.run { fixture in
+            let stream = try await fixture.openStream()
+            for (command, expected) in [
+                ("x", "did x"), ("refuse", "not done: refused(\"not allowed\")"),
+                ("fail", "failed: lost connection"), ("large", "done, reply too large"),
+            ] {
+                let id = try fixture.submit(.change(command))
+                #expect(await stream.outcome(of: id) == expected)
+                #expect(fixture.result(id) == expected)
+            }
+            try requestsDoNotSuspend(fixture.handOff)
+        }
+    }
+
+    @Test func anotherAgentCannotTellThatAResultExists() async throws {
+        try await Fixture.run { fixture in
+            let (mine, theirs) = (try await fixture.openStream(), try await fixture.openStream(for: bob))
+            let id = try fixture.submit(.read("private"), key: "k")
+            #expect(await mine.outcome(of: id) == "did private")
+            #expect(fixture.result(id, for: bob) == nil)
+            #expect(fixture.result(.random(), for: bob) == nil)
+            #expect(text(fixture.handOff.result(of: id, for: alice, in: home)) == nil)
+            // The same agent with a new token still owns it.
+            #expect(fixture.result(id, for: Agent(id: alice.id, tokenID: "a2")) == "did private")
+
+            // The same key from another agent is another operation, and only its owner hears of it.
+            let other = try fixture.submit(.read("other"), key: "k", from: bob)
+            #expect(other != id)
+            #expect(await theirs.outcome(of: other) == "did other")
+        }
+    }
+
+    @Test func resultsExpire() async throws {
+        var limits = HandOffLimits()
+        limits.resultLifetime = .seconds(60)
+        try await Fixture.run(limits: limits) { fixture in
+            let store = try #require(fixture.handOff.accounts[work]).store
+            let stream = try await fixture.openStream()
+            let id = try fixture.submit(.change("x"), key: "k")
+            #expect(await stream.outcome(of: id) == "did x")
+            await fixture.clock.waitForSleeper(within: .seconds(60))
+            fixture.clock.advance(by: .seconds(59))
+            #expect(fixture.result(id) == "did x")
+            fixture.clock.advance(by: .seconds(1))
+            #expect(fixture.result(id) == nil)
+            // Its memory is freed without another request.
+            while store.counts.results > 0 { await Task.yield() }
+            #expect(store.counts.agents == 0)
+            // The key was forgotten with it.
+            #expect(try fixture.submit(.change("x"), key: "k") == id)
+            #expect(await stream.outcome(of: id) == "did x")
+            #expect(fixture.worker.started == ["x", "x"])
+        }
+    }
+
+    @Test func eachAgentKeepsALimitedNumberOfResults() async throws {
+        var limits = HandOffLimits()
+        limits.resultsPerAgent = 3
+        try await Fixture.run(limits: limits) { fixture in
+            let (mine, theirs) = (try await fixture.openStream(), try await fixture.openStream(for: bob))
+            let change = try fixture.submit(.change("change"), key: "k")
+            #expect(await mine.outcome(of: change) == "did change")
+            let other = try fixture.submit(.read("other"), from: bob)
+            #expect(await theirs.outcome(of: other) == "did other")
+            var reads: [OperationID] = []
+            for n in 1...10 {
+                reads.append(try fixture.submit(.read("\(n)")))
+                #expect(await mine.outcome(of: reads[n - 1]) == "did \(n)")
+            }
+            #expect(reads.map { fixture.result($0) } == [String?](repeating: nil, count: 8) + ["did 9", "did 10"])
+            // Reads go before changes, and one agent's results don't push out another's.
+            #expect(fixture.result(change) == "did change")
+            #expect(fixture.result(other, for: bob) == "did other")
+        }
+    }
+
+    @Test func eachAgentKeepsALimitedSizeOfResults() async throws {
+        var limits = HandOffLimits()
+        limits.commandBytes = 100
+        limits.replyBytes = 100
+        limits.resultBytesPerAgent = 250
+        try await Fixture.run(limits: limits) { fixture in
+            let stream = try await fixture.openStream()
+            var ids: [OperationID] = []
+            for n in 1...3 {
+                let id = try fixture.submit(FakeCommand(text: "\(n)", byteCount: 100))
+                #expect(await stream.outcome(of: id) == "did \(n)")
+                ids.append(id)
+            }
+            #expect(ids.map { fixture.result($0) } == [nil, "did 2", "did 3"])
+        }
+    }
+
+    // MARK: Keys
+
+    @Test func sameKeyRunsOnce() async throws {
+        try await Fixture.run { fixture in
+            let stream = try await fixture.openStream()
+            let command = FakeCommand.change("x", stalls: true)
+            let id = try fixture.submit(command, key: "k")
+            #expect(await fixture.worker.nextStart() == "x")
+            // While it runs, while another waits, and after it finished.
+            #expect(try fixture.submit(command, key: "k") == id)
+            let second = try fixture.submit(.change("y"), key: "l")
+            #expect(try fixture.submit(.change("y"), key: "l") == second)
+            while fixture.places > 1 { await Task.yield() }
+            fixture.worker.release()
+            #expect(await stream.outcome(of: id) == "did x")
+            #expect(await stream.outcome(of: second) == "did y")
+            #expect(try fixture.submit(command, key: "k") == id)
+            #expect(await stream.outcome(of: id) == "did x")
+            #expect(fixture.worker.started == ["x", "y"])
+        }
+    }
+
+    @Test func sameKeyWithAnotherCommandIsAnError() async throws {
+        try await Fixture.run { fixture in
+            let stream = try await fixture.openStream()
+            func expectKeyReused(_ id: OperationID) async throws {
+                #expect(try fixture.submit(.change("other"), key: "k") == id)
+                guard case .keyReused(id) = await stream.next() else {
+                    Issue.record("expected keyReused")
+                    return
+                }
+            }
+            let id = try fixture.submit(.change("x", stalls: true), key: "k")
+            #expect(await fixture.worker.nextStart() == "x")
+            try await expectKeyReused(id)
+            fixture.worker.release()
+            #expect(await stream.outcome(of: id) == "did x")
+            try await expectKeyReused(id)
+            #expect(fixture.result(id) == "did x")
+            #expect(fixture.worker.started == ["x"])
+        }
+    }
+
+    @Test func withoutAKeyEveryCommandIsNew() async throws {
+        try await Fixture.run { fixture in
+            let stream = try await fixture.openStream()
+            let ids = [try fixture.submit(.change("x")), try fixture.submit(.change("x"))]
+            #expect(ids[0] != ids[1])
+            for id in ids { #expect(await stream.outcome(of: id) == "did x") }
+        }
+    }
+
+    @Test func aCommandThatWasNotDoneCanBeRepeated() async throws {
+        try await Fixture.run { fixture in
+            let stream = try await fixture.openStream()
+            let id = try fixture.submit(.change("refuse"), key: "k")
+            #expect(await stream.outcome(of: id) == "not done: refused(\"not allowed\")")
+            #expect(try fixture.submit(.change("x"), key: "k") == id)
+            #expect(await stream.outcome(of: id) == "did x")
+            #expect(fixture.result(id) == "did x")
+        }
+    }
+
+    // MARK: Refusals
+
+    @Test func stalledWorkerDoesNotHoldUpRequests() async throws {
+        var limits = HandOffLimits()
+        limits.places = 10
+        limits.placesPerAgent = 6
+        try await Fixture.run(limits: limits) { fixture in
+            _ = try fixture.submit(.change("stalled", stalls: true))
+            #expect(await fixture.worker.nextStart() == "stalled")
+            for n in 1...6 { _ = try fixture.submit(.change("\(n)")) }
+            // One agent can't take every place.
+            #expect(throws: HandOffRefusal.agentLimit) { try fixture.submit(.change("7")) }
+            for n in 1...4 { _ = try fixture.submit(.change("b\(n)"), from: bob) }
+            #expect(throws: HandOffRefusal.full) { try fixture.submit(.change("b5"), from: bob) }
+            #expect(throws: HandOffRefusal.full) { try fixture.handOff.openStream(for: bob, on: work) }
+            // Another account isn't affected.
+            _ = try fixture.handOff.submit(.change("x"), from: alice, to: home)
+            fixture.worker.release()
+            for expected in ["1", "2", "3", "4", "5", "6", "b1", "b2", "b3", "b4"] {
+                #expect(await fixture.worker.nextStart() == expected)
+            }
+            _ = try fixture.submit(.change("room again"))
+        }
+    }
+
+    @Test func refusesWhatItCannotTake() async throws {
+        try await Fixture.run { fixture in
+            let limits = HandOffLimits()
+            #expect(throws: HandOffRefusal.unknownAccount) {
+                try fixture.handOff.submit(.read("x"), from: alice, to: AccountID("none"))
+            }
+            #expect(throws: HandOffRefusal.commandTooLarge) {
+                try fixture.submit(FakeCommand(text: "x", byteCount: limits.commandBytes + 1))
+            }
+            #expect(throws: HandOffRefusal.invalidKey) { try fixture.submit(.read("x"), key: "") }
+            let longKey = String(repeating: "k", count: limits.keyBytes + 1)
+            #expect(throws: HandOffRefusal.invalidKey) { try fixture.submit(.read("x"), key: longKey) }
+        }
+    }
+
+    @Test func refusesEverythingUntilItRuns() async throws {
+        let fixture = try Fixture()
+        #expect(throws: HandOffRefusal.closed) { try fixture.submit(.read("x")) }
+        #expect(throws: HandOffRefusal.closed) { try fixture.handOff.openStream(for: alice, on: work) }
+        fixture.handOff.shutDown()
+        await fixture.handOff.run()
+        #expect(throws: HandOffRefusal.closed) { try fixture.submit(.read("x")) }
+    }
+
+    @Test func tokenIsCheckedAgainBeforeStarting() async throws {
+        try await Fixture.run { fixture in
+            let stream = try await fixture.openStream()
+            let first = try fixture.submit(.change("first", stalls: true))
+            #expect(await fixture.worker.nextStart() == "first")
+            let second = try fixture.submit(.change("second"), key: "k")
+            fixture.revoked.insert(alice.tokenID)
+            fixture.worker.release()
+            #expect(await stream.outcome(of: first) == "did first")
+            #expect(await stream.outcome(of: second) == "not done: tokenRefused")
+            #expect(fixture.worker.started == ["first"])
+
+            let refused = try fixture.handOff.openStream(for: alice, on: work)
+            guard case .refused(.tokenRefused) = await refused.next() else {
+                Issue.record("expected a refusal")
+                return
+            }
+            #expect(await refused.next() == nil)
+
+            // A new token works, also for the command that wasn't done.
+            #expect(try fixture.submit(.change("second"), key: "k", from: Agent(id: alice.id, tokenID: "a2")) == second)
+            #expect(await stream.outcome(of: second) == "did second")
+        }
+    }
+
+    // MARK: Streams
+
+    @Test func slowStreamEndsAndTheWorkerCarriesOn() async throws {
+        var limits = HandOffLimits()
+        limits.eventsPerStream = 2
+        try await Fixture.run(limits: limits) { fixture in
+            let (slow, other) = (try await fixture.openStream(), try await fixture.openStream(for: bob))
+            var ids: [OperationID] = []
+            for n in 1...4 { ids.append(try fixture.submit(.change("\(n)"))) }
+            let last = try fixture.submit(.change("last"), from: bob)
+            #expect(await other.outcome(of: last) == "did last")
+            // It still gets what was in its buffer. The rest can be fetched.
+            #expect(await slow.outcome(of: ids[0]) == "did 1")
+            #expect(await slow.outcome(of: ids[1]) == "did 2")
+            #expect(await slow.next() == nil)
+            #expect(ids.map { fixture.result($0) } == ["did 1", "did 2", "did 3", "did 4"])
+        }
+    }
+
+    @Test func agentHasALimitedNumberOfStreams() async throws {
+        var limits = HandOffLimits()
+        limits.streamsPerAgent = 2
+        try await Fixture.run(limits: limits) { fixture in
+            let streams = [try await fixture.openStream(), try await fixture.openStream()]
+            let refused = try fixture.handOff.openStream(for: alice, on: work)
+            guard case .refused(.tooManyStreams) = await refused.next() else {
+                Issue.record("expected a refusal")
+                return
+            }
+            #expect(await refused.next() == nil)
+            _ = try await fixture.openStream(for: bob)
+            // Every stream of the agent hears of its commands.
+            let id = try fixture.submit(.read("x"))
+            for stream in streams { #expect(await stream.outcome(of: id) == "did x") }
+        }
+    }
+
+    @Test func leavingCancelsReadsAndKeepsChanges() async throws {
+        var limits = HandOffLimits()
+        limits.streamsPerAgent = 2
+        try await Fixture.run(limits: limits) { fixture in
+            let (first, second) = (try await fixture.openStream(), try await fixture.openStream())
+            let theirs = try await fixture.openStream(for: bob)
+            let running = try fixture.submit(.read("running", stalls: true), key: "k")
+            #expect(await fixture.worker.nextStart() == "running")
+            let read = try fixture.submit(.read("read"))
+            let change = try fixture.submit(.change("change"))
+            let other = try fixture.submit(.read("other"), from: bob)
+            // Someone still wants them.
+            first.leave()
+            #expect(await first.next() == nil)
+            let third = try await fixture.openStreamWhenOneHasLeft()
+            #expect(fixture.worker.cancelled.isEmpty)
+
+            second.leave()
+            third.leave()
+            #expect(await theirs.outcome(of: other) == "did other")
+            #expect(fixture.worker.started == ["running", "change", "other"])
+            #expect(fixture.worker.cancelled == ["running"])
+            #expect(fixture.result(running) == "not done: nobodyWaiting")
+            #expect(fixture.result(read) == "not done: nobodyWaiting")
+            #expect(fixture.result(change) == "did change")
+
+            // The cancelled read can be asked for again with its key.
+            let back = try await fixture.openStream()
+            fixture.worker.release()
+            #expect(try fixture.submit(.read("running", stalls: true), key: "k") == running)
+            #expect(await back.outcome(of: running) == "did running")
+        }
+    }
+
+    @Test func runningChangeSurvivesItsSubscriber() async throws {
+        var limits = HandOffLimits()
+        limits.streamsPerAgent = 1
+        try await Fixture.run(limits: limits) { fixture in
+            var stream: FakeStream? = try await fixture.openStream()
+            let theirs = try await fixture.openStream(for: bob)
+            let change = try fixture.submit(.change("change", stalls: true))
+            #expect(await fixture.worker.nextStart() == "change")
+            #expect(stream != nil)
+            stream = nil  // Dropping it is leaving.
+            _ = try await fixture.openStreamWhenOneHasLeft()
+            fixture.worker.release()
+            let other = try fixture.submit(.read("other"), from: bob)
+            #expect(await theirs.outcome(of: other) == "did other")
+            #expect(fixture.result(change) == "did change")
+        }
+    }
+
+    // MARK: Shutdown
+
+    @Test func shutdownReportsWhatHasNotStarted() async throws {
+        let fixture = try Fixture()
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask { await fixture.handOff.run() }
+            while !fixture.isOpen { await Task.yield() }
+            let stream = try await fixture.openStream()
+            let running = try fixture.submit(.change("running", stalls: true))
+            #expect(await fixture.worker.nextStart() == "running")
+            let change = try fixture.submit(.change("change"))
+            let read = try fixture.submit(.read("read"))
+            fixture.handOff.shutDown()
+            #expect(throws: HandOffRefusal.closed) { try fixture.submit(.change("late")) }
+
+            // The stream ends while the running change goes on.
+            #expect(await stream.outcome(of: read) == "not done: shuttingDown")
+            #expect(await stream.outcome(of: change) == "not done: shuttingDown")
+            #expect(await stream.next() == nil)
+            #expect(fixture.result(running) == nil)
+            fixture.worker.release()
+            try await group.waitForAll()
+            #expect(fixture.result(running) == "did running")
+            #expect(fixture.worker.started == ["running"])
+            #expect(fixture.places == 0)
+        }
+    }
+
+    @Test func shutdownCancelsARunningRead() async throws {
+        let fixture = try Fixture()
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask { await fixture.handOff.run() }
+            while !fixture.isOpen { await Task.yield() }
+            let stream = try await fixture.openStream()
+            let read = try fixture.submit(.read("read", stalls: true))
+            #expect(await fixture.worker.nextStart() == "read")
+            fixture.handOff.shutDown()
+            #expect(await stream.outcome(of: read) == "not done: shuttingDown")
+            try await group.waitForAll()
+            #expect(fixture.worker.cancelled == ["read"])
+        }
+    }
+
+    @Test func cancellationAlsoLeavesNothingBehind() async throws {
+        let fixture = try Fixture()
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask { await fixture.handOff.run() }
+            while !fixture.isOpen { await Task.yield() }
+            let running = try fixture.submit(.change("running", stalls: true))
+            #expect(await fixture.worker.nextStart() == "running")
+            let waiting = try fixture.submit(.change("waiting"))
+            group.cancelAll()
+            try await group.waitForAll()
+            #expect(fixture.result(running) == "failed: cancelled")
+            #expect(fixture.result(waiting) == "not done: shuttingDown")
+            #expect(fixture.places == 0)
+            #expect(throws: HandOffRefusal.closed) { try fixture.submit(.change("late")) }
+        }
+    }
+
+    // MARK: Concurrency
+
+    /// Accepted commands submitted while others shut the system down are either done or reported.
+    @Test func manySubmittersLoseNothingAtShutdown() async throws {
+        for _ in 0..<20 {
+            var limits = HandOffLimits()
+            limits.resultsPerAgent = 1000
+            let fixture = try Fixture(limits: limits)
+            let accepted = Mutex<[(id: OperationID, agent: Agent, name: String)]>([])
+            await withTaskGroup(of: Void.self) { group in
+                group.addTask { await fixture.handOff.run() }
+                while !fixture.isOpen { await Task.yield() }
+                for n in 0..<8 {
+                    group.addTask {
+                        let agent = Agent(id: AgentID("agent \(n)"), tokenID: "")
+                        for i in 0..<1000 {
+                            let name = "\(n).\(i)"
+                            do throws(HandOffRefusal) {
+                                let id = try fixture.handOff.submit(.change(name), from: agent, to: work)
+                                accepted.withLock { $0.append((id, agent, name)) }
+                            } catch {
+                                if error == .closed { return }
+                                await Task.yield()
+                            }
+                        }
+                    }
+                }
+                while fixture.worker.started.count < 50 { await Task.yield() }
+                fixture.handOff.shutDown()
+            }
+            let started = Set(fixture.worker.started)
+            for (id, agent, name) in accepted.withLock({ $0 }) {
+                #expect(fixture.result(id, for: agent) == (started.contains(name) ? "did \(name)" : "not done: shuttingDown"))
+            }
+            #expect(started.count == fixture.worker.started.count)
+            #expect(fixture.places == 0)
+        }
+    }
+
+    @Test func manySubmittersRunEveryCommandOnce() async throws {
+        var limits = HandOffLimits()
+        limits.resultsPerAgent = 1000
+        try await Fixture.run(limits: limits) { fixture in
+            // Two tasks for each agent submit the same commands with the same keys.
+            let ids = try await withThrowingTaskGroup(of: [OperationID].self) { group in
+                for task in 0..<32 {
+                    group.addTask {
+                        let agent = Agent(id: AgentID("agent \(task / 2)"), tokenID: "")
+                        var ids: [OperationID] = []
+                        while ids.count < 50 {
+                            let command = FakeCommand.change("\(task / 2).\(ids.count)")
+                            do throws(HandOffRefusal) {
+                                ids.append(try fixture.handOff.submit(command, key: command.text, from: agent, to: work))
+                            } catch {
+                                guard error == .full || error == .agentLimit else { throw error }
+                                await Task.yield()
+                            }
+                        }
+                        return ids
+                    }
+                }
+                return try await group.reduce(into: Set()) { $0.formUnion($1) }
+            }
+            #expect(ids.count == 16 * 50)
+            while fixture.places > 0 || fixture.worker.started.count < ids.count { await Task.yield() }
+            let expected = Set((0..<16).flatMap { agent in (0..<50).map { "\(agent).\($0)" } })
+            #expect(fixture.worker.started.count == expected.count)
+            #expect(Set(fixture.worker.started) == expected)
+        }
+    }
+}
+
+extension Fixture {
+    var isOpen: Bool { handOff.accounts.values.allSatisfy { $0.store.isOpen } }
+
+    /// Opens a stream for an agent that had as many as it may. So it proves that the mail system has
+    /// seen one of them leave.
+    func openStreamWhenOneHasLeft() async throws -> FakeStream {
+        while true {
+            let stream = try handOff.openStream(for: alice, on: work)
+            if case .opened = await stream.next() { return stream }
+            await Task.yield()
+        }
+    }
+}

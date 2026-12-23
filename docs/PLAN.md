@@ -80,12 +80,14 @@ request ──> check ──> bounded queue ──> mail system (tasks) ──> 
 - **`202` means accepted, not done.** For a send it means "waiting for approval", never "sent". It
   isn't durable either: a crash loses commands that haven't started. An agent that hears nothing
   repeats the command with the same key.
-- **Operation IDs** are an HMAC of the agent and its key, using a server secret kept across
+- **Operation IDs** are an HMAC of the account, the agent and its key, using a server secret kept across
   restarts. Submitting needs no lookup, IDs can't be guessed, and the account's task drops
   duplicates. The same key with a different command is an error. Without a key the ID is random.
 - **Lost streams.** A result stays available by operation ID for a limited time, to the same agent
   only. Reads are cancelled when nobody wants them. An accepted change or send carries on, and an
-  agent repeating it with the same key gets the first result instead of a second action.
+  agent repeating it with the same key gets the first result instead of a second action. That holds
+  while the result is kept: afterwards the key is forgotten too, so preventing a second send for
+  longer is the ledger's job. A command that was refused or not done can be repeated.
 - **Slow agents.** When an agent's buffer is full its stream is closed. The mail system never waits
   for an agent.
 - **Inside.** One task owns each account's connections, and one task owns the ledger. Policy and
@@ -100,10 +102,17 @@ request ──> check ──> bounded queue ──> mail system (tasks) ──> 
 - **Shutdown.** When the server drains, new commands get 503, streams end, commands that haven't
   started are reported as not done, and a send in progress is recorded before the task ends.
 
-Requests still share two things, each behind a short lock that is never held while waiting: the
-account's queue, and the store of finished results, which is split by account. Opening a stream is a
-command too, so it needs no shared table. Requests for paths that aren't PhotonMail's touch none of
-this. **The owner approved these two locks on 2026-12-23,** on PhotonMail's own paths only. Anything
+Requests still share two things, each behind a short lock that is never held while waiting, nor
+together with the other:
+
+| Shared, for each account | What a request does with it |
+|---|---|
+| The queue | Adds a command or a new stream |
+| The result store | Fetches a finished result. Before adding to the queue, takes one of the agent's places, which are counted here so that the limit per agent needs no third lock |
+
+A request also reads the map of accounts, which never changes, and its own stream, which it shares
+only with the account's task. Opening a stream is a command too, so it needs no shared table.
+Requests for paths that aren't PhotonMail's touch none of this. **The owner approved these two locks on 2026-12-23,** on PhotonMail's own paths only. Anything
 more needs a new approval. #0012 benchmarks them under contention.
 
 Proposed targets:
