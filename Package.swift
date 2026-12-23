@@ -13,8 +13,8 @@ func photon(_ product: String) -> Target.Dependency {
     .product(name: product, package: "PhotonHTTP")
 }
 
-func library(_ name: String, _ dependencies: [Target.Dependency] = []) -> Target {
-    .target(name: name, dependencies: dependencies, swiftSettings: swiftSettings)
+func library(_ name: String, _ dependencies: [Target.Dependency] = [], linking: [LinkerSetting] = []) -> Target {
+    .target(name: name, dependencies: dependencies, swiftSettings: swiftSettings, linkerSettings: linking)
 }
 
 func tests(_ name: String, _ dependencies: [Target.Dependency] = []) -> Target {
@@ -36,7 +36,8 @@ let package = Package(
         .package(url: "https://github.com/brennanMKE/PhotonHTTP.git", exact: "0.1.1", traits: ["OpenSSL"]),
     ],
     targets: [
-        library("MailCore", [photon("HTTPCore")]),
+        // iconv is a separate system library on macOS and part of the C library on Linux.
+        library("MailCore", [photon("HTTPCore")], linking: [.linkedLibrary("iconv", .when(platforms: [.macOS]))]),
         library("MailTransport", ["MailCore", photon("HTTPCore"), photon("NetworkTransport")]),
         library("IMAP", ["MailCore", "MailTransport"]),
         library("Policy", ["MailCore"]),
