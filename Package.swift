@@ -58,7 +58,7 @@ let package = Package(
             swiftSettings: swiftSettings),
         library("MailTestSupport", ["MailCore", "MailTransport", photon("HTTPCore"), photon("HTTPTestSupport")]),
 
-        tests("MailCore", ["MailTestSupport"]),
+        tests("MailCore", ["MailTestSupport", photon("HTTPTestSupport")]),
         tests("MailTransport", ["MailTestSupport", photon("HTTPTestSupport")]),
         tests("IMAP", ["MailTestSupport"]),
         tests("Policy"),
