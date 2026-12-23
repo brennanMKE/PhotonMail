@@ -323,9 +323,10 @@ Sending comes last on purpose: roles, audit and drafts are proven before anythin
 1. **How approval proves a person is there** (before M2, with decision 2; #0010). Suggested: Touch
    ID on macOS, with MailBroker's matching code and the message's recipients in the prompt. Linux
    needs its own answer, such as a separate service user.
+   Options, also for decisions 2, 6 and 8: [TRUST.md](TRUST.md). Waiting for the owner.
 2. **Where credentials live** (before M2; #0010). Suggested: a file only the service user can read
    at first, then the Keychain once releases are signed with a stable identity: it ties access to
-   the code signature, so unsigned rebuilds cause prompts.
+   the code signature, so unsigned rebuilds cause prompts. Options: [TRUST.md](TRUST.md).
 3. **STARTTLS** (spike in #0013, decided before M2). Port 993 for IMAP and 465 for SMTP use TLS from
    the start, which is simpler and safer. Some providers offer SMTP only on 587 with STARTTLS, and
    Network.framework isn't designed to add TLS to an open connection.
@@ -336,12 +337,12 @@ Sending comes last on purpose: roles, audit and drafts are proven before anythin
    faster and allow reply tracking, but must be encrypted, as MailBroker's is.
 6. **How agents connect** (before M3; part of #0010). Now HTTP through PhotonHTTP. Suggested: a Unix
    socket with a small MCP command in front, so nothing listens on the network, with MCP over HTTP
-   on loopback as an option.
+   on loopback as an option. Options: [TRUST.md](TRUST.md).
 7. **License.** PhotonHTTP uses MIT.
 8. **Which program hosts it** (before M3; part of #0010). The shipped `photon` can't load middleware
    from another package. Suggested: `photonmail` embeds PhotonHTTP's server, and other custom
    servers can add the middleware too. Mail and public sites should not share a process by default
-   (section 6).
+   (section 6). Options: [TRUST.md](TRUST.md).
 9. **Sharing a mail connection.** Decided 2026-12-23: requests don't share it. They send events
    into the mail system and never wait for it (section 3; #0011). The two
    short locks at the hand-off are approved, on PhotonMail's own paths only.
