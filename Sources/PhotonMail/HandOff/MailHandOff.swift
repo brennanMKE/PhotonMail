@@ -104,6 +104,9 @@ package struct MailHandOff<Worker: MailWorker, C: Clock>: Sendable where C.Durat
         accounts[account]?.outcome(of: id, for: agent.id)
     }
 
+    /// Whether every account accepts commands: the mail system has started and hasn't ended.
+    package var isOpen: Bool { accounts.values.allSatisfy { $0.store.isOpen } }
+
     /// Does the mail work, until ``shutDown()`` or cancellation. Call it once, from
     /// `ServerComponent.run`: tasks started in a handler would run on its connection's event loop.
     ///
