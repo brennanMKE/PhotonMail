@@ -107,7 +107,7 @@ LibreSSL limits matter:
 
 ## Requests for PhotonHTTP
 
-Not sent yet.
+Sent on 2026-12-23. New API needs the owner's agreement there.
 
 1. **Trust anchors from the caller** (before M2 sends a password). Add
    `TLSClientConfiguration.trustAnchors: [[UInt8]]` (DER), empty by default, which means system trust.
