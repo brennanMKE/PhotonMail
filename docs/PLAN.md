@@ -69,29 +69,42 @@ request ──> check ──> bounded queue ──> mail system (tasks) ──> 
    └── 202 and an operation ID                └──> events ──> agent's stream (SSE or WebSocket)
 ```
 
-- **In.** The handler checks the connection and token, puts a command in a bounded queue without
-  waiting, and returns `202 Accepted` with an operation ID. If the queue is full or closed, it
-  returns 503. It never touches a mail connection, the ledger or an account's state.
+- **In.** The handler checks the connection and token, puts a command in the account's bounded
+  queue without waiting, and returns `202 Accepted` with an operation ID. If the queue is full or
+  closed, it returns 503. It never touches a mail connection, the ledger or an account's state.
+  Each account has its own queue, found through a map that never changes after startup. A limit per
+  agent keeps one agent from filling it.
 - **Out.** Each agent has a stream with a bounded buffer. Server-Sent Events are the default: they
   are plain HTTP, and MCP over HTTP already answers a call with an event stream. WebSockets are for
   interactions that need both directions on one connection.
-- **`202` means accepted, not done.** For a send it means "waiting for approval", never "sent".
+- **`202` means accepted, not done.** For a send it means "waiting for approval", never "sent". It
+  isn't durable either: a crash loses commands that haven't started. An agent that hears nothing
+  repeats the command with the same key.
+- **Operation IDs** are an HMAC of the agent and its key, using a server secret kept across
+  restarts. Submitting needs no lookup, IDs can't be guessed, and the account's task drops
+  duplicates. The same key with a different command is an error. Without a key the ID is random.
 - **Lost streams.** A result stays available by operation ID for a limited time, to the same agent
   only. Reads are cancelled when nobody wants them. An accepted change or send carries on, and an
   agent repeating it with the same key gets the first result instead of a second action.
 - **Slow agents.** When an agent's buffer is full its stream is closed. The mail system never waits
   for an agent.
 - **Inside.** One task owns each account's connections, and one task owns the ledger. Policy and
-  limits are checked there, so an accepted command can still be refused, with an event saying why.
+  limits are checked there, and the token again, so an accepted command can still be refused, with
+  an event saying why.
 - **Threads.** Mail work is Swift tasks on Swift's own pool, which has about one thread per core.
+  The tasks start from the server component, not from a handler, so they don't run on PhotonHTTP's
+  event loops, where parsing would delay connections.
   PhotonMail creates no threads and no dispatch queues, and nothing blocks a pool thread. Forcing
   the ledger to disk does block, so it uses PhotonHTTP's blocking pool. Long parsing is done in
   pieces, so it doesn't hold a core.
 - **Shutdown.** When the server drains, new commands get 503, streams end, commands that haven't
   started are reported as not done, and a send in progress is recorded before the task ends.
 
-What requests still share is the moment of handing over: adding to the queue takes a short lock and
-never waits. Requests for paths that aren't PhotonMail's touch none of this.
+Requests still share two things, each behind a short lock that is never held while waiting: the
+account's queue, and the store of finished results, which is split by account. Opening a stream is a
+command too, so it needs no shared table. Requests for paths that aren't PhotonMail's touch none of
+this. PhotonHTTP supports the design, but its rule 5 still asks for the owner's approval of these
+locks and a contention benchmark (#0011, #0012).
 
 Proposed targets:
 
@@ -330,7 +343,8 @@ Sending comes last on purpose: roles, audit and drafts are proven before anythin
    servers can add the middleware too. Mail and public sites should not share a process by default
    (section 6).
 9. **Sharing a mail connection.** Decided 2026-12-23: requests don't share it. They send events
-   into the mail system and never wait for it (section 3; #0011).
+   into the mail system and never wait for it (section 3; #0011). Still to confirm: the short
+   locks at the hand-off, limited to PhotonMail's own paths.
 
 ## 11. Standards
 
