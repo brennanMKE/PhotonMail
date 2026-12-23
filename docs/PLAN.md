@@ -103,8 +103,8 @@ request ──> check ──> bounded queue ──> mail system (tasks) ──> 
 Requests still share two things, each behind a short lock that is never held while waiting: the
 account's queue, and the store of finished results, which is split by account. Opening a stream is a
 command too, so it needs no shared table. Requests for paths that aren't PhotonMail's touch none of
-this. PhotonHTTP supports the design, but its rule 5 still asks for the owner's approval of these
-locks and a contention benchmark (#0011, #0012).
+this. **The owner approved these two locks on 2026-12-23,** on PhotonMail's own paths only. Anything
+more needs a new approval. #0012 benchmarks them under contention.
 
 Proposed targets:
 
@@ -343,8 +343,8 @@ Sending comes last on purpose: roles, audit and drafts are proven before anythin
    servers can add the middleware too. Mail and public sites should not share a process by default
    (section 6).
 9. **Sharing a mail connection.** Decided 2026-12-23: requests don't share it. They send events
-   into the mail system and never wait for it (section 3; #0011). Still to confirm: the short
-   locks at the hand-off, limited to PhotonMail's own paths.
+   into the mail system and never wait for it (section 3; #0011). The two
+   short locks at the hand-off are approved, on PhotonMail's own paths only.
 
 ## 11. Standards
 
