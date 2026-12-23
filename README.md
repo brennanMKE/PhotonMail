@@ -36,3 +36,7 @@ mail for a domain or relay mail for other programs.
 ## Platforms
 
 macOS 15 or later first, then Linux.
+
+## Releasing
+
+Nothing is released yet. The steps are in [docs/RELEASING.md](docs/RELEASING.md).
