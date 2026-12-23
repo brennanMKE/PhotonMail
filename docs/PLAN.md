@@ -53,6 +53,8 @@ has. The two projects coordinate on design, architecture and testing.
   mail is proposed to PhotonHTTP first.
 - PhotonHTTP's `docs/PRIORITY.md` applies: PhotonMail adds no cost and no shared state to requests
   that aren't for it, and never blocks an event-loop thread.
+- A middleware doesn't own the listeners, so it can't rely on the server listening only on
+  loopback. It checks the connection of every request for its paths (#0015).
 - A mail failure must not stop the server. An error thrown from a component's `run` shuts PhotonHTTP
   down, so PhotonMail handles its own failures and reports itself unavailable.
 
@@ -106,6 +108,9 @@ Rules:
 - Mail outside a role looks the same as mail that doesn't exist. The error lists what the role
   *can* see and tells the agent to say so, so it doesn't answer with the wrong folder's mail.
 - Agents can't read or change roles, limits or approvals.
+- Search obeys the role too. A role can't search a field it can't read (no body search with only
+  `headers`), and results are filtered by the role's limits before they are counted or returned.
+  Otherwise search answers questions about mail the role can't see.
 - `photonmail check` validates the config and explains in words what each role allows.
 
 ## 5. Sending
@@ -157,14 +162,17 @@ people it reaches. The approval screen and recipient allowlists are the protecti
 | Hostile or malformed mail | Bounds-checked parsers with limits on size, header count and nesting |
 | Credentials leaking | Never in logs, errors, audit records or agent results |
 | Interception | TLS required with certificate checks; never falls back to cleartext |
-| Agent requests from the network or a web page | Loopback or a Unix socket only by default; a token on every request; `Host` and `Origin` checked, which also stops DNS rebinding |
+| Agent requests from the network or a web page | Loopback or a Unix socket only by default, checked by the middleware on each request's connection (#0015); a token on every request; `Host` and `Origin` checked, which also stops DNS rebinding |
+| Text that misleads the owner at approval, in `photonmail check` or in the audit log | Text from agents and mail is shown with control characters, terminal escapes and direction marks made visible; addresses are shown in full |
 | A flaw in a public site served by the same process | It would share memory with the mail credentials, so the default is a separate PhotonHTTP process for mail |
 
 **The hardest one:** an agent with a shell, running as the same user as PhotonMail, can reach
 whatever that user can. A token doesn't stop it from reading PhotonMail's files or running the
 approve command. Approval therefore needs proof that a person is there (Touch ID on macOS), or
-the service must run as a different user from the agents. This has to be settled before sending
-is built (section 10).
+the service must run as a different user from the agents. Proof at approval is not enough by
+itself: if that agent can read the stored credential, it can log in to the provider directly and
+needs no approval. So this starts with the first stored credential, in M2, and has to be settled
+before then (#0010; section 10, decisions 1, 2, 6 and 8).
 
 ## 7. Efficiency
 
@@ -173,7 +181,8 @@ repeats a small request millions of times. PhotonMail spends most of its life id
 a mail server, so the costs that matter are **idle work, round trips, bytes fetched and memory
 per message**.
 
-- **Sleep when idle.** Use IMAP IDLE where the server has it, instead of polling.
+- **Sleep when idle.** Use IMAP IDLE where the server has it, instead of polling. IDLE watches
+  one folder per connection and is only worth holding open if something uses the news (#0014).
 - **Few round trips.** Reuse connections and pipeline IMAP commands where that is safe.
 - **Fetch only what is needed.** Headers and structure first, then single body parts. Never
   download an attachment to show a subject line.
@@ -182,6 +191,8 @@ per message**.
 - **Bounded everything.** No unbounded buffers, queues or caches.
 - **One owner per connection.** Accounts share no mutable state. The send ledger is the
   deliberate exception: a limit on the whole service needs one owner, and sends are rare.
+
+How each cost is measured is #0012. A goal without a measurement doesn't count as met.
 
 ### Swift features to use
 
@@ -217,7 +228,7 @@ labelling, moving, drafting and sending.
 | A thin MCP command that forwards to the service and holds no data or credentials | `photonmail mcp` |
 | Untrusted-content notice in tool descriptions and at the top of each result | From M3 |
 | Errors that say what the agent can see | Section 4 |
-| Messages identified by `Message-ID`, falling back to folder, UIDVALIDITY and UID | M2 |
+| Messages identified by `Message-ID`, falling back to folder, UIDVALIDITY and UID | M2, for threading only. The sender chooses the `Message-ID` and can copy another message's, so access checks and fetches use account, folder, UIDVALIDITY and UID |
 | Threads from the provider's IDs, or built from `References` and `In-Reply-To` | M2 |
 | Quoted replies trimmed from the text agents get | M3; it also saves agent tokens |
 | Aliases count as you only once you confirm them | Reply handling, M4 |
@@ -239,7 +250,8 @@ Sent, saved by the provider (Gmail does this) or by us with `APPEND`.
 Each ends with passing tests. Automated tests use scripted servers, never a real mailbox.
 
 - **M0 Foundations.** Package on PhotonHTTP, bounded reader, mail connection, test support, a
-  middleware skeleton, CI.
+  middleware skeleton with its request checks, efficiency measures, CI. Also the decisions and
+  the TLS spike that M2 can't start without (#0010, #0011, #0013, #0014).
 - **M1 Messages.** Parse and write headers, addresses, MIME, encoded words and charsets.
   *Done when* malformed fixtures never crash or exceed limits.
 - **M2 IMAP, read-only.** TLS, login, folders, search, partial fetch, IDLE, reconnect.
@@ -247,7 +259,9 @@ Each ends with passing tests. Automated tests use scripted servers, never a real
 - **M3 Roles and agents.** Policy, tokens, audit log, MCP tools, `photonmail check`.
   *Done when* every action is tested both granted and refused. **First useful release:** agents
   can read and search.
-- **M4 Organize and draft.** Label, move, Trash, and drafts saved to the account.
+- **M4 Organize and draft.** Label, move, Trash, and drafts saved to the account. Move uses
+  `MOVE`, or `COPY` with `UID EXPUNGE` (UIDPLUS). Without either it is refused: a plain `EXPUNGE`
+  permanently deletes every message marked deleted in the folder.
 - **M5 Send.** SMTP submission, approval, limits, the ledger and the stop switch.
   *Done when* tests cover a 100,000-recipient message, a loop of 100,000 single messages, a crash
   at each step of a send, a full disk and a clock moved back, and none exceeds the limits.
@@ -257,33 +271,35 @@ Sending comes last on purpose: roles, audit and drafts are proven before anythin
 
 ## 10. Open decisions
 
-1. **How approval proves a person is there** (before M5). Suggested: Touch ID on macOS, with
-   MailBroker's matching code and the message's recipients in the prompt. Linux needs its own
-   answer, such as a separate service user.
-2. **Where credentials live** (before M2). Suggested: a file only the service user can read at
-   first, then the Keychain once releases are signed with a stable identity: it ties access to
+1. **How approval proves a person is there** (before M2, with decision 2; #0010). Suggested: Touch
+   ID on macOS, with MailBroker's matching code and the message's recipients in the prompt. Linux
+   needs its own answer, such as a separate service user.
+2. **Where credentials live** (before M2; #0010). Suggested: a file only the service user can read
+   at first, then the Keychain once releases are signed with a stable identity: it ties access to
    the code signature, so unsigned rebuilds cause prompts.
-3. **STARTTLS** (during M2). Port 993 for IMAP and 465 for SMTP use TLS from the start, which is
-   simpler and safer. Some providers offer SMTP only on 587 with STARTTLS, and Network.framework
-   isn't designed to add TLS to an open connection. Needs a spike.
+3. **STARTTLS** (spike in #0013, decided before M2). Port 993 for IMAP and 465 for SMTP use TLS from
+   the start, which is simpler and safer. Some providers offer SMTP only on 587 with STARTTLS, and
+   Network.framework isn't designed to add TLS to an open connection.
 4. **OAuth** (after M5). App passwords cover personal Gmail, iCloud and Fastmail. Microsoft
    accounts need OAuth.
-5. **Local mail storage** (before M3). Suggested: store no message bodies, only the ledger,
-   drafts and audit log. A cache would be faster and allow reply tracking, but must be encrypted,
-   as MailBroker's is.
-6. **How agents connect** (before M3). Now HTTP through PhotonHTTP. Suggested: a Unix socket with a
-   small MCP command in front, so nothing listens on the network, with MCP over HTTP on loopback as
-   an option.
+5. **Local mail storage** (before M2, because it decides whether M2 needs IDLE and sync; #0014).
+   Suggested: store no message bodies, only the ledger, drafts and audit log. A cache would be
+   faster and allow reply tracking, but must be encrypted, as MailBroker's is.
+6. **How agents connect** (before M3; part of #0010). Now HTTP through PhotonHTTP. Suggested: a Unix
+   socket with a small MCP command in front, so nothing listens on the network, with MCP over HTTP
+   on loopback as an option.
 7. **License.** PhotonHTTP uses MIT.
-8. **Which program hosts it** (before M3). The shipped `photon` can't load middleware from another
-   package. Suggested: `photonmail` embeds PhotonHTTP's server, and other custom servers can add the
-   middleware too. Mail and public sites should not share a process by default (section 6).
-9. **Sharing a mail connection** (during M2). Requests from several agents need the same account's
-   IMAP connection, and sends need one ledger, while PhotonHTTP forbids requests waiting on shared
-   state. This needs the owner's approval as an exception. Suggested limits: only PhotonMail's own
-   paths, suspend and never block a thread, one owner per account, bounded queues with timeouts.
+8. **Which program hosts it** (before M3; part of #0010). The shipped `photon` can't load middleware
+   from another package. Suggested: `photonmail` embeds PhotonHTTP's server, and other custom
+   servers can add the middleware too. Mail and public sites should not share a process by default
+   (section 6).
+9. **Sharing a mail connection** (before #0009, whose status flag is the first shared state; #0011).
+   Requests from several agents need the same account's IMAP connection, and sends need one ledger,
+   while PhotonHTTP forbids requests waiting on shared state. This needs the owner's approval as an
+   exception. Suggested limits: only PhotonMail's own paths, suspend and never block a thread, one
+   owner per account, bounded queues with timeouts.
 
 ## 11. Standards
 
-IMAP: RFC 9051 and 3501, IDLE 2177, MOVE 6851, CONDSTORE/QRESYNC 7162. SMTP: RFC 5321, submission
-6409, TLS for mail 8314. Messages: RFC 5322, MIME 2045–2047.
+IMAP: RFC 9051 and 3501, IDLE 2177, UIDPLUS 4315, MOVE 6851, CONDSTORE/QRESYNC 7162. SMTP: RFC 5321,
+submission 6409, AUTH 4954, STARTTLS 3207, TLS for mail 8314. Messages: RFC 5322, MIME 2045–2047.

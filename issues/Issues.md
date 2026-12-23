@@ -307,11 +307,11 @@ Use the target names from `docs/PLAN.md` section 3: `MailCore`, `IMAP`, `SMTP`, 
 
 ## Milestones
 
-Milestones and their goals are defined in `docs/PLAN.md` section 9. Work them in order; the issue number is only a filing order. Within a milestone, take the lowest-numbered `open` issue whose **Blocked by** issues are all `resolved` or `closed`. Issues for a later milestone are filed when the one before it is nearly done.
+Milestones and their goals are defined in `docs/PLAN.md` section 9. Work them in order; the issue number is only a filing order. Within a milestone, take the lowest-numbered `open` issue whose **Blocked by** issues are all `resolved` or `closed`. Issues for a later milestone are filed when the one before it is nearly done. A decision or spike that a later milestone can't start without is filed early, in M0. #0010, #0011 and #0014 wait for the owner's decision: an agent prepares the proposal and leaves the issue `open`. M1 may start while #0010 and #0014 wait; M2 may not.
 
 | Id | Milestone | Issues | Done when |
 |---|---|---|---|
-| M0 | Foundations | #0001–#0009 | `scripts/check.sh` passes from a clean clone, a test drives a scripted server over the in-memory transport, and the middleware runs in a PhotonHTTP server |
+| M0 | Foundations | #0001–#0015 | `scripts/check.sh` passes from a clean clone, a test drives a scripted server over the in-memory transport, the middleware runs in a PhotonHTTP server and refuses requests from outside, and the efficiency measures exist |
 | M1 | Messages | not filed | Malformed fixtures never crash or exceed limits |
 | M2 | IMAP, read-only | not filed | A test proves no command that changes the mailbox can be sent |
 | M3 | Roles and agents | not filed | Every action is tested both granted and refused |
