@@ -133,7 +133,8 @@ Limits count **recipients** (To, Cc and Bcc together), because one message can h
 | Absolute ceiling per day, whole service | 500 | Nobody: fixed in the code |
 
 - **Limits apply to approved mail too.** Approval doesn't bypass them.
-- **Count first, then send.** Recipients are recorded on disk before the message goes to SMTP.
+- **Count first, then send.** Recipients are recorded on disk before the message goes to SMTP,
+  never in cleanup code, which may not run to completion at shutdown.
   If the ledger can't be read or written, nothing is sent.
 - **Restarts don't reset anything,** and neither does moving the clock back.
 - **No blind retries.** If the connection drops after the message body was sent, it may have been
@@ -278,8 +279,9 @@ Sending comes last on purpose: roles, audit and drafts are proven before anythin
    package. Suggested: `photonmail` embeds PhotonHTTP's server, and other custom servers can add the
    middleware too. Mail and public sites should not share a process by default (section 6).
 9. **Sharing a mail connection** (during M2). Requests from several agents need the same account's
-   IMAP connection, while PhotonHTTP forbids requests waiting on shared state. Agree with PhotonHTTP
-   how that rule applies to waiting on a remote mail server.
+   IMAP connection, and sends need one ledger, while PhotonHTTP forbids requests waiting on shared
+   state. This needs the owner's approval as an exception. Suggested limits: only PhotonMail's own
+   paths, suspend and never block a thread, one owner per account, bounded queues with timeouts.
 
 ## 11. Standards
 
