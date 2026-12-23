@@ -326,9 +326,10 @@ Sending comes last on purpose: roles, audit and drafts are proven before anythin
 2. **Where credentials live** (before M2; #0010). Suggested: a file only the service user can read
    at first, then the Keychain once releases are signed with a stable identity: it ties access to
    the code signature, so unsigned rebuilds cause prompts.
-3. **STARTTLS** (spike in #0013, decided before M2). Port 993 for IMAP and 465 for SMTP use TLS from
-   the start, which is simpler and safer. Some providers offer SMTP only on 587 with STARTTLS, and
-   Network.framework isn't designed to add TLS to an open connection.
+3. **STARTTLS** (spike in #0013, decided before M2). Facts and a recommendation are in
+   [TLS-CLIENT.md](TLS-CLIENT.md). Port 993 for IMAP and 465 for SMTP use TLS from the start, which
+   is simpler. iCloud and Microsoft document SMTP only on 587 with STARTTLS. It works on macOS, but
+   PhotonHTTP would have to add it.
 4. **OAuth** (after M5). App passwords cover personal Gmail, iCloud and Fastmail. Microsoft
    accounts need OAuth.
 5. **Local mail storage** (before M2, because it decides whether M2 needs IDLE and sync; #0014).
