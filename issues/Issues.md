@@ -303,7 +303,7 @@ The `*` matches the U+202F. Substitute the actual timestamp; if you don't know w
 
 ## Module conventions for this project
 
-Use the target names from `docs/PLAN.md` section 3: `MailCore`, `IMAP`, `SMTP`, `MailTransport`, `Policy`, `Outbox`, `AuditLog`, `AgentInterface`, `PhotonMail`, `photonmail`, `MailTestSupport`. For work outside a target, use `Package`, `Tooling` or `Docs`.
+Use the target names from `docs/PLAN.md` section 3: `MailCore`, `IMAP`, `SMTP`, `MailTransport`, `Policy`, `Outbox`, `AuditLog`, `AgentInterface`, `PhotonMail`, `PhotonMailCommand`, `MailTestSupport`. For work outside a target, use `Package`, `Tooling` or `Docs`.
 
 ## Milestones
 
