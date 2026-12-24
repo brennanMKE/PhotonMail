@@ -15,11 +15,14 @@ PASSWORD=photonmail-test
 PARENT=$(cd "$(dirname "$0")/.." && pwd)/.test-identity
 OUT=$PARENT/mail
 
-# other.example.com.der is written last. Certificates about to expire are replaced.
-if [ -s "$OUT/other.example.com.der" ] &&
-  "$OPENSSL" x509 -inform der -in "$OUT/other.example.com.der" -noout -checkend 86400 >/dev/null; then
-  exit 0
-fi
+# Certificates about to expire are replaced.
+is_complete() {
+  for name in ca.der mail.example.com.p12 mail.example.com.der other.example.com.p12 other.example.com.der; do
+    [ -s "$OUT/$name" ] || return 1
+  done
+  "$OPENSSL" x509 -inform der -in "$OUT/other.example.com.der" -noout -checkend 86400 >/dev/null 2>&1
+}
+if is_complete; then exit 0; fi
 
 mkdir -p "$PARENT"
 TMP=$(mktemp -d "$PARENT/.tmp.XXXXXX")
@@ -76,7 +79,16 @@ END
   "$OPENSSL" x509 -in leaf.pem -outform der -out "$host.der"
 done
 
-mkdir -p "$OUT"
+mkdir new
 for file in ca.der mail.example.com.p12 mail.example.com.der other.example.com.p12 other.example.com.der; do
-  mv -f "$file" "$OUT/$file"
+  mv "$file" "new/$file"
 done
+# Several test programs may do this at the same time. The whole folder is put in place in one step, so there is never a mix of
+# two sets (#0060). Whoever comes later keeps the set that is there.
+if ! is_complete; then
+  if [ -e "$OUT" ]; then mv "$OUT" old 2>/dev/null || true; fi
+  mv new "$OUT" 2>/dev/null || true
+  # If the folder appeared just before that, `mv` puts the new one into it.
+  rm -rf "$OUT/new"
+fi
+is_complete
