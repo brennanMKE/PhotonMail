@@ -6,10 +6,18 @@ import HTTPCore
 /// operation ID.
 package final class MailEventStream<Reply: MailReply>: Sendable {
     private let subscriber: Subscriber<Reply>
+    /// Runs once, when nobody holds this or what it carried any more.
+    private let whenGone: @Sendable () -> Void
 
-    init(_ subscriber: Subscriber<Reply>) { self.subscriber = subscriber }
+    init(_ subscriber: Subscriber<Reply>, whenGone: @escaping @Sendable () -> Void = {}) {
+        self.subscriber = subscriber
+        self.whenGone = whenGone
+    }
 
-    deinit { subscriber.end() }
+    deinit {
+        subscriber.end()
+        whenGone()
+    }
 
     /// The next event, or `nil` when the stream has ended or the task is cancelled.
     package func next() async -> MailEvent<Reply>? { await subscriber.events.next() }

@@ -1,3 +1,4 @@
+import AgentInterface
 import HTTPCore
 
 #if canImport(Darwin)

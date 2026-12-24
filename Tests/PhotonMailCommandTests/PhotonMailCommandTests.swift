@@ -61,10 +61,13 @@ func readsArguments(arguments: [String], command: PhotonMailCommand.Command?) {
         let authorization = try await child.authorization()
 
         let events = try await BSDSocketTransport.connect(host: "127.0.0.1", port: port)
-        try await events.send(ByteBuffer(bytes: "GET /mail/events HTTP/1.1\r\nHost: localhost\r\n\(authorization)\r\n".utf8), endOfStream: false)
+        try await events.send(ByteBuffer(bytes: "GET /mail/accounts/demo/events HTTP/1.1\r\nHost: localhost\r\n\(authorization)\r\n".utf8), endOfStream: false)
         var received = ByteBuffer()
         func text() -> String { received.readableView.string(in: received) }
-        while !text().contains("event: opened") { #expect(try await events.receive(into: &received, maxLength: 4096) > 0) }
+        while !text().contains("event: opened") {
+            let count = try await events.receive(into: &received, maxLength: 4096)
+            try #require(count > 0, "\(text())")
+        }
 
         child.signal(number)
         // The open stream ends instead of holding up the server.

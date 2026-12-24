@@ -80,7 +80,7 @@ private struct SeededGenerator: RandomNumberGenerator {
             for name in folders {
                 for limit in [1, 3, 50] { commands.append(.search(try SearchRequest(in: folder(name), limit: limit))) }
             }
-            for reference in references { commands += [.header(reference), .text(reference), .attachment([2], of: reference)] }
+            for reference in references { commands += [.header(reference), .text(reference), .attachments(of: reference), .attachment([2], of: reference)] }
             for command in commands { outcomes.append((command, await fixture.perform(command))) }
             let count = try fixture.records().count
             #expect(count == commands.count)
@@ -113,7 +113,7 @@ private struct SeededGenerator: RandomNumberGenerator {
             let expected: Bool? = switch command {
             case .header(let reference): messages.first { $0.reference == reference }.map { allows(.headers, $0) }
             case .text(let reference): messages.first { $0.reference == reference }.map { allows(.read, $0) }
-            case .attachment(_, let reference): messages.first { $0.reference == reference }.map { allows(.attachments, $0) }
+            case .attachments(let reference), .attachment(_, let reference): messages.first { $0.reference == reference }.map { allows(.attachments, $0) }
             case .folders, .search: nil
             }
             if let expected { #expect(((try? outcome.get()) != nil) == expected, "\(command)") }

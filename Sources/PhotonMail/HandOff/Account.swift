@@ -5,11 +5,18 @@ struct Operation<Command: MailCommand>: Sendable {
     let id: OperationID
     let agent: Agent
     let command: Command
+    /// It has a stream of its own, so nobody else knows its ID.
+    var isFollowed = false
+
+    /// Its outcome goes to its stream only.
+    var isPrivate: Bool { isFollowed && command.isRead }
 }
 
 /// What a request puts in an account's queue.
 enum AccountRequest<Command: MailCommand, Reply: MailReply>: Sendable {
     case perform(Operation<Command>)
+    /// A command with a stream of its own, which carries its outcome and nothing else.
+    case follow(Operation<Command>, Subscriber<Reply>)
     case subscribe(Subscriber<Reply>)
 }
 
@@ -136,6 +143,8 @@ private struct AccountState<Worker: MailWorker, C: Clock> where C.Duration == Du
     private struct Stream {
         let subscriber: Subscriber<Worker.Reply>
         var isOpen = false
+        /// The one command that it follows, or `nil` for a stream of all the agent's events.
+        var operation: OperationID?
     }
 
     private let account: Account<Worker, C>
@@ -229,6 +238,10 @@ private struct AccountState<Worker: MailWorker, C: Clock> where C.Duration == Du
             } else {
                 store.releasePlace(of: operation.agent.id)
             }
+        case .follow(let operation, let subscriber):
+            // Its ID is random, so it can't have come before.
+            waiting.append(operation)
+            watch(Stream(subscriber: subscriber, isOpen: true, operation: operation.id), in: &tasks)
         }
     }
 
@@ -254,30 +267,45 @@ private struct AccountState<Worker: MailWorker, C: Clock> where C.Duration == Du
         return false
     }
 
+    /// A followed command keeps its place. Its stream gives it back.
+    private func releasePlace(of operation: Operation<Command>) {
+        if !operation.isFollowed { store.releasePlace(of: operation.agent.id) }
+    }
+
     private mutating func startNext(in tasks: inout Tasks) {
         guard running == nil, !waiting.isEmpty, store.isOpen else { return }
         let next = Running(operation: waiting.removeFirst())
         running = next
-        store.releasePlace(of: next.operation.agent.id)
+        releasePlace(of: next.operation)
         tasks.addTask { [account] in .finished(await account.carryOut(next.operation, unless: next.stop)) }
     }
 
     /// Keeps the outcome before sending it, so an agent that hears of it can fetch it.
+    ///
+    /// A read with a stream of its own goes there only, and is forgotten if that is gone.
     private mutating func report(_ outcome: Outcome, of operation: Operation<Command>) {
+        if let (number, stream) = streams.first(where: { $0.value.operation == operation.id }) {
+            streams[number] = nil
+            _ = stream.subscriber.events.trySend(.finished(operation.id, outcome))
+            stream.subscriber.end()
+        }
+        if operation.isPrivate { return }
         let expires = account.clock.now.advanced(by: account.limits.resultLifetime)
         store.keep(outcome, of: operation.command, as: operation.id, for: operation.agent.id, until: expires)
         hasResults = true
         send(.finished(operation.id, outcome), to: operation.agent.id)
     }
 
-    /// Stops the reads of `agent`, or of everyone.
+    /// Stops the reads of `agent`, except those that somebody follows, or everyone's.
     private mutating func stopReads(of agent: AgentID?, because reason: Outcome.Reason) {
-        func isUnwanted(_ operation: Operation<Command>) -> Bool {
-            operation.command.isRead && (agent == nil || operation.agent.id == agent)
-        }
+        stopReads(because: reason) { agent == nil || ($0.agent.id == agent && !$0.isFollowed) }
+    }
+
+    private mutating func stopReads(because reason: Outcome.Reason, where isMeant: (Operation<Command>) -> Bool) {
+        func isUnwanted(_ operation: Operation<Command>) -> Bool { operation.command.isRead && isMeant(operation) }
         var stopped = waiting.filter(isUnwanted)
         waiting.removeAll(where: isUnwanted)
-        for operation in stopped { store.releasePlace(of: operation.agent.id) }
+        for operation in stopped { releasePlace(of: operation) }
         if let current = running, !current.isAbandoned, isUnwanted(current.operation) {
             running?.isAbandoned = true
             current.stop.finish()
@@ -289,19 +317,25 @@ private struct AccountState<Worker: MailWorker, C: Clock> where C.Duration == Du
     // MARK: Streams
 
     private mutating func addStream(_ subscriber: Subscriber<Worker.Reply>, in tasks: inout Tasks) {
-        guard streams.values.count(where: { $0.subscriber.agent.id == subscriber.agent.id }) < account.limits.streamsPerAgent
+        guard streams.values.count(where: { $0.operation == nil && $0.subscriber.agent.id == subscriber.agent.id }) < account.limits.streamsPerAgent
         else {
             _ = subscriber.events.trySend(.refused(.tooManyStreams))
             return subscriber.end()
         }
+        let number = watch(Stream(subscriber: subscriber), in: &tasks)
+        check(subscriber, number, in: &tasks)
+    }
+
+    @discardableResult
+    private mutating func watch(_ stream: Stream, in tasks: inout Tasks) -> Int {
         lastStream += 1
         let number = lastStream
-        streams[number] = Stream(subscriber: subscriber)
-        check(subscriber, number, in: &tasks)
+        streams[number] = stream
         tasks.addTask {
-            await subscriber.waitUntilEnded()
+            await stream.subscriber.waitUntilEnded()
             return .streamEnded(number)
         }
+        return number
     }
 
     private func check(_ subscriber: Subscriber<Worker.Reply>, _ number: Int, in tasks: inout Tasks) {
@@ -311,16 +345,18 @@ private struct AccountState<Worker: MailWorker, C: Clock> where C.Duration == Du
     /// Never waits for an agent: a stream with no room is ended, which its own task then reports
     /// as ``Step/streamEnded(_:)``.
     private func send(_ event: Event, to agent: AgentID) {
-        for stream in streams.values where stream.isOpen && stream.subscriber.agent.id == agent {
+        for stream in streams.values where stream.isOpen && stream.operation == nil && stream.subscriber.agent.id == agent {
             if !stream.subscriber.events.trySend(event) { stream.subscriber.end() }
         }
     }
 
     private mutating func endStream(_ number: Int) {
-        guard let subscriber = streams.removeValue(forKey: number)?.subscriber else { return }
-        subscriber.end()
-        let agent = subscriber.agent.id
-        if !streams.values.contains(where: { $0.subscriber.agent.id == agent }) {
+        guard let stream = streams.removeValue(forKey: number) else { return }
+        stream.subscriber.end()
+        let agent = stream.subscriber.agent.id
+        if let operation = stream.operation {
+            stopReads(because: .nobodyWaiting) { $0.id == operation }
+        } else if !streams.values.contains(where: { $0.operation == nil && $0.subscriber.agent.id == agent }) {
             stopReads(of: agent, because: .nobodyWaiting)
         }
     }
@@ -337,7 +373,7 @@ private struct AccountState<Worker: MailWorker, C: Clock> where C.Duration == Du
         let changes = waiting
         waiting = []
         for operation in changes {
-            store.releasePlace(of: operation.agent.id)
+            releasePlace(of: operation)
             report(.notDone(.shuttingDown), of: operation)
         }
         // Now, not after the running change: the server waits for its connections to close.

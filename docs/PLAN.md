@@ -88,6 +88,9 @@ request ──> check ──> bounded queue ──> mail system (tasks) ──> 
   agent repeating it with the same key gets the first result instead of a second action. That holds
   while the result is kept: afterwards the key is forgotten too, so preventing a second send for
   longer is the ledger's job. A command that was refused or not done can be repeated.
+- **Following one command.** An MCP call opens a stream for just that command (#0034). Its outcome goes there
+  only. If the stream is left, the read is stopped, whatever other streams the agent has. The command keeps its
+  place until the stream is gone, so results that nobody collects stay few.
 - **Slow agents.** When an agent's buffer is full its stream is closed. The mail system never waits
   for an agent.
 - **Inside.** One task owns each account's connections, and one task owns the ledger. Policy and
@@ -130,8 +133,8 @@ Proposed targets:
 | `Policy` | Roles, scopes and decisions; pure functions with no I/O |
 | `Outbox` | Drafts, approvals, send limits, the send ledger. `SMTP` imports it, never the reverse |
 | `AuditLog` | Append-only record of requests and decisions |
-| `AgentInterface` | MCP tools and agent tokens. It doesn't import `Outbox`, so it can't approve |
-| `PhotonMail` | The PhotonHTTP middleware and component that ties the rest together, and the configuration with its explanation in words |
+| `AgentInterface` | Agent tokens, the MCP messages, and strict JSON reading and writing, which the configuration uses too. It doesn't import `Outbox`, so it can't approve |
+| `PhotonMail` | The PhotonHTTP middleware and component that ties the rest together, with the REST routes and MCP tools, and the configuration with its explanation in words |
 | `PhotonMailCommand` | The `photonmail` program: command line, and a server with only PhotonMail in it. Named so because `photonmail` and `PhotonMail` collide on a case-insensitive disk |
 | `MailTestSupport` | Transport faults and scripted IMAP and SMTP servers, over PhotonHTTP's in-memory transports |
 | `MailBench` | Benchmarks, for development only; not a product |
@@ -223,7 +226,16 @@ text or file and decide again, write one audit record, answer.
 - **Mail is marked** with the type `Untrusted`. Replies say what was cut off, doubtful or invisible.
 - **Sizes.** 256 KB of text, and files up to 1,000,000 bytes, because a result is kept in memory.
 
-**What still leaks.** An agent whose role is limited to some people can learn a little about the other mail in
+### REST and MCP
+
+[API.md](API.md) describes both (#0034). They share one translation to `ReadingCommand` and one from its reply to
+JSON, and decide nothing about permissions, except that an account without a role looks like one that
+doesn't exist. `Untrusted` text can only be written into a field named `untrusted`. Replies are written in pieces of
+about 16 KB, so a large one doesn't hold an event loop.
+
+### What still leaks
+
+An agent whose role is limited to some people can learn a little about the other mail in
 a folder that it can see:
 
 | What | How | Made smaller by |

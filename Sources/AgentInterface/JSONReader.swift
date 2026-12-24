@@ -1,6 +1,6 @@
 /// One value of a JSON text, and where it starts.
-struct JSONValue: Sendable, Equatable {
-    enum Content: Sendable, Equatable {
+package struct JSONValue: Sendable, Equatable {
+    package enum Content: Sendable, Equatable {
         case object([Member])
         case array([JSONValue])
         /// Decoded, and valid UTF-8.
@@ -10,38 +10,42 @@ struct JSONValue: Sendable, Equatable {
         case null
     }
 
-    struct Member: Sendable, Equatable {
+    package struct Member: Sendable, Equatable {
         /// Decoded, and valid UTF-8. Never twice in one object.
-        let key: [UInt8]
-        let keyOffset: Int
-        let value: JSONValue
+        package let key: [UInt8]
+        package let keyOffset: Int
+        package let value: JSONValue
     }
 
-    let content: Content
+    package let content: Content
     /// Bytes before the value.
-    let offset: Int
+    package let offset: Int
 }
 
 /// One step from an object or a list to a value in it.
-enum JSONStep: Sendable, Equatable {
+package enum JSONStep: Sendable, Equatable {
     case key([UInt8])
     case index(Int)
 }
 
 /// Reads JSON (RFC 8259) and refuses whatever two programs might read differently: repeated keys,
 /// numbers that aren't plain integers, lone surrogates and bytes that aren't UTF-8.
-struct JSONReader {
-    struct Limits: Sendable {
+package struct JSONReader {
+    package struct Limits: Sendable {
         /// Longest text in bytes.
-        var size = 1024 * 1024
+        package var size: Int
         /// Objects and lists inside each other.
-        var depth = 16
+        package var depth: Int
         /// Values in the whole text, with objects and lists.
-        var values = 100_000
+        package var values: Int
+
+        package init(size: Int = 1024 * 1024, depth: Int = 16, values: Int = 100_000) {
+            (self.size, self.depth, self.values) = (size, depth, values)
+        }
     }
 
-    enum Problem: Error, Sendable, Equatable {
-        enum Expected: Sendable { case value, key, colon, commaOrEnd, end }
+    package enum Problem: Error, Sendable, Equatable {
+        package enum Expected: Sendable { case value, key, colon, commaOrEnd, end }
 
         case tooLarge(limit: Int)
         case tooDeep(limit: Int)
@@ -59,11 +63,11 @@ struct JSONReader {
         case repeatedKey
     }
 
-    struct Failure: Error, Sendable, Equatable {
-        let problem: Problem
+    package struct Failure: Error, Sendable, Equatable {
+        package let problem: Problem
         /// Bytes before the place.
-        let offset: Int
-        let path: [JSONStep]
+        package let offset: Int
+        package let path: [JSONStep]
     }
 
     private let limits: Limits
@@ -75,7 +79,7 @@ struct JSONReader {
 
     /// Reads the whole text. The first mistake ends it, except that repeated keys are all returned:
     /// **with any of those, the value must not be used.** It then has the first of them.
-    static func read(
+    package static func read(
         _ bytes: Span<UInt8>, limits: Limits = Limits()
     ) throws(Failure) -> (value: JSONValue, repeatedKeys: [Failure]) {
         var reader = JSONReader(limits: limits)

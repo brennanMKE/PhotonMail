@@ -1,7 +1,7 @@
 import Foundation
 import HTTPCore
 import Testing
-@testable import PhotonMail
+@testable import AgentInterface
 
 private func read(
     _ bytes: [UInt8], limits: JSONReader.Limits = .init()

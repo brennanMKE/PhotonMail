@@ -111,7 +111,9 @@ package enum ReadingCommand: MailCommand {
     case header(MailReference)
     /// The text of one message.
     case text(MailReference)
-    /// One attachment, by its number in ``MessageBody/attachments``.
+    /// The attachments of one message, without their content or the text.
+    case attachments(of: MailReference)
+    /// One attachment, by its number in ``AttachmentList/attachments`` or ``MessageBody/attachments``.
     case attachment([Int], of: MailReference)
 
     package var isRead: Bool { true }
@@ -120,7 +122,7 @@ package enum ReadingCommand: MailCommand {
         switch self {
         case .folders: 0
         case .search(let request): request.byteCount
-        case .header(let reference), .text(let reference): reference.byteCount
+        case .header(let reference), .text(let reference), .attachments(let reference): reference.byteCount
         case .attachment(let number, let reference): number.count * 8 + reference.byteCount
         }
     }

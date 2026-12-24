@@ -14,8 +14,8 @@ struct Hello: HTTPHandler {
 
 /// Answers at once, so that what is measured is the way there and back.
 struct InstantWorker: MailWorker {
-    func perform(_ command: TestCommand, as id: OperationID, for agent: Agent) async throws(MailWorkError) -> TestReply {
-        TestReply(text: command.text)
+    func perform(_ command: ReadingCommand, as id: OperationID, for agent: Agent) async throws(MailWorkError) -> ReadingReply {
+        throw .refused("Nothing here.")
     }
 }
 
@@ -53,7 +53,9 @@ enum ServerBench {
     static let status = Load(
         name: "`GET /mail/status`, result store lock", request: "GET /mail/status HTTP/1.1\r\nHost: localhost\r\n\(authorization)", status: "200")
     static let submit = Load(
-        name: "`POST /mail/test`, both locks", request: "POST /mail/test HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1\r\n\(authorization)",
+        name: "`POST …/list_folders`, both locks",
+        request: "POST /mail/accounts/bench/commands/list_folders HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n"
+            + "Content-Length: 2\r\n\(authorization)",
         status: "202")
 
     /// The two locks at the hand-off, with many connections at once.
@@ -107,10 +109,11 @@ enum ServerBench {
         guard let secret = OperationSecret((0..<32).map { _ in random.next() as UInt8 }) else { return }
         let tokens = TokenRegistry()
         try tokens.add(StoredToken(agent: Agent(id: AgentID("bench"), tokenID: "bench"), hash: token.hash))
+        let account = AccountID("bench")
         let handOff = MailHandOff(
-            workers: [.test: InstantWorker()], secret: secret, limits: limits, clock: ContinuousClock(),
+            workers: [account: InstantWorker()], secret: secret, limits: limits, clock: ContinuousClock(),
             isTokenValid: { tokens.isValid($0) })
-        let mail = try PhotonMail(service: MailService(handOff: handOff, tokens: tokens, clock: ContinuousClock()))
+        let mail = try PhotonMail(service: MailService(handOff: handOff, tokens: tokens, clock: ContinuousClock()) { _ in [account] })
         let server = Server(listeners: [try BSDSocketListener()], protocols: [HTTP1()]) {
             mail
             Hello()
@@ -133,7 +136,7 @@ enum ServerBench {
     struct UnexpectedResponse: Error { let text: String }
 
     private static func run(_ load: Load, port: UInt16, connections: Int, requests: Int, keepsAlive: Bool) async throws {
-        let ending = (keepsAlive ? "" : "Connection: close\r\n") + "\r\n" + (load.request.hasPrefix("POST") ? "x" : "")
+        let ending = (keepsAlive ? "" : "Connection: close\r\n") + "\r\n" + (load.request.hasPrefix("POST") ? "{}" : "")
         let request = ByteBuffer(bytes: Array((load.request + ending).utf8))
         let clock = ContinuousClock()
         let each = requests / connections

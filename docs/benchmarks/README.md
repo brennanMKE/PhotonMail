@@ -8,6 +8,7 @@ swift run -c release MailBench parse contention # only these
 | Name | Measures |
 |---|---|
 | `parse` | Reading lines and blocks, headers, addresses and base64, from memory |
+| `reply` | Writing the largest replies as JSON, whole and one piece |
 | `middleware` | A request that isn't PhotonMail's, with and without PhotonMail in the chain |
 | `contention` | The account queue and result store with 16 and 64 connections, kept alive and closed after each request |
 | `together` | Requests while other tasks parse mail |
