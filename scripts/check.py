@@ -1,4 +1,4 @@
-"""Builds, tests and checks the project rules. Run it with scripts/check.sh."""
+"""Builds for debugging and release, tests, and checks the project rules. Run it with scripts/check.sh."""
 
 import json
 import os
@@ -67,6 +67,8 @@ def main():
         run("swift", "build", "-j", jobs, "--build-tests")
         output = run("swift", "test", "-j", jobs, "--skip-build")
         problems = test_run_problems(output, sum(t["type"] == "test" for t in package["targets"]))
+        # Optimized code can fail to link where debug code doesn't (#0040).
+        run("swift", "build", "-j", jobs, "-c", "release")
     for problem in problems:
         print("check:", problem)
     if problems:

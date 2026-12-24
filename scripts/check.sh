@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds, runs every test and checks the project rules. Exits non-zero on any failure.
+# Builds for debugging and release, runs every test and checks the project rules. Exits non-zero on any failure.
 #
 #   scripts/check.sh
 #

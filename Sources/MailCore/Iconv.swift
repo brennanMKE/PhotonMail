@@ -10,7 +10,7 @@ import Musl
 ///
 /// It can't be copied, because the C object holds the state of one conversion. `@unchecked
 /// Sendable` is sound for that reason: only one owner can use the object at a time.
-struct Iconv: ~Copyable, @unchecked Sendable {
+package struct Iconv: ~Copyable, @unchecked Sendable {
     enum Stop: Sendable {
         /// All input was used.
         case inputUsed
