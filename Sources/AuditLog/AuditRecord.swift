@@ -1,0 +1,170 @@
+package import MailCore
+
+/// What an agent asked for and what was decided or what came of it.
+///
+/// There is no field for free text, so message text, subjects, passwords and tokens have no place
+/// here. The only text is the names of the agent, the account and the folder, each with its own type
+/// and a limit, and the addresses of a message to send.
+package struct AuditRecord: Sendable, Hashable {
+    /// The name of an agent, from the config. Never its token.
+    package struct AgentName: Sendable, Hashable {
+        package static let limit = 128
+        let text: String
+
+        package init(_ text: String) throws(AuditLogError) {
+            self.text = try checked(text, limit: Self.limit)
+        }
+    }
+
+    /// The name of an account, from the config.
+    package struct AccountName: Sendable, Hashable {
+        package static let limit = 128
+        let text: String
+
+        package init(_ text: String) throws(AuditLogError) {
+            self.text = try checked(text, limit: Self.limit)
+        }
+    }
+
+    package struct FolderName: Sendable, Hashable {
+        package static let limit = 1024
+        let text: String
+
+        package init(_ text: String) throws(AuditLogError) {
+            self.text = try checked(text, limit: Self.limit)
+        }
+
+        /// A name as the server sent it. Bytes that aren't UTF-8 are shown as U+FFFD.
+        package init(bytes: [UInt8]) throws(AuditLogError) {
+            guard bytes.count <= Self.limit else { throw .tooLong(limit: Self.limit) }
+            text = String(decoding: bytes, as: UTF8.self)
+        }
+    }
+
+    package enum Action: Sendable, Hashable {
+        case folders, search, headers, read, attachments, label, move, trash, draft
+        /// All recipients: To, Cc and Bcc. No other action has addresses.
+        case send(to: [EmailAddress])
+
+        var name: String {
+            switch self {
+            case .folders: "folders"
+            case .search: "search"
+            case .headers: "headers"
+            case .read: "read"
+            case .attachments: "attachments"
+            case .label: "label"
+            case .move: "move"
+            case .trash: "trash"
+            case .draft: "draft"
+            case .send: "send"
+            }
+        }
+    }
+
+    /// What the action is about. For a draft or a send it is the message replied to.
+    package enum Subject: Sendable, Hashable {
+        case account
+        case folder(FolderName)
+        case message(FolderName, uidValidity: UInt32, uid: UInt32)
+    }
+
+    package enum Result: Sendable, Hashable {
+        /// Permitted, and about to be done.
+        case allowed
+        case refused(Reason)
+        case done
+        case failed(Reason)
+        /// It may have been done, such as a send whose connection broke at the end.
+        case unknown
+    }
+
+    /// Why. The first group has the same names as `Refusal` in `Policy`, which this module can't import.
+    package enum Reason: Sendable, Hashable {
+        /// The actions that a role can grant, as in `Policy`.
+        package enum Grant: String, Sendable, Hashable, CaseIterable {
+            case headers, read, attachments, label, move, trash, draft, send
+        }
+
+        case actionNotGranted(Grant)
+        case otherAccount, notFound, folderNotAllowed, peopleNotAllowed, peopleUncertain
+        case tooOld, dateUnknown, dateInFuture
+        case destinationNotAllowed, destinationUnknown
+        case noRecipients
+        case tooManyRecipients(limit: Int)
+        case recipientNotAllowed(position: Int)
+        case notAReply
+        case recipientNotInThread(position: Int)
+
+        /// The token was withdrawn after the request was accepted.
+        case tokenRevoked
+        /// A limit on recipients for each hour or day.
+        case sendLimitReached
+        /// The stop switch is on.
+        case sendingStopped
+        /// Stopped before it began, by the agent or by a shutdown.
+        case cancelled
+        /// No connection, or the login failed.
+        case mailServerUnavailable
+        case mailServerRefused
+
+        /// A number or a grant follows after a colon.
+        var code: String {
+            switch self {
+            case .actionNotGranted(let grant): "actionNotGranted:\(grant.rawValue)"
+            case .otherAccount: "otherAccount"
+            case .notFound: "notFound"
+            case .folderNotAllowed: "folderNotAllowed"
+            case .peopleNotAllowed: "peopleNotAllowed"
+            case .peopleUncertain: "peopleUncertain"
+            case .tooOld: "tooOld"
+            case .dateUnknown: "dateUnknown"
+            case .dateInFuture: "dateInFuture"
+            case .destinationNotAllowed: "destinationNotAllowed"
+            case .destinationUnknown: "destinationUnknown"
+            case .noRecipients: "noRecipients"
+            case .tooManyRecipients(let limit): "tooManyRecipients:\(limit)"
+            case .recipientNotAllowed(let position): "recipientNotAllowed:\(position)"
+            case .notAReply: "notAReply"
+            case .recipientNotInThread(let position): "recipientNotInThread:\(position)"
+            case .tokenRevoked: "tokenRevoked"
+            case .sendLimitReached: "sendLimitReached"
+            case .sendingStopped: "sendingStopped"
+            case .cancelled: "cancelled"
+            case .mailServerUnavailable: "mailServerUnavailable"
+            case .mailServerRefused: "mailServerRefused"
+            }
+        }
+    }
+
+    /// Seconds since 1970.
+    package let time: Int64
+    package let agent: AgentName
+    package let account: AccountName
+    package let action: Action
+    package let subject: Subject
+    package let result: Result
+
+    package init(
+        time: Int64, agent: AgentName, account: AccountName, action: Action, subject: Subject, result: Result
+    ) {
+        self.time = time
+        self.agent = agent
+        self.account = account
+        self.action = action
+        self.subject = subject
+        self.result = result
+    }
+
+    /// Whether the record must be on the disk itself before the action goes on, so that it also
+    /// survives a power cut. Only for sending, which can't be undone. Any other record is handed to the
+    /// system: it survives a crash of PhotonMail, but a power cut may lose the last ones.
+    package var mustReachDisk: Bool {
+        if case .send = action { true } else { false }
+    }
+}
+
+private func checked(_ text: String, limit: Int) throws(AuditLogError) -> String {
+    guard text.utf8.count <= limit else { throw .tooLong(limit: limit) }
+    return text
+}

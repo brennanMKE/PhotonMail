@@ -41,7 +41,8 @@ let package = Package(
         library("MailTransport", ["MailCore", photon("HTTPCore"), photon("NetworkTransport")]),
         library("IMAP", ["MailCore", "MailTransport"]),
         library("Policy", ["MailCore"]),
-        library("AuditLog", ["MailCore"]),
+        // AccessLog only for writing a time as UTC.
+        library("AuditLog", ["MailCore", photon("HTTPCore"), photon("AccessLog")]),
         library("Outbox", ["MailCore", "Policy", "AuditLog"]),
         // Imports Outbox, never the reverse: Outbox alone can create an approved message.
         library("SMTP", ["MailCore", "MailTransport", "Outbox"]),
