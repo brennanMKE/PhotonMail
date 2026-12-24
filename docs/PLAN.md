@@ -189,12 +189,47 @@ Rules:
 of its own.
 
 - **No record, no action.** The mail system records first and refuses the action if that fails. HTTP
-  handlers never record, because it waits for the disk.
+  handlers never record, because it waits for the disk. For reading, the action is giving the mail to
+  the agent: the record is written when the mailbox has answered, because only then the decision is known.
 - **No free text.** Reasons are a fixed list. The module can't import `Policy`, so `PhotonMail`
   translates its refusals. Only sending records addresses.
 - **Power cuts.** A record about sending is forced onto the disk before the action goes on. The others
   survive a crash of PhotonMail, but a power cut may lose the last ones.
 - **Limits.** A file is replaced at 10 MB and 10 old ones are kept. There is no limit on their age.
+
+### Reading mail
+
+`ReadingWorker` in `PhotonMail` (#0037) does an agent's reading. One command does this, in order: find
+the role as it is now, refuse what needs no mailbox, look at the message's header and decide, fetch the
+text or file and decide again, write one audit record, answer.
+
+- **Hidden is missing.** The answer for a message outside the role, one that doesn't exist and one that
+  the server has trouble with is the same value. It says what the role can see, from the role alone. The
+  audit log has the real reason.
+- **The header comes first, in a round trip of its own.** So a hidden message is never fetched, and takes
+  about as long as a missing one, however large it is.
+- **References and marks can be made up.** They only say where to look, and the role is checked each time.
+- **A search is one record,** also when mail outside the role was found. It says `allowed`, not which
+  messages the agent got.
+- **Pages.** Results are filtered first. A full page always has a mark for going on, even if nothing
+  follows. The mark is the last UID on the page.
+- **A search stops** after looking at 1,000 messages, and at the next lower multiple of 1,000 in the
+  UIDs. That number is the mark, so it names no message. It looks at about 2,000 at most.
+- **Mail is marked** with the type `Untrusted`. Replies say what was cut off, doubtful or invisible.
+- **Sizes.** 256 KB of text, and files up to 1,000,000 bytes, because a result is kept in memory.
+
+**What still leaks.** An agent whose role is limited to some people can learn a little about the other mail in
+a folder that it can see:
+
+| What | How | Made smaller by |
+|---|---|---|
+| That about 1,000 hidden messages or more match a search, and roughly where | The page isn't full and has a mark | The mark is a round number |
+| Whether, and about how many, hidden messages match a search | It takes longer, because their headers are fetched and checked | Mail too old for the role is left out of the server's search |
+| About how much mail arrives in the folder | UIDs of its own messages have gaps | Nothing |
+
+The second one matters most: a role that may search text could test for words in hidden mail by timing.
+Adding the role's people to the server's search would nearly end it, but servers differ in how they
+search addresses, so mail that the role may see could go missing. Not done; the owner may decide otherwise.
 
 ## 5. Sending
 
