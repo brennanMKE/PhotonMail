@@ -1,3 +1,4 @@
+import AgentInterface
 import Foundation
 import HTTPCore
 import HTTPTestSupport
@@ -38,6 +39,7 @@ extension ChildProcess {
     // The configuration alone says where to answer.
     (["serve", "--config", "/a/b.json", "--port", "0"], nil), (["serve", "--address", "192.0.2.1", "--port", "0"], nil),
     (["check"], .check(path: "photonmail.json")), (["check", "/a/b.json"], .check(path: "/a/b.json")),
+    (["token"], .token), (["token", "helper"], nil),
     (["check", "--help"], nil), (["check", ""], nil), (["check", "a", "b"], nil),
     (["serve"], nil), ([], nil), (["--nope"], nil), (["--version", "extra"], nil),
 ] as [([String], PhotonMailCommand.Command?)])
@@ -51,6 +53,32 @@ func readsArguments(arguments: [String], command: PhotonMailCommand.Command?) {
         #expect(version.status == 0 && version.stdout == "photonmail \(PhotonMailVersion.current)\n")
         let nothing = try await ChildProcess.run(program, [])
         #expect(nothing.status == 2 && nothing.stderr.contains("usage:"))
+    }
+
+    /// The entry is one that a configuration accepts, and it belongs to the token.
+    @Test func makesATokenAndShowsItOnce() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "pm-\(UInt32.random(in: 0 ... .max))")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var tokens: Set<String> = []
+        for _ in 0..<2 {
+            // In a folder of its own, to see that it writes nothing there.
+            let result = try await ChildProcess.run(
+                URL(filePath: "/bin/sh"), ["-c", "cd \"$1\" && \"$2\" token", "sh", folder.path(), try program.path()])
+            #expect(result.status == 0 && result.stderr.isEmpty)
+            let lines = result.stdout.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+            let text = try #require(lines.first { $0.hasPrefix("pmail_") })
+            let token = try #require(ByteBuffer(bytes: text.utf8).withReadableSpan { AgentToken($0) })
+            #expect(result.stdout.components(separatedBy: "pmail_").count == 2 && result.stdout.contains("can't show it again"))
+            let entry = try #require(lines.first { $0.hasPrefix("{") })
+            let configuration = ConfigurationFile.check(Array("""
+                {"version": 1, "groups": {}, "accounts": {}, "roles": {}, "agents": {"helper": {"roles": [], "tokens": [\(entry)]}}}
+                """.utf8)).configuration
+            #expect(configuration?.agents.first?.tokens.map(\.hash) == [token.hash])
+            tokens.insert(text)
+        }
+        #expect(tokens.count == 2)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path()).isEmpty)
     }
 
     /// The real program on a real loopback port, stopped by each signal.

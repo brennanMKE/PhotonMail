@@ -21,6 +21,7 @@ struct PhotonMailCommand {
         case serveSocket(path: String)
         case serveConfiguration(path: String)
         case check(path: String)
+        case token
 
         /// Returns `nil` for arguments that aren't a command.
         init?(_ arguments: [String]) {
@@ -38,6 +39,8 @@ struct PhotonMailCommand {
                 self = .check(path: CheckCommand.defaultPath)
             case 2 where arguments[0] == "check" && !arguments[1].isEmpty && !arguments[1].hasPrefix("-"):
                 self = .check(path: arguments[1])
+            case 1 where arguments == ["token"]:
+                self = .token
             default:
                 return nil
             }
@@ -49,6 +52,7 @@ struct PhotonMailCommand {
                photonmail serve --port <port>     try it on 127.0.0.1 with invented mail; 0 picks a free port
                photonmail serve --socket <path>   try it on a Unix socket, for this user only
                photonmail check [path]            explain a configuration; default photonmail.json
+               photonmail token                   make a token for an agent, and show it once
                photonmail --version
 
         Send a token with every request: Authorization: Bearer <token>
@@ -67,6 +71,9 @@ struct PhotonMailCommand {
             print("photonmail \(PhotonMailVersion.current)")
         case .check(let path):
             exit(await CheckCommand.run(path: path))
+        case .token:
+            // The only place that has it: no file, no log.
+            print(NewToken.text(), terminator: "")
         case .serve(let port):
             await tryOut { .byteStream(try BSDSocketListener(configuration: .init(host: "127.0.0.1", port: port))) }
         case .serveSocket(let path):
@@ -82,7 +89,11 @@ struct PhotonMailCommand {
                         configured.mail, names: configured.listening.names, on: try configured.makeListener(),
                         announcement: configured.announcement, ending: configured.addressEnding
                     ) {
-                        await configured.watchCertificate(clock: ContinuousClock()) { fputs("photonmail: \($0)\n", stderr) }
+                        let report: @Sendable (String) -> Void = { fputs("photonmail: \($0)\n", stderr) }
+                        await withTaskGroup(of: Void.self) { group in
+                            group.addTask { await configured.watchCertificate(clock: ContinuousClock(), report: report) }
+                            group.addTask { await configured.watchConfiguration(clock: ContinuousClock(), report: report) }
+                        }
                     }
                 } catch {
                     throw configured.explained(error)

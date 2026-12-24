@@ -94,16 +94,20 @@ which means every address there. With `true` it includes the domains below it.
 | `certificate`, `privateKey` | Paths of two PEM files. With them, `serve` answers with HTTPS only. A path that isn't absolute starts at the folder of the configuration |
 
 **If other machines can reach the address,** the certificate, at least one name and at least one token that isn't
-revoked are needed. Without them the file is an error, and `serve` stops before it opens a socket.
+revoked are needed. Without them the file is an error, and `serve` stops before it opens a socket. The one exception is
+[a file whose last token goes](#changes-while-serve-runs) while `serve` runs.
 
 ## Tokens
 
 A token is a secret that only its agent has. The file has its SHA-256, which can't be turned back into it.
 
 ```bash
-(umask 077; printf 'pmail_%s' "$(openssl rand -hex 32)" > helper.token)   # give this file to the agent
-shasum -a 256 < helper.token                                           # sha256sum on Linux
+photonmail token
 ```
+
+This prints a new token, and the entry with its hash to copy into `tokens`. Give the token to the agent now: PhotonMail
+writes it to no file and can't show it again. What a terminal has shown may stay in its history, so clear that if
+others can see it.
 
 ```json
 "helper": {
@@ -116,10 +120,31 @@ shasum -a 256 < helper.token                                           # sha256s
 ```
 
 - **`id`** is your name for the token. An ID and a token can each be in the file only once, in all agents together.
-- **Replacing one:** add the new token, restart, give it to the agent, then revoke the old one and restart.
-- **Revoking one:** write `"revoked": true` and restart `serve`. It reads the configuration only when it starts, so
-  until then the token still works. Leave the entry there, so that its ID isn't used again.
+- **Replacing one:** add the new token, give it to the agent, then revoke the old one.
+- **Revoking one:** write `"revoked": true`. A running `serve` refuses it about 5 seconds later. **Read what `serve` writes
+  to standard error:** if anything in the file is wrong, the token still works. Leave the entry there, so that its ID
+  isn't used again. Taking out a token or its agent has the same effect.
 - `serve --config` never prints a token.
+
+### Changes while `serve` runs
+
+`serve` looks at the file every 5 seconds, and uses changed tokens, agents, roles and groups without a restart. It says on
+standard error what it did.
+
+- **All or nothing.** If the file has an error, can't be read safely, or changes something that needs a restart, nothing in
+  it is applied. The old tokens and roles stay in use, **also a token that the file revokes.** The reason is written once
+  for each change of the file.
+- **A restart is needed** for changes to `listen` and `accounts`. To revoke a token quickly, change only that.
+- **A revoked token** is refused from then on. Its open streams end, and its commands that haven't started aren't done.
+  A change of the mailbox that is already running is finished. A request whose body is still arriving gets 401.
+- **It can't come back** until a restart, not even with another ID or for another agent. A file that tries is refused as a
+  whole. So is a file that uses an old ID for a new token.
+- **Roles:** old tokens stop first, then roles change, then new tokens work. If an agent has no role for an account any more,
+  its streams there end. A command that is already running goes on with the old role. Results that an agent has already
+  can be fetched for up to 15 minutes, as long as it has some role for the account.
+- **Without a token that works,** nobody gets in, also when other machines can reach the address. `serve` runs on, and
+  adding a new token opens it again. But `check` calls such a file an error, and `serve` doesn't start with it.
+- 1024 tokens can be used between two starts, with the revoked ones.
 
 ## Serving over HTTPS
 
@@ -153,7 +178,7 @@ one address to `0.0.0.0`: PhotonMail can't keep a program that starts later from
 **Renewal needs no restart.** `serve` looks at both files every minute. New connections use the new certificate, and
 open ones go on with the old one. If the new files can't be used, for example because only one of them has been
 replaced so far, the old certificate stays in use. The reason is written once to standard error. Don't send SIGHUP:
-it ends PhotonMail.
+it ends PhotonMail. A changed configuration needs no signal either.
 
 At its start, `serve` doesn't accept files that it can't use. `check` doesn't open them.
 

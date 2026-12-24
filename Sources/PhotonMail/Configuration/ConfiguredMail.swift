@@ -1,27 +1,147 @@
-import AgentInterface
+package import AgentInterface
 package import HTTPCore
+import Policy
+import Synchronization
 
-extension PhotonMail {
-    /// The agents, tokens and roles of `configuration`, without any mailbox: PhotonMail can't store the
-    /// password of an account yet (#0010, #0030). Agents see the accounts that they have a role for,
-    /// and every command says that the account isn't connected.
-    package static func configured(_ configuration: MailConfiguration) throws -> PhotonMail {
-        let tokens = TokenRegistry()
-        for token in configuration.agents.flatMap(\.tokens) { try tokens.add(token) }
-        var accounts: [AgentID: [AccountID]] = [:]
-        for agent in configuration.agents {
-            accounts[AgentID(agent.name)] = agent.roles.map { AccountID($0.account.description) }
+/// PhotonMail with the agents, tokens and roles of a configuration, which can change while it runs.
+///
+/// No mailbox is connected: PhotonMail can't store the password of an account yet (#0010, #0030). Agents see
+/// the accounts that they have a role for, and every command says that the account isn't connected.
+package struct ConfiguredMail: Sendable {
+    /// What ``apply(_:)`` changed.
+    package struct Change: Sendable, Equatable, CustomStringConvertible {
+        /// IDs, in the order of the file.
+        package let added: [String]
+        package let revoked: [String]
+        /// The names of agents that have other roles now.
+        package let agents: [String]
+        /// No token works, so nobody can connect.
+        package let isClosed: Bool
+
+        package var description: String {
+            var parts: [String] = []
+            for (words, names) in [("revoked", revoked), ("new", added)] where !names.isEmpty {
+                parts.append("\(words) \(names.count == 1 ? "token" : "tokens"): \(ConfiguredMail.list(names))")
+            }
+            if !agents.isEmpty { parts.append("other roles for \(ConfiguredMail.list(agents))") }
+            if parts.isEmpty { parts.append("no token or role is different") }
+            if isClosed { parts.append("no token works now, so nobody can connect") }
+            return parts.joined(separator: "; ")
         }
+    }
+
+    /// Why ``apply(_:)`` changed nothing.
+    package enum Refusal: Error, Equatable, CustomStringConvertible {
+        /// The keys of what can't change while PhotonMail runs.
+        case needsRestart([String])
+        case token(TokenRegistry.Problem)
+
+        package var description: String {
+            switch self {
+            case .needsRestart(let keys): "these changes need a restart: \(keys.joined(separator: ", "))"
+            case .token(.revoked(let id)):
+                "the token \(ShownText.shortened(id)) was revoked or taken out since PhotonMail started, so it can't be used again "
+                    + "without a restart. Make a new token with a new ID"
+            case .token(.idInUse(let id)):
+                "the ID \(ShownText.shortened(id)) was of another token or agent since PhotonMail started. Every token needs an ID of its own"
+            case .token(.sameToken(let id)):
+                "the token \(ShownText.shortened(id)) had another ID since PhotonMail started. Make a new token"
+            case .token(.tooManyTokens):
+                "there were more than \(TokenRegistry.capacity) tokens since PhotonMail started, with the revoked ones. This needs a restart"
+            }
+        }
+    }
+
+    /// The roles of each agent, at most one for each account.
+    private final class Roles: Sendable {
+        private let agents: Mutex<[AgentID: [Role]]>
+
+        init(_ agents: [AgentID: [Role]]) { self.agents = Mutex(agents) }
+
+        var all: [AgentID: [Role]] {
+            get { agents.withLock { $0 } }
+            set { agents.withLock { $0 = newValue } }
+        }
+
+        func accounts(of agent: AgentID) -> [AccountID] { (all[agent] ?? []).map { AccountID($0.account.description) } }
+    }
+
+    package let mail: PhotonMail
+    private let service: MailService<UnconnectedWorker, ContinuousClock>
+    private let roles: Roles
+    /// These never change.
+    private let listening: MailConfiguration.Listening?
+    private let accounts: [MailConfiguration.Account]
+
+    package init(_ configuration: MailConfiguration) throws {
+        let tokens = TokenRegistry()
+        _ = try tokens.replace(with: configuration.agents.flatMap(\.tokens))
+        let roles = Roles(Self.roles(in: configuration))
         var workers: [AccountID: UnconnectedWorker] = [:]
         for account in configuration.accounts { workers[AccountID(account.name.description)] = UnconnectedWorker() }
 
         let handOff = MailHandOff(
-            workers: workers, secret: .random(), clock: ContinuousClock(), isTokenValid: { tokens.isValid($0) })
-        let service = MailService(handOff: handOff, tokens: tokens, clock: ContinuousClock()) { [accounts] in accounts[$0] ?? [] }
-        var settings = Configuration()
+            workers: workers, secret: .random(), clock: ContinuousClock(), isTokenValid: { tokens.isValid($0) },
+            hasAccount: { roles.accounts(of: $0).contains($1) })
+        service = MailService(handOff: handOff, tokens: tokens, clock: ContinuousClock()) { roles.accounts(of: $0) }
+        var settings = PhotonMail.Configuration()
         settings.access.allowsRemoteConnections = configuration.listening?.isLoopback == false
         settings.access.hostNames = configuration.listening?.names ?? []
-        return try PhotonMail(configuration: settings, service: service)
+        mail = try PhotonMail(configuration: settings, service: service)
+        self.roles = roles
+        listening = configuration.listening
+        accounts = configuration.accounts
+    }
+
+    /// Uses the tokens and roles of `new` from now on, or throws and changes nothing. Only one task may
+    /// call it.
+    ///
+    /// Tokens that aren't in `new` any more are revoked, then roles change, then new tokens are accepted.
+    /// What agents can connect to stays as it is, so what was checked at the start for other machines
+    /// still holds: TLS and names. A token was needed too, but without any, nobody gets in.
+    package func apply(_ new: MailConfiguration) throws(Refusal) -> Change {
+        let keys = keysThatNeedARestart(new)
+        guard keys.isEmpty else { throw .needsRestart(keys) }
+
+        let (old, newRoles) = (roles.all, Self.roles(in: new))
+        let tokens = new.agents.flatMap(\.tokens)
+        let change: TokenRegistry.Change
+        do { change = try service.replaceTokens(with: tokens) { roles.all = newRoles } } catch { throw .token(error) }
+        let agents = Set(old.keys).union(newRoles.keys).filter { !Self.areSame(old[$0] ?? [], newRoles[$0] ?? []) }
+        return Change(added: change.added, revoked: change.revoked, agents: agents.map(\.name).sorted(), isClosed: tokens.isEmpty)
+    }
+
+    private static func roles(in configuration: MailConfiguration) -> [AgentID: [Role]] {
+        Dictionary(uniqueKeysWithValues: configuration.agents.map { (AgentID($0.name), $0.roles) })
+    }
+
+    /// In any order.
+    private static func areSame(_ one: [Role], _ other: [Role]) -> Bool {
+        one.count == other.count && one.allSatisfy { other.contains($0) }
+    }
+
+    private func keysThatNeedARestart(_ new: MailConfiguration) -> [String] {
+        var keys: [String] = []
+        if let old = listening, let new = new.listening {
+            if old.address != new.address { keys.append("listen.address") }
+            if old.port != new.port { keys.append("listen.port") }
+            if Set(old.names) != Set(new.names) { keys.append("listen.names") }
+            if old.tls?.certificate != new.tls?.certificate { keys.append("listen.certificate") }
+            if old.tls?.privateKey != new.tls?.privateKey { keys.append("listen.privateKey") }
+        } else if listening != new.listening {
+            keys.append("listen")
+        }
+        let changed = accounts.filter { !new.accounts.contains($0) }.map(\.name)
+            + new.accounts.map(\.name).filter { name in !accounts.contains { $0.name == name } }
+        if !changed.isEmpty { keys.append("accounts (\(Self.list(changed.map(\.description))))") }
+        return keys
+    }
+
+    /// Names from the file, in quotes.
+    private static func list(_ names: [String]) -> String {
+        let shown = 20
+        return names.prefix(shown).map { ShownText.shortened($0) }.joined(separator: ", ")
+            + (names.count > shown ? " and \(names.count - shown) more" : "")
     }
 }
 

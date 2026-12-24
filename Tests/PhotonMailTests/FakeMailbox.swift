@@ -324,9 +324,14 @@ typealias TestReadingWorker = ReadingWorker<FakeMailbox, ManualClock>
 struct ReadingFixture: Sendable {
     final class Roles: Sendable {
         private let roles: Mutex<[AgentID: Role]>
+        /// Called before each lookup.
+        let onLookup = Mutex<(@Sendable () -> Void)?>(nil)
         init(_ roles: [AgentID: Role]) { self.roles = Mutex(roles) }
         subscript(agent: AgentID) -> Role? {
-            get { roles.withLock { $0[agent] } }
+            get {
+                onLookup.withLock { $0 }?()
+                return roles.withLock { $0[agent] }
+            }
             set { roles.withLock { $0[agent] = newValue } }
         }
     }
@@ -374,7 +379,7 @@ struct ReadingFixture: Sendable {
         worker = ReadingWorker(
             account: try AccountName("work"), sender: try OutgoingMailbox(address: "ann@example.com"), mailbox: mailbox, log: log, limits: limits,
             now: { testNow }
-        ) { [roles] in roles[$0] }
+        ) { [roles] in roles[$0.id] }
     }
 
     func perform(_ command: ReadingCommand, for agent: Agent = alice) async -> Result<ReadingReply, MailWorkError> {

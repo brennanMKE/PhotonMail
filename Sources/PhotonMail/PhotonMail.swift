@@ -85,7 +85,8 @@ public struct PhotonMail: HTTPMiddleware, ServerComponent {
     ///   - tokens: Revoke one with ``MailService/revoke(_:)`` of the returned service.
     ///   - now: seconds since 1970.
     ///   - role: the agent's role for an account, or `nil` if it has none. Asked for every request and
-    ///     command, so it must be quick, and it may change.
+    ///     command, so it must be quick, and it may change. If tokens change too, use
+    ///     ``MailService/replaceTokens(with:beforeNew:)`` for both.
     package static func serving<Connector: MailConnector, C: Clock>(
         _ accounts: [Policy.AccountName: MailAccount<Connector, C>], log: AuditLog, tokens: TokenRegistry, clock: C,
         configuration: Configuration = Configuration(), limits: ReadingLimits = ReadingLimits(), now: @escaping @Sendable () -> Int64,
@@ -94,11 +95,19 @@ public struct PhotonMail: HTTPMiddleware, ServerComponent {
         var workers: [AccountID: ReadingWorker<Connector, C>] = [:]
         for (name, account) in accounts {
             workers[AccountID(name.description)] = ReadingWorker(
-                account: name, sender: account.sender, mailbox: account.mailbox, log: log, limits: limits, now: now, role: { role($0, name) })
+                account: name, sender: account.sender, mailbox: account.mailbox, log: log, limits: limits, now: now
+            ) { agent in
+                let found = role(agent.id, name)
+                // Last, because roles change after old tokens are revoked. The hand-off's check came before
+                // the role was looked up.
+                return tokens.isValid(agent) ? found : nil
+            }
         }
         // In a fixed order, so that agents get the same list every time.
         let names = accounts.keys.sorted { $0.description < $1.description }
-        let handOff = MailHandOff(workers: workers, secret: .random(), clock: clock, isTokenValid: { tokens.isValid($0) })
+        let handOff = MailHandOff(workers: workers, secret: .random(), clock: clock, isTokenValid: { tokens.isValid($0) }) { agent, account in
+            names.contains { $0.description == account.name && role(agent, $0)?.account == $0 }
+        }
         let service = MailService(handOff: handOff, tokens: tokens, clock: clock) { agent in
             names.filter { role(agent, $0)?.account == $0 }.map { AccountID($0.description) }
         }

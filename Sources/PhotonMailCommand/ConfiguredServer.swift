@@ -45,14 +45,20 @@ struct ConfiguredServer: Sendable {
         let store: TLSIdentityStore
     }
 
-    let mail: PhotonMail
+    /// Of the configuration.
+    let path: String
+    /// What the file had when it was checked.
+    let contents: [UInt8]
+    let configured: ConfiguredMail
+    var mail: PhotonMail { configured.mail }
     let listening: MailConfiguration.Listening
     private let tls: TLS?
 
     static func prepare(path: String) async throws(Refusal) -> ConfiguredServer {
-        let check: ConfigurationCheck
-        do throws(ConfigurationFile.Problem) { check = try await ConfigurationFile.check(path: path) }
+        let contents: [UInt8]
+        do throws(ConfigurationFile.Problem) { contents = try await ConfigurationFile.read(path) }
         catch { throw .file(path: path, error) }
+        let check = ConfigurationFile.check(contents)
         guard let configuration = check.configuration else {
             throw .configuration(path: path, report: CheckReport(check).text)
         }
@@ -72,8 +78,8 @@ struct ConfiguredServer: Sendable {
                 throw .certificate(error)
             }
         }
-        guard let mail = try? PhotonMail.configured(configuration) else { throw .unsafe }
-        return ConfiguredServer(mail: mail, listening: listening, tls: tls)
+        guard let configured = try? ConfiguredMail(configuration) else { throw .unsafe }
+        return ConfiguredServer(path: path, contents: contents, configured: configured, listening: listening, tls: tls)
     }
 
     /// Nothing listens before the server runs.

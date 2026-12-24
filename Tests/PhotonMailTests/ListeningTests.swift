@@ -170,7 +170,7 @@ private let noNames = (old: #", "names": ["Mail.example.com", "box.example.com"]
 
     static func run(_ changes: [(old: String, new: String)] = [], _ body: (Send) async throws -> Void) async throws {
         let configuration = try #require(check(changes).configuration)
-        let mail = try PhotonMail.configured(configuration)
+        let mail = try ConfiguredMail(configuration).mail
         let listener = InMemoryListener()
         let server = Server(listeners: [.byteStream(listener)], protocols: [HTTP1()]) {
             ListedNames(configuration.listening?.names ?? [])

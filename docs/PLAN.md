@@ -118,6 +118,7 @@ together with another:
 | Shared, for the whole service | What a request does with it |
 |---|---|
 | The token registry (#0032) | Copies a reference to the list of token hashes, then compares outside the lock |
+| The roles of the agents (#0044) | Copies a reference to them. They change with the configuration |
 
 A request also reads the map of accounts, which never changes, and its own stream, which it shares
 only with the account's task. Opening a stream is a command too, so it needs no shared table.
@@ -185,6 +186,10 @@ Rules:
   (401), then the path. Each refusal is the same for every path, so it doesn't tell what exists.
 - Revoking a token refuses its new requests and waiting commands, and ends its open streams. A change
   that is already running is finished.
+- **A changed configuration is used without a restart** (#0044), as a whole or not at all: tokens and roles only. Old tokens
+  are refused first, then roles change, then new tokens are accepted. Whoever needs both looks up the role first and then
+  asks whether the token is valid, so a revoked token never gets what a new role allows. A revoked token can't come
+  back until a restart. If no token is left, nobody gets in.
 - Mail outside a role looks the same as mail that doesn't exist. The error lists what the role
   *can* see and tells the agent to say so, so it doesn't answer with the wrong folder's mail.
 - Agents can't read or change roles, limits or approvals.

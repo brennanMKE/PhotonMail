@@ -123,7 +123,8 @@ data: {"operation":"93d1997e…","outcome":"done","result":{"notice":"…","mess
   made; and `not_done` with a `reason`. All but `done` have a `detail` in words. If it says what your role can see, pass that on instead of answering from
   other mail.
 - **404 for an operation** means: not finished, unknown, forgotten or another agent's.
-- **Events** are `opened`, `finished`, `key_reused` and `refused`. An agent can have 4 streams for each account.
+- **Events** are `opened`, `finished`, `key_reused` and `refused`. The last one ends the stream, with the `reason`
+  `token_refused`, `account_refused` if you have no role for the account any more, or `too_many_streams`. An agent can have 4 streams for each account.
   When its last one ends, the reads it sent this way are stopped. Without any stream they aren't: fetch the
   outcome instead.
 - **`Idempotency-Key`** (at most 256 bytes) makes repeating safe: the same key and command give the same

@@ -17,19 +17,19 @@ import Policy
 /// If only the second record can't be written, the agent still gets the true answer, because the change was
 /// made or may have been. The log then has `allowed` with no outcome after it, which means `unknown`.
 extension ReadingWorker {
-    func change(_ request: ChangeRequest, for agent: AgentID) async throws(MailWorkError) -> ChangeReport {
+    func change(_ request: ChangeRequest, for agent: Agent) async throws(MailWorkError) -> ChangeReport {
         let role = role(agent)
         let result: ChangeResult
         do {
             guard let role else { throw Refusal.otherAccount }
             result = try await carryOut(request, MessageView(role: role, account: account, now: now())) {
-                do { try await record(request, .allowed, of: agent) } catch { throw ReadingProblem.noRecord }
+                do { try await record(request, .allowed, of: agent.id) } catch { throw ReadingProblem.noRecord }
             }
         } catch {
             // Whatever it was, it came before the change.
             let problem = ReadingProblem(error)
             do {
-                try await record(request, problem.result, of: agent)
+                try await record(request, problem.result, of: agent.id)
             } catch {
                 // Not even a refusal is passed on.
                 throw ReadingProblem.noRecord.changeError(for: role)
@@ -39,14 +39,14 @@ extension ReadingWorker {
 
         switch result {
         case .done(let place):
-            try? await record(request, .done, of: agent)
+            try? await record(request, .done, of: agent.id)
             return report(request, place, role)
         case .notDone(let failure):
             let problem = ReadingProblem(failure.reason)
-            try? await record(request, problem.result, of: agent)
+            try? await record(request, problem.result, of: agent.id)
             throw problem.changeError(for: role)
         case .uncertain:
-            try? await record(request, .unknown, of: agent)
+            try? await record(request, .unknown, of: agent.id)
             throw .uncertain(ReadingProblem.uncertain)
         }
     }

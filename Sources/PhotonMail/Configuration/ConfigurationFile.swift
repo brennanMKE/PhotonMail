@@ -48,8 +48,17 @@ package enum ConfigurationFile {
 
     /// Reads and checks the configuration at `path`.
     package static func check(path: String) async throws(Problem) -> ConfigurationCheck {
-        let bytes = try await blocking { () throws(Problem) in try load(path) }
-        return ByteBuffer(bytes: bytes).withReadableSpan { MailConfiguration.check($0) }
+        check(try await read(path))
+    }
+
+    /// The bytes of the file. See ``load(_:isSecret:)`` for what is checked.
+    package static func read(_ path: String) async throws(Problem) -> [UInt8] {
+        try await blocking { () throws(Problem) in try load(path) }
+    }
+
+    /// - Parameter isServing: see ``MailConfiguration/check(_:isServing:)``.
+    package static func check(_ bytes: [UInt8], isServing: Bool = false) -> ConfigurationCheck {
+        ByteBuffer(bytes: bytes).withReadableSpan { MailConfiguration.check($0, isServing: isServing) }
     }
 
     /// The bytes of the file. It blocks.

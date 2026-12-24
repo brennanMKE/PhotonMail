@@ -22,7 +22,7 @@ where C.Duration == Duration, Worker.Command == ReadingCommand, Worker.Reply == 
     /// - Parameters:
     ///   - tokens: The same ones that `handOff` checks again.
     ///   - accounts: Those that the agent has a role for. The others don't exist for it. Asked for each
-    ///     request, so it must be quick.
+    ///     request, so it must be quick, and it may change: see ``replaceTokens(with:beforeNew:)``.
     ///   - heartbeat: How often an event stream sends a comment. Without them, a stream that has
     ///     nothing to say wouldn't notice that its client is gone.
     package init(
@@ -44,6 +44,19 @@ where C.Duration == Duration, Worker.Command == ReadingCommand, Worker.Reply == 
         // After the registry has changed, so that this check sees it.
         handOff.recheckStreams()
         return true
+    }
+
+    /// Makes `tokens` the only valid ones, or throws and changes nothing. Each one that isn't there any more
+    /// is revoked, as by ``revoke(_:)``. Open streams of agents that lost their role end too.
+    ///
+    /// - Parameter step: changes the roles. It comes after the old tokens and before the new ones: see
+    ///   ``TokenRegistry/replace(with:beforeNew:)``.
+    package func replaceTokens(
+        with tokens: [StoredToken], beforeNew step: () -> Void
+    ) throws(TokenRegistry.Problem) -> TokenRegistry.Change {
+        let change = try self.tokens.replace(with: tokens, beforeNew: step)
+        handOff.recheckStreams()
+        return change
     }
 
     // MARK: The component
@@ -99,12 +112,19 @@ where C.Duration == Duration, Worker.Command == ReadingCommand, Worker.Reply == 
         }
     }
 
+    /// None if the token was revoked since the request came. That is asked last, because roles change after
+    /// old tokens are revoked. So a revoked token never gets what a new role allows.
+    private func accounts(of agent: Agent) -> [AccountID] {
+        let found = accounts(agent.id)
+        return tokens.isValid(agent) ? found : []
+    }
+
     private func account(_ name: [UInt8], of agent: Agent) -> AccountID? {
-        accounts(agent.id).first { $0.name.utf8.elementsEqual(name) }
+        accounts(of: agent).first { $0.name.utf8.elementsEqual(name) }
     }
 
     private func accountList(of agent: Agent) -> JSONOutput {
-        ["accounts": .array(accounts(agent.id).map { ["name": .string($0.name)] })]
+        ["accounts": .array(accounts(of: agent).map { ["name": .string($0.name)] })]
     }
 
     private func submit(
@@ -119,6 +139,9 @@ where C.Duration == Duration, Worker.Command == ReadingCommand, Worker.Reply == 
         let body: ByteBuffer
         do { body = try await request.body.collect(upTo: Self.bodyLimit) }
         catch HTTPRequestBodyError.tooLarge { return .refusal(.commandTooLarge) }
+        // The body may have taken a long time, and tokens and roles can change meanwhile.
+        guard tokens.isValid(agent) else { return .unauthorized }
+        guard accounts(of: agent).contains(account) else { return .notFound }
         let value: JSONValue
         do throws(JSONReader.Failure) {
             let (read, repeated) = try body.withReadableSpan { span throws(JSONReader.Failure) in try JSONReader.read(span) }
@@ -146,6 +169,8 @@ where C.Duration == Duration, Worker.Command == ReadingCommand, Worker.Reply == 
         let body: ByteBuffer
         do { body = try await request.body.collect(upTo: Self.bodyLimit) }
         catch HTTPRequestBodyError.tooLarge { return .refusal(.commandTooLarge) }
+        // The body may have taken a long time. The accounts are looked up below.
+        guard tokens.isValid(agent) else { return .unauthorized }
 
         let message: MCPMessage
         do { message = try MCPMessage.read(body, headers) }
@@ -176,7 +201,7 @@ where C.Duration == Duration, Worker.Command == ReadingCommand, Worker.Reply == 
                     let (name, givenKey, rest) = try MCPTool.split(arguments, for: form)
                     guard let found = self.account(name, of: agent) else {
                         // It depends on the agent alone, so it doesn't tell whether there is such an account.
-                        let names = accounts(agent.id).map { ShownText.shortened($0.name) }.joined(separator: ", ")
+                        let names = accounts(of: agent).map { ShownText.shortened($0.name) }.joined(separator: ", ")
                         throw ArgumentProblem(text: "You can't use an account with this name. You can use: \(names.isEmpty ? "none" : names).")
                     }
                     (account, command, key) = (found, try form.command(rest), givenKey)

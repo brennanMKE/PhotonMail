@@ -335,6 +335,154 @@ private final class Reports: Sendable {
     }
 }
 
+// MARK: A changed configuration
+
+/// The file changes on the disk while the server runs. The clock is moved by hand.
+@Suite(.timeLimit(.minutes(1))) struct ConfigurationReloadTests {
+    /// What a test does with a running server.
+    private struct Running {
+        let folder: ServerFolder
+        let original: String
+        let port: UInt16
+        let certificate: TestCertificate
+        let clock: ManualClock
+        let reports: Reports
+
+        /// Lets the file be looked at once, and gives what was reported.
+        func look() async -> [String] {
+            await clock.waitForSleeper(within: ConfiguredServer.reloadInterval)
+            clock.advance(by: ConfiguredServer.reloadInterval)
+            await clock.waitForSleeper(within: ConfiguredServer.reloadInterval)
+            return reports.take()
+        }
+
+        func status(_ token: AgentToken) async throws -> String {
+            try await TLSClient.status(port: port, expecting: certificate, token: token)
+        }
+
+        /// Writes the original with `old` replaced.
+        func write(replacing old: String, with new: String) throws {
+            #expect(original.components(separatedBy: old).count == 2, "\(old)")
+            try folder.write(original.replacingOccurrences(of: old, with: new), to: "c.json")
+        }
+
+        /// The file isn't used: that is reported once, and the token works on.
+        func expectNoChange(_ message: String, sourceLocation: SourceLocation = #_sourceLocation) async throws {
+            let reported = await look()
+            #expect(reported.count == 1 && reported.first?.contains(message) == true, "\(reported)", sourceLocation: sourceLocation)
+            #expect(reported.first?.contains("was applied, so tokens that it revokes still work: ") == true, sourceLocation: sourceLocation)
+            for secret in ["pmail_", "hunter2", folder.token.hash.description] {
+                #expect(reported.first?.contains(secret) == false, sourceLocation: sourceLocation)
+            }
+            #expect(await look() == [], sourceLocation: sourceLocation)
+            #expect(try await status(folder.token) == "200", sourceLocation: sourceLocation)
+        }
+    }
+
+    private static func run(_ body: (Running) async throws -> Void) async throws {
+        let certificate = try await TestCertificate.named(mailName)
+        let folder = try ServerFolder(certificate)
+        let server = try await ConfiguredServer.prepare(path: folder.configuration)
+        let running = Server(listeners: [try server.makeListener()], protocols: [HTTP1()]) {
+            server.mail
+            NotFoundHandler()
+        }
+        let (clock, reports) = (ManualClock(), Reports())
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask { try await running.run() }
+            group.addTask { await server.watchConfiguration(clock: clock) { reports.add($0) } }
+            defer { group.cancelAll() }
+            let port = try #require(try await running.waitUntilRunning().first?.port)
+            while try await TLSClient.status(port: port, expecting: certificate, token: folder.token) == "503" { await Task.yield() }
+            try await body(Running(
+                folder: folder, original: try String(contentsOfFile: folder.configuration, encoding: .utf8), port: port,
+                certificate: certificate, clock: clock, reports: reports))
+            running.requestShutdown()
+        }
+    }
+
+    @Test func aRevokedTokenStopsWithoutARestart() async throws {
+        try await Self.run { server in
+            #expect(await server.look() == [])
+            let new = AgentToken.random()
+            let entry = #"{"id": "h2", "sha256": "\#(server.folder.token.hash)"}"#
+            try server.write(replacing: entry, with: entry.dropLast() + #", "revoked": true}, {"id": "h3", "sha256": "\#(new.hash)"}"#)
+            // Not before the file was looked at.
+            #expect(try await server.status(server.folder.token) == "200")
+            #expect(await server.look() == [#"the changed configuration is in use: revoked token: "h2"; new token: "h3""#])
+            #expect(try await server.status(server.folder.token) == "401")
+            #expect(try await server.status(new) == "200")
+            #expect(await server.look() == [])
+
+            // The old file again.
+            try server.folder.write(server.original, to: "c.json")
+            let reported = await server.look()
+            #expect(reported.count == 1 && reported.first?.contains(#"the token "h2" was revoked or taken out since PhotonMail started"#) == true, "\(reported)")
+            #expect(await server.look() == [])
+            #expect(try await server.status(server.folder.token) == "401")
+            #expect(try await server.status(new) == "200")
+
+            // The last token.
+            try server.write(replacing: entry, with: entry.dropLast() + #", "revoked": true}"#)
+            #expect(await server.look() == [#"the changed configuration is in use: revoked token: "h3"; no token works now, so nobody can connect"#])
+            #expect(try await server.status(new) == "401")
+        }
+    }
+
+    @Test func aFileThatCannotBeUsedChangesNothing() async throws {
+        try await Self.run { server in
+            let hash = server.folder.token.hash.description
+            let withoutToken = server.original.replacingOccurrences(of: hash, with: AgentToken.random().hash.description)
+            // Half of a file, as an editor may leave it for a moment, and then nothing.
+            try server.folder.write(String(withoutToken.prefix(withoutToken.count / 2)), to: "c.json")
+            try await server.expectNoChange("the file ends too early")
+            try server.folder.write("", to: "c.json")
+            try await server.expectNoChange("the file ends too early")
+            // The token itself by mistake.
+            try server.write(replacing: hash, with: server.folder.token.reveal())
+            try await server.expectNoChange("must be the SHA-256 of the token, not the token")
+            try server.write(replacing: #""user": "me""#, with: #""user": "me", "password": "hunter2""#)
+            try await server.expectNoChange("line ")
+            try server.write(replacing: #""address": "127.0.0.1""#, with: #""address": "0.0.0.0""#)
+            try await server.expectNoChange("\"names\" is needed")
+            try server.write(replacing: #""port": 0"#, with: #""port": 8443"#)
+            try await server.expectNoChange("these changes need a restart: listen.port")
+
+            try server.folder.write(withoutToken, to: "c.json", mode: 0o620)
+            try await server.expectNoChange("other users may write to the file")
+            try FileManager.default.removeItem(atPath: server.folder.configuration)
+            try await server.expectNoChange("can't open it")
+            // Back again: nothing to say, and the next change counts.
+            try server.write(replacing: #""port": 0"#, with: #""port": 8443"#)
+            #expect(await server.look() == [])
+            try server.folder.write(server.original, to: "c.json")
+            #expect(await server.look() == ["the changed configuration is in use: no token or role is different"])
+            try server.folder.write(server.original.replacingOccurrences(of: #""id": "h2""#, with: #""id": "h2", "revoked": true"#), to: "c.json")
+            #expect(await server.look().count == 1)
+            #expect(try await server.status(server.folder.token) == "401")
+        }
+    }
+
+    /// A change just after the start would be missed otherwise until the next one. This one takes out the last
+    /// token, for an address that other machines can reach. Nothing listens here.
+    @Test func aChangeBeforeTheFirstLookIsSeen() async throws {
+        let folder = try ServerFolder(
+            try await TestCertificate.named(mailName), listen: UnsafeStartTests.address + UnsafeStartTests.names + UnsafeStartTests.files)
+        let server = try await ConfiguredServer.prepare(path: folder.configuration)
+        let text = try String(contentsOfFile: folder.configuration, encoding: .utf8)
+        try folder.write(text.replacingOccurrences(of: #""id": "h2""#, with: #""id": "h2", "revoked": true"#), to: "c.json")
+        let (clock, reports) = (ManualClock(), Reports())
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { await server.watchConfiguration(clock: clock) { reports.add($0) } }
+            await clock.waitForSleeper(within: ConfiguredServer.reloadInterval)
+            clock.advance(by: ConfiguredServer.reloadInterval)
+            await clock.waitForSleeper(within: ConfiguredServer.reloadInterval)
+            #expect(reports.take() == [#"the changed configuration is in use: revoked token: "h2"; no token works now, so nobody can connect"#])
+            group.cancelAll()
+        }
+    }
+}
+
 // MARK: The files
 
 @Suite(.timeLimit(.minutes(1))) struct CertificateFilesTests {

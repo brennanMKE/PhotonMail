@@ -42,19 +42,24 @@ final class Account<Worker: MailWorker, C: Clock>: Sendable where C.Duration == 
 
     let store: ResultStore<Worker.Command, Worker.Reply, C.Instant>
     fileprivate let queue: BoundedAsyncQueue<Request>
-    /// Asks the account's task to check the tokens of open streams. One is enough for any number of
+    /// Asks the account's task to check the tokens and roles of open streams. One is enough for any number of
     /// changes. It isn't a request, because the queue may be full.
     fileprivate let tokenChanges = BoundedAsyncQueue<Void>(capacity: 1)
     fileprivate let worker: Worker
     fileprivate let limits: HandOffLimits
     fileprivate let clock: C
     fileprivate let isTokenValid: @Sendable (Agent) async -> Bool
+    private let hasRole: @Sendable (AgentID) -> Bool
 
-    init(worker: Worker, limits: HandOffLimits, clock: C, isTokenValid: @escaping @Sendable (Agent) async -> Bool) {
+    init(
+        worker: Worker, limits: HandOffLimits, clock: C, isTokenValid: @escaping @Sendable (Agent) async -> Bool,
+        hasRole: @escaping @Sendable (AgentID) -> Bool
+    ) {
         self.worker = worker
         self.limits = limits
         self.clock = clock
         self.isTokenValid = isTokenValid
+        self.hasRole = hasRole
         store = ResultStore(limits: limits)
         queue = BoundedAsyncQueue(capacity: limits.places)
     }
@@ -76,7 +81,7 @@ final class Account<Worker: MailWorker, C: Clock>: Sendable where C.Duration == 
         store.outcome(of: id, for: agent, now: clock.now)
     }
 
-    /// The token must have been revoked before this.
+    /// The token must have been revoked, or the role taken away, before this.
     func recheckStreams() { _ = tokenChanges.trySend(()) }
 
     func close() {
@@ -95,6 +100,15 @@ final class Account<Worker: MailWorker, C: Clock>: Sendable where C.Duration == 
             // What is left only waits: for time to pass, a token check or change, or a subscriber to leave.
             group.cancelAll()
         }
+    }
+
+    /// Why `agent` can't have a stream, or `nil` if it can.
+    fileprivate func streamRefusal(for agent: Agent) async -> MailEvent<Worker.Reply>.StreamRefusal? {
+        // First, because roles change after old tokens are revoked: then this never says yes to a revoked
+        // token because of a role that came later.
+        let hasRole = hasRole(agent.id)
+        guard await isTokenValid(agent) else { return .tokenRefused }
+        return hasRole ? nil : .accountRefused
     }
 
     fileprivate func carryOut(_ operation: Operation<Worker.Command>, unless stopped: BoundedAsyncQueue<Void>) async -> Outcome {
@@ -136,9 +150,9 @@ private enum Step<Worker: MailWorker>: Sendable {
     /// A request arrived, or `nil` if the queue is closed.
     case request(AccountRequest<Worker.Command, Worker.Reply>?)
     case finished(MailOutcome<Worker.Reply>)
-    case checkedStream(Int, isValid: Bool)
+    case checkedStream(Int, MailEvent<Worker.Reply>.StreamRefusal?)
     case streamEnded(Int)
-    /// A token was revoked, or `nil` if the task was cancelled.
+    /// A token was revoked or roles have changed, or `nil` if the task was cancelled.
     case tokensChanged(Void?)
     case resultsExpired
 }
@@ -197,15 +211,15 @@ private struct AccountState<Worker: MailWorker, C: Clock> where C.Duration == Du
             guard let ended = running else { break }
             running = nil
             if !ended.isAbandoned { report(outcome, of: ended.operation) }
-        case .checkedStream(let number, let isValid):
+        case .checkedStream(let number, let refusal):
             guard let subscriber = streams[number]?.subscriber else { break }
-            if isValid {
+            if let refusal {
+                _ = subscriber.events.trySend(.refused(refusal))
+                endStream(number)
+            } else {
                 if streams[number]?.isOpen == true { break }
                 streams[number]?.isOpen = true
                 _ = subscriber.events.trySend(.opened)
-            } else {
-                _ = subscriber.events.trySend(.refused(.tokenRefused))
-                endStream(number)
             }
         case .streamEnded(let number):
             endStream(number)
@@ -374,7 +388,7 @@ private struct AccountState<Worker: MailWorker, C: Clock> where C.Duration == Du
     }
 
     private func check(_ subscriber: Subscriber<Worker.Reply>, _ number: Int, in tasks: inout Tasks) {
-        tasks.addTask { [account] in .checkedStream(number, isValid: await account.isTokenValid(subscriber.agent)) }
+        tasks.addTask { [account] in .checkedStream(number, await account.streamRefusal(for: subscriber.agent)) }
     }
 
     /// Never waits for an agent: a stream with no room is ended, which its own task then reports

@@ -87,7 +87,7 @@ package enum MailOutcome<Reply: MailReply>: Sendable {
 package enum MailEvent<Reply: MailReply>: Sendable {
     /// The stream is open: everything that finishes from now on is reported on it. Always first.
     case opened
-    /// The stream ends now, because it couldn't be opened or its token was revoked.
+    /// The stream ends now, because it couldn't be opened, or its token or the agent's role was taken away.
     case refused(StreamRefusal)
     /// Sent again when the agent repeats a finished command with the same key.
     case finished(OperationID, MailOutcome<Reply>)
@@ -97,6 +97,8 @@ package enum MailEvent<Reply: MailReply>: Sendable {
 
     package enum StreamRefusal: Hashable, Sendable {
         case tokenRefused
+        /// The agent has no role for the account any more.
+        case accountRefused
         case tooManyStreams
     }
 }

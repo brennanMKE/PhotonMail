@@ -486,6 +486,24 @@ private func isRefusal(_ outcome: Outcome) -> Bool {
         }
     }
 
+    /// The token is checked before the role is looked up, and both can change in between.
+    @Test func aTokenRevokedBeforeTheRoleIsFoundReadsNothing() async throws {
+        try await ReadingServer.run(["INBOX": [pdf]], role: try makeRole()) { mail in
+            let handOff = mail.service.handOff
+            for isRevoked in [false, true] {
+                if isRevoked { mail.roles.onLookup.withLock { $0 = { [tokens = mail.tokens] in _ = tokens.revoke("a1") } } }
+                let id = try handOff.submit(.folders, from: alice, to: work)
+                while handOff.result(of: id, for: alice, in: work) == nil { await Task.yield() }
+                switch handOff.result(of: id, for: alice, in: work) {
+                case .done where !isRevoked: break
+                case .notDone(.refused) where isRevoked: break
+                case let other: Issue.record("\(isRevoked): \(String(describing: other))")
+                }
+            }
+            #expect(mail.mailbox.commands.count { $0.hasPrefix("LIST") } == 1)
+        }
+    }
+
     // MARK: Content
 
     @Test func aHostileMessageIsMarkedAndCut() async throws {

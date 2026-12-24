@@ -109,8 +109,12 @@ package struct ConfigurationCheck: Sendable, Equatable {
 
 extension MailConfiguration {
     /// Reads and checks the whole file. It does no I/O.
-    package static func check(_ bytes: Span<UInt8>) -> ConfigurationCheck {
-        var reader = ConfigurationReader()
+    ///
+    /// - Parameter isServing: The file is for a program that serves already. Then it may have no token
+    ///   that works, wherever other machines can reach the address: nobody gets in, and keeping
+    ///   a token that the owner took out would be worse. To start like that is a mistake.
+    package static func check(_ bytes: Span<UInt8>, isServing: Bool = false) -> ConfigurationCheck {
+        var reader = ConfigurationReader(isServing: isServing)
         let configuration = reader.read(bytes)
         return ConfigurationCheck(configuration: configuration, problems: reader.problems(in: bytes))
     }

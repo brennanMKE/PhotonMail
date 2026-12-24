@@ -56,14 +56,20 @@ package struct MailHandOff<Worker: MailWorker, C: Clock>: Sendable where C.Durat
     private let secret: OperationSecret
     private let limits: HandOffLimits
 
-    /// - Parameter isTokenValid: Checks the token again just before a command starts or a stream
-    ///   opens, and for open streams after ``recheckStreams()``. It must end soon when cancelled.
+    /// - Parameters:
+    ///   - isTokenValid: Checks the token again just before a command starts or a stream
+    ///     opens, and for open streams after ``recheckStreams()``. It must end soon when cancelled.
+    ///   - hasAccount: Whether the agent has a role for the account. Asked for streams at the same times.
+    ///     Whether a command is allowed is the worker's decision.
     package init(
         workers: [AccountID: Worker], secret: OperationSecret, limits: HandOffLimits = HandOffLimits(), clock: C,
-        isTokenValid: @escaping @Sendable (Agent) async -> Bool
+        isTokenValid: @escaping @Sendable (Agent) async -> Bool,
+        hasAccount: @escaping @Sendable (AgentID, AccountID) -> Bool = { _, _ in true }
     ) {
         limits.check()
-        accounts = workers.mapValues { Account(worker: $0, limits: limits, clock: clock, isTokenValid: isTokenValid) }
+        accounts = Dictionary(uniqueKeysWithValues: workers.map { id, worker in
+            (id, Account(worker: worker, limits: limits, clock: clock, isTokenValid: isTokenValid) { hasAccount($0, id) })
+        })
         self.secret = secret
         self.limits = limits
     }
@@ -132,7 +138,8 @@ package struct MailHandOff<Worker: MailWorker, C: Clock>: Sendable where C.Durat
     /// Whether every account accepts commands: the mail system has started and hasn't ended.
     package var isOpen: Bool { accounts.values.allSatisfy { $0.store.isOpen } }
 
-    /// Ends the open streams whose token is no longer valid. Call it after a token was revoked.
+    /// Ends the open streams whose token is no longer valid, or whose agent has no role for the account any
+    /// more. Call it after a token was revoked or roles have changed.
     ///
     /// Returns at once. Waiting commands need no call: their token is checked before they start.
     package func recheckStreams() {

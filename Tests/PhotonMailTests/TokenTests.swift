@@ -1,5 +1,9 @@
 import AgentInterface
+import HTTP1
 import HTTPCore
+import HTTPServer
+import HTTPTestSupport
+import MailTestSupport
 import Testing
 @testable import PhotonMail
 
@@ -102,6 +106,32 @@ import Testing
         let request = HTTPRequest(method: .get, path: path, headers: storage.fieldsView)
         let response = try await mail.handle(request, context: RequestContext(connection: .loopback), next: Elsewhere())
         #expect(response.status.code == 401)
+    }
+
+    /// The accounts are looked up after the token was accepted. Roles and tokens may change in between.
+    @Test func aTokenRevokedDuringARequestGetsNoNewAccounts() async throws {
+        let tokens = TokenRegistry()
+        let token = AgentToken.random()
+        try tokens.add(StoredToken(agent: alice, hash: token.hash))
+        let handOff = MailHandOff(
+            workers: [work: StallingWorker()], secret: .random(), clock: ManualClock(), isTokenValid: { tokens.isValid($0) })
+        let service = MailService(handOff: handOff, tokens: tokens, clock: ManualClock()) { _ in
+            _ = tokens.revoke("a1")
+            return [work]
+        }
+        let mail = try PhotonMail(service: service)
+        let listener = InMemoryListener()
+        let server = Server(listeners: [listener], protocols: [HTTP1()], handler: MailServer.MiddlewareHandler(mail: mail))
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask { try await server.run() }
+            defer { group.cancelAll() }
+            _ = try await server.waitUntilRunning()
+            let client = await TestClient(listener)
+            try await client.send("GET", "/mail/accounts", headers: ["Authorization: Bearer \(token.reveal())", "Connection: close"])
+            #expect(try await client.read().hasSuffix(#"{"accounts":[]}"#))
+            server.requestShutdown()
+            try await group.waitForAll()
+        }
     }
 
     @Test func eachTokenIsItsOwnAgent() async throws {

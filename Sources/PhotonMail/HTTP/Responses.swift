@@ -98,6 +98,7 @@ extension HTTPResponse {
             case nil: return false
             case .opened: try await writer.write(event: "opened", [:])
             case .refused(.tokenRefused): try await writer.write(event: "refused", ["reason": "token_refused"])
+            case .refused(.accountRefused): try await writer.write(event: "refused", ["reason": "account_refused"])
             case .refused(.tooManyStreams): try await writer.write(event: "refused", ["reason": "too_many_streams"])
             case .finished(let id, let outcome): try await writer.write(event: "finished", outcome.json(for: id))
             case .keyReused(let id): try await writer.write(event: "key_reused", ["operation": .string(id.description)])
@@ -117,6 +118,7 @@ extension HTTPResponse {
             let doubt = isChange ? " The change may have been made all the same. Don't repeat it, and tell the user." : ""
             switch event {
             case .finished(let id, let outcome): result = outcome.toolResult(id: id)
+            case .refused(.accountRefused): result = MailOutcome.toolProblem("You can't use this account any more." + doubt)
             case .refused: result = MailOutcome.toolProblem("The token isn't valid any more." + doubt)
             case .keyReused: result = MailOutcome.toolProblem("This idempotencyKey was used for another command. Nothing was done.")
             case nil: result = MailOutcome.toolProblem("PhotonMail stopped before there was a result." + doubt)

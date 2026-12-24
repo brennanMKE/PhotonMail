@@ -144,6 +144,63 @@ extension TokenRegistry {
         #expect(registry.agent(for: token) == nil)
     }
 
+    @Test func replacingAllTokensRevokesTheMissingOnes() throws {
+        let registry = TokenRegistry()
+        let agents = [agent("alice", "a1"), agent("alice", "a2"), agent("bob", "b1"), agent("carol", "c1")]
+        let tokens = agents.map { _ in AgentToken.random() }
+        let stored = zip(agents, tokens).map { StoredToken(agent: $0, hash: $1.hash) }
+        func accepted() -> [Bool] {
+            zip(agents, tokens).map { agent, token in
+                let isFound = registry.agent(for: token) == agent
+                #expect(registry.isValid(agent) == isFound)
+                return isFound
+            }
+        }
+        #expect(try registry.replace(with: Array(stored[..<3])) == .init(added: ["a1", "a2", "b1"], revoked: []))
+        #expect(accepted() == [true, true, true, false])
+        #expect(try registry.replace(with: [stored[2], stored[0], stored[1]]) == .init(added: [], revoked: []))
+
+        // In between, the old ones are refused, the new one isn't accepted yet, and the others work.
+        var between: [Bool] = []
+        #expect(try registry.replace(with: Array(stored[1...])) { between = accepted() } == .init(added: ["c1"], revoked: ["a1"]))
+        #expect(between == [false, true, true, false] && accepted() == [false, true, true, true])
+
+        // Each of these changes nothing, also what would be right in it.
+        let new = StoredToken(agent: agent("dave", "d1"), hash: AgentToken.random().hash)
+        for (wrong, problem) in [
+            (stored[0], .revoked("a1")),
+            (StoredToken(agent: agents[0], hash: new.hash), .idInUse("a1")),
+            (StoredToken(agent: agents[3], hash: new.hash), .idInUse("c1")),
+            (StoredToken(agent: agent("bob", "c1"), hash: stored[3].hash), .idInUse("c1")),
+            (StoredToken(agent: agent("alice", "a3"), hash: stored[0].hash), .sameToken("a3")),
+            (StoredToken(agent: agent("carol", "c2"), hash: stored[3].hash), .sameToken("c2")),
+            (new, .idInUse("d1")), (stored[1], .idInUse("a2")),
+            (StoredToken(agent: agent("dave", "d2"), hash: new.hash), .sameToken("d2")),
+        ] as [(StoredToken, TokenRegistry.Problem)] {
+            var isCalled = false
+            #expect(throws: problem) { try registry.replace(with: [new, stored[1], wrong]) { isCalled = true } }
+            #expect(!isCalled && accepted() == [false, true, true, true])
+        }
+        #expect(!registry.isValid(new.agent))
+
+        #expect(try registry.replace(with: []) == .init(added: [], revoked: ["a2", "b1", "c1"]))
+        #expect(accepted() == [false, false, false, false])
+    }
+
+    /// Revoked tokens keep their places, or their IDs could be used again.
+    @Test func replacingHoldsToTheLimit() throws {
+        let registry = TokenRegistry()
+        func tokens(_ numbers: Range<Int>) -> [StoredToken] {
+            numbers.map { StoredToken(agent: agent("agent", "\($0)"), hash: AgentToken.random().hash) }
+        }
+        let first = tokens(0..<TokenRegistry.capacity - 1)
+        _ = try registry.replace(with: first)
+        #expect(throws: TokenRegistry.Problem.tooManyTokens) { try registry.replace(with: tokens(5000..<5002)) }
+        #expect(registry.isValid(first[0].agent))
+        #expect(try registry.replace(with: tokens(5000..<5001)).revoked.count == first.count)
+        #expect(throws: TokenRegistry.Problem.tooManyTokens) { try registry.replace(with: tokens(6000..<6001)) }
+    }
+
     @Test func findsEachOfManyTokensUpToTheLimit() throws {
         let registry = TokenRegistry()
         let agents = (0..<TokenRegistry.capacity).map { agent("agent \($0 % 100)", "\($0)") }

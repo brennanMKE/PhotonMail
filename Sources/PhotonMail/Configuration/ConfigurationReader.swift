@@ -59,6 +59,7 @@ struct ConfigurationReader {
         init(_ name: String, _ need: String? = "") { (self.name, self.need) = (name, need) }
     }
 
+    private let isServing: Bool
     private var findings: [Finding] = []
     private var hasErrors = false
     /// Of all agents, because a token names one agent, and an ID one token. `TokenRegistry` compares
@@ -66,6 +67,9 @@ struct ConfigurationReader {
     private var tokenIDs: Set<String> = []
     private var tokenHashes: Set<TokenHash> = []
     private var validTokenCount = 0
+
+    /// - Parameter isServing: see ``MailConfiguration/check(_:isServing:)``.
+    init(isServing: Bool) { self.isServing = isServing }
 
     // MARK: Reporting
 
@@ -462,7 +466,7 @@ struct ConfigurationReader {
             if names?.isEmpty == true {
                 error(start + "\"names\" is needed: list the names that agents use for this machine", at: node)
             }
-            if validTokenCount == 0 {
+            if validTokenCount == 0, !isServing {
                 error(start + "at least one agent needs a token that isn't revoked", at: node)
             }
         }

@@ -56,16 +56,16 @@ package struct ReadingWorker<Connector: MailConnector, C: Clock>: MailWorker whe
     private let log: AuditLog
     private let limits: ReadingLimits
     let now: @Sendable () -> Int64
-    let role: @Sendable (AgentID) -> Role?
+    let role: @Sendable (Agent) -> Role?
 
     /// - Parameters:
     ///   - sender: who drafts are from. Agents can't choose it.
     ///   - now: seconds since 1970.
-    ///   - role: the agent's role for this account, or `nil` if it has none. Asked for each command, so
-    ///     it may change.
+    ///   - role: the agent's role for this account, or `nil` if it has none or its token was revoked. Asked
+    ///     for each command, so it may change.
     package init(
         account: Policy.AccountName, sender: OutgoingMailbox, mailbox: IMAP.Mailbox<Connector, C>, log: AuditLog,
-        limits: ReadingLimits = ReadingLimits(), now: @escaping @Sendable () -> Int64, role: @escaping @Sendable (AgentID) -> Role?
+        limits: ReadingLimits = ReadingLimits(), now: @escaping @Sendable () -> Int64, role: @escaping @Sendable (Agent) -> Role?
     ) {
         precondition(limits.examinedMessages > 0 && limits.examinedMessages <= Int(UInt32.max))
         self.account = account
@@ -78,8 +78,8 @@ package struct ReadingWorker<Connector: MailConnector, C: Clock>: MailWorker whe
     }
 
     package func perform(_ command: ReadingCommand, as id: OperationID, for agent: Agent) async throws(MailWorkError) -> ReadingReply {
-        if case .change(let request) = command { return .changed(try await change(request, for: agent.id)) }
-        let role = role(agent.id)
+        if case .change(let request) = command { return .changed(try await change(request, for: agent)) }
+        let role = role(agent)
         let outcome: Result<ReadingReply, ReadingProblem>
         do {
             guard let role else { throw Refusal.otherAccount }
