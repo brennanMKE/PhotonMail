@@ -9,7 +9,7 @@ package struct AuditRecord: Sendable, Hashable {
     /// The name of an agent, from the config. Never its token.
     package struct AgentName: Sendable, Hashable {
         package static let limit = 128
-        let text: String
+        package let text: String
 
         package init(_ text: String) throws(AuditLogError) {
             self.text = try checked(text, limit: Self.limit)

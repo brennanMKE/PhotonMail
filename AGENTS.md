@@ -36,6 +36,7 @@ swift build -j 2
 swift test -j 2 --filter MailCoreTests     # while working on one target
 scripts/check.sh                           # before you report back: build, all tests, project rules
 MALFORMED_ROUNDS=20000 swift test -j 2 --filter MalformedMessageTests  # longer run, after changing a parser: about 15 minutes
+LEDGER_ROUNDS=1500 swift test -j 2 --filter LedgerModelTests  # longer run, after changing the send ledger: about 10 minutes
 ```
 
 - Read the output: tests must have run, not only compiled.
