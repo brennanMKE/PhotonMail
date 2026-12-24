@@ -103,8 +103,7 @@ package struct EnvelopeAddress: Sendable, Hashable {
 
 /// Who a message is from and who gets it, as the server is told. The message's own header isn't used.
 ///
-/// **Only this module can make one,** and nothing is sent without one. The outbox will hand over
-/// approved messages here, so no other code has a way to send.
+/// **Only this module can make one,** from an `ApprovedMessage`, and nothing is sent without one.
 package struct Envelope: Sendable, Equatable {
     /// More than a message may have by default (`MessageWriter.Limits`).
     package static let recipientLimit = 1000

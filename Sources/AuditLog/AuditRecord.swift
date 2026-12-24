@@ -44,8 +44,26 @@ package struct AuditRecord: Sendable, Hashable {
     package enum Action: Sendable, Hashable {
         case folders, search, headers, read, attachments, label, trash, draft
         case move(to: FolderName)
-        /// All recipients: To, Cc and Bcc. No other action has addresses.
+        /// All recipients: To, Cc and Bcc. Only this action and the ones below have addresses.
         case send(to: [EmailAddress])
+        /// An agent asked for a message to be sent. ``Result/allowed`` means that it went into the outbox.
+        case submit(to: [EmailAddress])
+        /// The owner approved a message, or turned it down.
+        case approve(to: [EmailAddress])
+        case reject(to: [EmailAddress])
+        /// The agent took a message back.
+        case cancel(to: [EmailAddress])
+        /// A message waited too long.
+        case expire(to: [EmailAddress])
+
+        /// `nil` for an action that isn't about a message to send.
+        var recipients: [EmailAddress]? {
+            switch self {
+            case .send(let people), .submit(let people), .approve(let people), .reject(let people), .cancel(let people),
+                 .expire(let people): people
+            case .folders, .search, .headers, .read, .attachments, .label, .move, .trash, .draft: nil
+            }
+        }
 
         var name: String {
             switch self {
@@ -59,6 +77,11 @@ package struct AuditRecord: Sendable, Hashable {
             case .trash: "trash"
             case .draft: "draft"
             case .send: "send"
+            case .submit: "submit"
+            case .approve: "approve"
+            case .reject: "reject"
+            case .cancel: "cancel"
+            case .expire: "expire"
             }
         }
     }
@@ -105,6 +128,15 @@ package struct AuditRecord: Sendable, Hashable {
         case sendingStopped
         /// Stopped before it began, by the agent or by a shutdown.
         case cancelled
+        /// The owner didn't approve it, or approved another message.
+        case notApproved
+        /// It waited too long for the approval, or after it.
+        case expired
+        /// The same message is in the outbox, was sent or may have been sent.
+        case alreadyTried
+        /// The agent, or all agents together, have too many messages in the outbox.
+        case tooManyWaiting
+        case ledgerUnavailable
         /// No connection, or the login failed.
         case mailServerUnavailable
         case mailServerRefused
@@ -136,6 +168,11 @@ package struct AuditRecord: Sendable, Hashable {
             case .sendLimitReached: "sendLimitReached"
             case .sendingStopped: "sendingStopped"
             case .cancelled: "cancelled"
+            case .notApproved: "notApproved"
+            case .expired: "expired"
+            case .alreadyTried: "alreadyTried"
+            case .tooManyWaiting: "tooManyWaiting"
+            case .ledgerUnavailable: "ledgerUnavailable"
             case .mailServerUnavailable: "mailServerUnavailable"
             case .mailServerRefused: "mailServerRefused"
             case .tooLarge: "tooLarge"
@@ -151,9 +188,13 @@ package struct AuditRecord: Sendable, Hashable {
     package let action: Action
     package let subject: Subject
     package let result: Result
+    /// SHA-256 of a message to send with its envelope, as the ledger has it. It connects the records of one
+    /// message. `nil` for other actions, and before the message was written.
+    package let digest: SIMD8<UInt32>?
 
     package init(
-        time: Int64, agent: AgentName, account: AccountName, action: Action, subject: Subject, result: Result
+        time: Int64, agent: AgentName, account: AccountName, action: Action, subject: Subject, result: Result,
+        digest: SIMD8<UInt32>? = nil
     ) {
         self.time = time
         self.agent = agent
@@ -161,13 +202,18 @@ package struct AuditRecord: Sendable, Hashable {
         self.action = action
         self.subject = subject
         self.result = result
+        self.digest = digest
     }
 
     /// Whether the record must be on the disk itself before the action goes on, so that it also
-    /// survives a power cut. Only for sending, which can't be undone. Any other record is handed to the
-    /// system: it survives a crash of PhotonMail, but a power cut may lose the last ones.
+    /// survives a power cut. Only for sending, which can't be undone, and for the approval before it. Any
+    /// other record is handed to the system: it survives a crash of PhotonMail, but a power cut may lose the
+    /// last ones.
     package var mustReachDisk: Bool {
-        if case .send = action { true } else { false }
+        switch action {
+        case .send, .approve: true
+        default: false
+        }
     }
 }
 

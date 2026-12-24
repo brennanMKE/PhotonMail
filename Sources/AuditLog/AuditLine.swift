@@ -11,9 +11,10 @@ extension AuditRecord {
     ///     {"time":"2026-12-23T16:28:00Z","agent":"support","account":"work","action":"read",
     ///      "folder":"INBOX","uidValidity":7,"uid":42,"result":"refused","reason":"tooOld"}
     ///
-    /// A move adds `destination`. Sending adds `recipients` and `recipientCount`. If a refused send has more
-    /// recipients than fit, the first ones are listed and the count is still right. Any other send that long
-    /// is an error, because its record would hide where mail went.
+    /// A move adds `destination`. The actions about a message to send, from `submit` to `send`, add
+    /// `recipients` and `recipientCount`, and `digest` if there is one. If a refused one has more recipients
+    /// than fit, the first ones are listed and the count is still right. Any other that long is an error,
+    /// because its record would hide where mail went.
     func line() throws(AuditLogError) -> [UInt8] {
         var line = LineWriter()
         line.raw("{\"time\":\"")
@@ -55,10 +56,10 @@ extension AuditRecord {
             line.raw(",\"destination\":")
             line.string(destination.text)
         }
-        if case .send(let recipients) = action {
+        if let recipients = action.recipients {
             line.raw(",\"recipients\":[")
             // Room for the end of the line.
-            let limit = Self.lineLimit - 64
+            let limit = Self.lineLimit - 160
             for (index, recipient) in recipients.enumerated() {
                 let length = line.bytes.count
                 if index > 0 { line.raw(",") }
@@ -70,6 +71,7 @@ extension AuditRecord {
                 }
             }
             line.raw("],\"recipientCount\":\(recipients.count)")
+            if let digest { line.raw(",\"digest\":\"\(SHA256.hex(digest))\"") }
         }
         line.raw("}\n")
         return line.bytes

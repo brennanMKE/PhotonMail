@@ -14,6 +14,7 @@ package final class SendLedger: Sendable {
     static let waitingLimit = 64
 
     private enum Command: Sendable {
+        case check(PermitRequest, CheckedContinuation<SendRefusal?, Never>)
         case request(PermitRequest, CheckedContinuation<Result<Int64, SendRefusal>, Never>)
         case end(Int64, SendOutcome, CheckedContinuation<Result<Void, LedgerError>, Never>)
         case stop(CheckedContinuation<Result<Void, LedgerError>, Never>)
@@ -63,6 +64,14 @@ package final class SendLedger: Sendable {
     }
 
     // MARK: Sending
+
+    /// Why ``permit(for:)`` would refuse now, or `nil`. It counts no recipients and gives no permit, so ask
+    /// for the permit all the same. A request over a limit counts for the stop switch, as there.
+    package func refusal(of request: PermitRequest) async -> SendRefusal? {
+        await withCheckedContinuation { continuation in
+            if !commands.trySend(.check(request, continuation)) { continuation.resume(returning: .ledger(.notAccepted)) }
+        }
+    }
 
     /// Counts the recipients and returns a permit, or refuses. Never queue a refused message.
     ///
@@ -160,6 +169,13 @@ package final class SendLedger: Sendable {
 
     private func perform(_ command: Command) async {
         switch command {
+        case .check(let request, let continuation):
+            continuation.resume(returning: await work { file in
+                do throws(SendRefusal) {
+                    try file.check(request)
+                    return nil
+                } catch { return error }
+            })
         case .request(let request, let continuation):
             continuation.resume(returning: await work { file in
                 do throws(SendRefusal) { return .success(try file.request(request)) } catch { return .failure(error) }
