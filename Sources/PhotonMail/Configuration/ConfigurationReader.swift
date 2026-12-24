@@ -1,0 +1,640 @@
+import MailCore
+import Policy
+
+/// Turns the bytes of the file into a checked configuration.
+///
+/// It goes on after a mistake, to report several at once, but then gives no configuration. Every
+/// function that returns `nil` has reported why.
+struct ConfigurationReader {
+    private struct Finding {
+        let severity: ConfigurationProblem.Severity
+        let offset: Int
+        let path: [JSONStep]
+        let message: String
+    }
+
+    /// A value and where it is.
+    private struct Node {
+        let value: JSONValue
+        let path: [JSONStep]
+        /// Where its key starts, or the value itself if it has none.
+        let start: Int
+    }
+
+    /// A value under a name that the owner chose.
+    private struct Named<Value> {
+        let name: String
+        let node: Node
+        /// `nil` if something in it is wrong.
+        let value: Value?
+    }
+
+    /// The values with names of one kind, such as the groups.
+    private struct Table<Value> {
+        var entries: [Named<Value>] = []
+        /// Bytes, because `String` calls two spellings of `é` equal.
+        var positions: [[UInt8]: Int] = [:]
+        var used: Set<Int> = []
+        /// The whole list couldn't be read, so nothing can be said about what isn't in it.
+        var isUnreadable = false
+
+        var values: [Value] { entries.compactMap(\.value) }
+    }
+
+    /// A key that an object may have.
+    private struct Key {
+        let name: String
+        /// What to do if it is missing. `nil` if it may be missing.
+        let need: String?
+
+        init(_ name: String, _ need: String? = "") { (self.name, self.need) = (name, need) }
+    }
+
+    private var findings: [Finding] = []
+    private var hasErrors = false
+
+    // MARK: Reporting
+
+    private mutating func error(_ message: String, at node: Node) {
+        report(.error, message, offset: node.value.offset, path: node.path)
+    }
+
+    private mutating func warn(_ message: String, at node: Node) {
+        report(.warning, message, offset: node.start, path: node.path)
+    }
+
+    private mutating func report(
+        _ severity: ConfigurationProblem.Severity, _ message: String, offset: Int, path: [JSONStep]
+    ) {
+        if severity == .error { hasErrors = true }
+        findings.append(Finding(severity: severity, offset: offset, path: path, message: message))
+    }
+
+    /// What was found, in the order of the file.
+    func problems(in bytes: Span<UInt8>) -> [ConfigurationProblem] {
+        var (line, column, position) = (1, 1, 0)
+        // Finds each place from the one before, so many problems cost one pass. The sort is stable.
+        return findings.sorted { $0.offset < $1.offset }.map { finding in
+            while position < min(finding.offset, bytes.count) {
+                let byte = bytes[position]
+                position += 1
+                if byte == 0x0A || (byte == 0x0D && !(position < bytes.count && bytes[position] == 0x0A)) {
+                    (line, column) = (line + 1, 1)
+                } else if byte & 0xC0 != 0x80 {
+                    column += 1
+                }
+            }
+            return ConfigurationProblem(
+                severity: finding.severity, line: line, column: column, path: ShownText.path(finding.path),
+                message: finding.message)
+        }
+    }
+
+    // MARK: The file
+
+    /// Returns `nil` if there is any error.
+    mutating func read(_ bytes: Span<UInt8>) -> MailConfiguration? {
+        let root: Node
+        do throws(JSONReader.Failure) {
+            let (value, repeatedKeys) = try JSONReader.read(bytes)
+            for failure in repeatedKeys { report(failure) }
+            root = Node(value: value, path: [], start: value.offset)
+        } catch {
+            report(error)
+            return nil
+        }
+
+        // First, because the keys of another version may be others.
+        if case .object(let members) = root.value.content, let version = members.first(where: { $0.key == Array("version".utf8) }),
+           case .integer(let number) = version.value.content, number != MailConfiguration.version {
+            error(
+                "this PhotonMail reads version \(MailConfiguration.version) of the file",
+                at: child(version, of: root))
+            return nil
+        }
+        let none = "; write {} if there are none"
+        guard let fields = fields(of: root, [
+            Key("version", "; write \(MailConfiguration.version)"), Key("groups", none), Key("accounts", none),
+            Key("agents", none), Key("roles", none),
+        ]) else { return nil }
+        if let version = fields["version"] { _ = integer(version) }
+
+        var groups = table(fields["groups"], "group") { $0.group($1, $2) }
+        var accounts = table(fields["accounts"], "account") { $0.account($1, $2) }
+        var roles = table(fields["roles"], "role") { $0.role($1, $2, groups: &groups, accounts: &accounts) }
+        let agents = table(fields["agents"], "agent") { $0.agent($1, $2, roles: &roles) }
+
+        guard !hasErrors else { return nil }
+        warnAboutUnused(groups, "no role uses this group")
+        warnAboutUnused(accounts, "no role uses this account")
+        warnAboutUnused(roles, "no agent has this role")
+        return MailConfiguration(
+            groups: groups.values, accounts: accounts.values, roles: roles.values, agents: agents.values)
+    }
+
+    private mutating func report(_ failure: JSONReader.Failure) {
+        let message = switch failure.problem {
+        case .tooLarge(let limit): "the file is larger than \(limit) bytes"
+        case .tooDeep(let limit): "more than \(limit) objects and lists are inside each other"
+        case .tooManyValues(let limit): "the file has more than \(limit) values"
+        case .endsTooEarly: "the file ends too early"
+        case .expected(.value): "expected a value; text needs double quotes"
+        case .expected(.key): "expected a key in double quotes; there is no comma after the last one"
+        case .expected(.colon): "expected a colon after the key"
+        case .expected(.commaOrEnd): "expected a comma or the end of the object or list"
+        case .expected(.end): "expected nothing more after the end of the object"
+        case .byteOrderMark: "the file starts with a byte order mark; save it as UTF-8 without one"
+        case .notUTF8: "this isn't UTF-8"
+        case .controlCharacterInString: "text can't have a line end, a tab or another control character in it"
+        case .unknownEscape: "there is no such escape in JSON"
+        case .loneSurrogate: "this is half of a character (a lone surrogate)"
+        case .notAPlainInteger: "a number must be plain, such as 20: no fraction, exponent or leading zero"
+        case .integerTooLarge: "the number is too large"
+        case .repeatedKey: "this key is in the object already"
+        }
+        report(.error, message, offset: failure.offset, path: failure.path)
+    }
+
+    // MARK: Groups, accounts, roles and agents
+
+    private mutating func group(_ name: String, _ node: Node) -> PeopleGroup? {
+        guard let members = rules(node) else { return nil }
+        return checked(at: node) { () throws(RoleError) in try PeopleGroup(name: name, members: members) }
+    }
+
+    private mutating func account(_ name: String, _ node: Node) -> MailConfiguration.Account? {
+        let accountName = checked(at: node) { () throws(RoleError) in try AccountName(name) }
+        guard let fields = fields(of: node, [Key("address"), Key("user"), Key("imap"), Key("smtp")]) else { return nil }
+        let address = fields["address"].flatMap { address($0) }
+        let user = fields["user"].flatMap { plainText($0, limit: 256) }
+        let imap = fields["imap"].flatMap { server($0, portsWithoutTLS: [143]) }
+        let smtp = fields["smtp"].flatMap { server($0, portsWithoutTLS: [25, 587]) }
+        guard let accountName, let address, let user, let imap, let smtp else { return nil }
+        return .init(name: accountName, address: address, user: user, imap: imap, smtp: smtp)
+    }
+
+    private mutating func server(_ node: Node, portsWithoutTLS: Set<Int>) -> MailConfiguration.Server? {
+        guard let fields = fields(of: node, [Key("server"), Key("port")]) else { return nil }
+        var name = fields["server"].flatMap { text($0) }
+        if let text = name, let node = fields["server"], !Self.isServerName(text) {
+            error("must be the name of a server, such as mail.example.com, without a port or an address", at: node)
+            name = nil
+        }
+        var port: UInt16?
+        if let node = fields["port"], let number = integer(node) {
+            if number > 0 { port = UInt16(exactly: number) }
+            if port == nil { error("must be a port from 1 to 65535", at: node) }
+            if portsWithoutTLS.contains(number) {
+                warn("servers usually start without TLS on port \(number), and PhotonMail needs TLS from the start", at: node)
+            }
+        }
+        guard let name, let port else { return nil }
+        return .init(name: name, port: port)
+    }
+
+    private mutating func role(
+        _ name: String, _ node: Node, groups: inout Table<PeopleGroup>,
+        accounts: inout Table<MailConfiguration.Account>
+    ) -> Role? {
+        guard let fields = fields(of: node, [
+            Key("account"), Key("actions"), Key("folders", "; list them, or write \"any\""),
+            Key("people", "; list groups, or write \"anyone\""),
+            Key("age", "; write {\"days\": 30}, for example, or \"any\""), Key("send", nil),
+        ]) else { return nil }
+
+        // Every part is read before any is needed, so that all mistakes are reported.
+        var account: AccountName?
+        if let node = fields["account"], let name = text(node) {
+            account = use(name, "account", in: &accounts, at: node)?.name
+        }
+        let actions = fields["actions"].flatMap { actions($0) }
+        let folders = fields["folders"].flatMap { folders($0) }
+        let people = fields["people"].flatMap { people($0, groups: &groups) }
+        let age = fields["age"].flatMap { age($0) }
+        let sending = fields["send"].flatMap { sending($0) }
+        if let actions {
+            if actions.contains(.send), fields["send"] == nil {
+                error("\"send\" is missing: the role may send, so say to whom and with which approval", at: node)
+            }
+            if !actions.contains(.send), let send = fields["send"] {
+                error("the role has limits on sending, but \"send\" isn't in its actions", at: send)
+            }
+        }
+        guard let account, let actions, let folders, let people, let age,
+              actions.contains(.send) == (sending != nil), (fields["send"] != nil) == (sending != nil)
+        else { return nil }
+        return checked(at: node) { () throws(RoleError) in
+            try Role(
+                name: name, account: account, actions: actions, folders: folders, people: people, age: age,
+                sending: sending)
+        }
+    }
+
+    private mutating func actions(_ node: Node) -> Set<Action>? {
+        guard let actions = list(of: Action.self, node, "actions", key: { Array($0.rawValue.utf8) }, element: { reader, node in
+            guard let text = reader.text(node) else { return nil }
+            if let action = Action(rawValue: text) { return action }
+            reader.error(Self.unknown("action", text, Action.allCases.map(\.rawValue)), at: node)
+            return nil
+        }) else { return nil }
+        if actions.isEmpty { warn("the role has no actions, so it can do nothing", at: node) }
+        return Set(actions)
+    }
+
+    private mutating func folders(_ node: Node) -> Role.Folders? {
+        if isWord("any", node) { return .any }
+        guard let names = list(of: FolderName.self, node, "folders, or \"any\"", key: { Array($0.description.utf8) }, element: { reader, node in
+            guard let text = reader.text(node) else { return nil }
+            return reader.checked(at: node) { () throws(RoleError) in try FolderName(text) }
+        }) else { return nil }
+        if names.count > Role.folderLimit {
+            error(Self.words(for: .tooMany(.folders, limit: Role.folderLimit)), at: node)
+            return nil
+        }
+        warnAboutLookalikes(names.map { ($0.description, node) }, "folder")
+        return .only(Set(names))
+    }
+
+    private mutating func people(_ node: Node, groups: inout Table<PeopleGroup>) -> Role.People? {
+        if isWord("anyone", node) { return .anyone }
+        var table = groups
+        let found = list(of: PeopleGroup.self, node, "groups, or \"anyone\"", key: { Array($0.name.utf8) }, element: { reader, node in
+            guard let text = reader.text(node) else { return nil }
+            return reader.use(text, "group", in: &table, at: node)
+        })
+        groups = table
+        guard let found else { return nil }
+        if found.count > Role.groupLimit {
+            error(Self.words(for: .tooMany(.groups, limit: Role.groupLimit)), at: node)
+            return nil
+        }
+        return .only(found)
+    }
+
+    private mutating func age(_ node: Node) -> Role.Age? {
+        if isWord("any", node) { return .any }
+        guard case .object = node.value.content else {
+            error("must be \"any\" or an object such as {\"days\": 30}", at: node)
+            return nil
+        }
+        guard let days = fields(of: node, [Key("days")])?["days"], let number = integer(days) else { return nil }
+        let day: Int64 = 24 * 60 * 60
+        guard (1...Role.ageLimit / day).contains(Int64(number)) else {
+            error("must be from 1 to \(Role.ageLimit / day) days", at: days)
+            return nil
+        }
+        return .atMost(seconds: Int64(number) * day)
+    }
+
+    private mutating func sending(_ node: Node) -> SendLimits? {
+        guard let fields = fields(of: node, [
+            Key("recipients", "; list addresses and domains, or write \"anyone\""),
+            Key("approval", "; write \"always\" or \"never\""), Key("replyOnly", "; write true or false"),
+            Key("recipientsPerMessage", nil), Key("recipientsPerHour", nil), Key("recipientsPerDay", nil),
+        ]) else { return nil }
+
+        var recipients: SendLimits.Recipients?
+        if let node = fields["recipients"] {
+            recipients = isWord("anyone", node) ? .anyone : rules(node, or: "anyone").map { .only($0) }
+        }
+        var approval: SendLimits.Approval?
+        if let node = fields["approval"] {
+            if isWord("always", node) { approval = .always }
+            else if isWord("never", node) { approval = .never }
+            else { error("must be \"always\" or \"never\"", at: node) }
+        }
+        let repliesOnly = fields["replyOnly"].flatMap { boolean($0) }
+
+        var isValid = true
+        /// A number that is missing keeps the default of `SendLimits`.
+        func number(_ key: String, _ reader: inout Self) -> Int? {
+            guard let node = fields[key] else { return nil }
+            guard let number = reader.integer(node) else {
+                isValid = false
+                return nil
+            }
+            if (1...SendLimits.ceiling).contains(number) { return number }
+            reader.error("must be from 1 to \(SendLimits.ceiling)", at: node)
+            isValid = false
+            return nil
+        }
+        let perMessage = number("recipientsPerMessage", &self)
+        let perHour = number("recipientsPerHour", &self)
+        let perDay = number("recipientsPerDay", &self)
+        guard isValid, let recipients, let approval, let repliesOnly else { return nil }
+        return checked(at: fields["recipients"] ?? node) { () throws(RoleError) in
+            let defaults = try SendLimits(recipients: recipients, repliesOnly: repliesOnly, approval: approval)
+            return try SendLimits(
+                recipients: recipients, repliesOnly: repliesOnly, approval: approval,
+                recipientsPerMessage: perMessage ?? defaults.recipientsPerMessage,
+                recipientsPerHour: perHour ?? defaults.recipientsPerHour,
+                recipientsPerDay: perDay ?? defaults.recipientsPerDay)
+        }
+    }
+
+    private mutating func agent(
+        _ name: String, _ node: Node, roles: inout Table<Role>
+    ) -> MailConfiguration.Agent? {
+        if let problem = Self.problem(inPlainText: name, limit: Role.nameLimit) {
+            report(.error, "the name of an agent " + problem, offset: node.start, path: node.path)
+        }
+        guard let list = fields(of: node, [Key("roles")])?["roles"] else { return nil }
+        var table = roles
+        var accounts: [AccountName: String] = [:]
+        let found = self.list(of: Role.self, list, "roles", key: { Array($0.name.utf8) }, element: { reader, node in
+            guard let text = reader.text(node), let role = reader.use(text, "role", in: &table, at: node) else {
+                return nil
+            }
+            if let other = accounts[role.account], !other.utf8.elementsEqual(role.name.utf8) {
+                reader.error(
+                    "the agent already has the role \(ShownText.shortened(other)) for the same account; "
+                        + "it can have one role for each account", at: node)
+                return nil
+            }
+            accounts[role.account] = role.name
+            return role
+        })
+        roles = table
+        guard let found else { return nil }
+        if found.isEmpty { warn("the agent has no role, so it can do nothing", at: list) }
+        return .init(name: name, roles: found)
+    }
+
+    // MARK: Addresses
+
+    /// A list of addresses and domains.
+    private mutating func rules(_ node: Node, or word: String? = nil) -> [AddressRule]? {
+        let what = "addresses and domains" + (word.map { ", or \"\($0)\"" } ?? "")
+        return list(of: AddressRule.self, node, what, key: { rule in
+            switch rule.kind {
+            case .address(let address): Array(address.description.utf8).map(ASCII.lowercased)
+            case .domain(let domain): domain
+            // No domain has a space.
+            case .domainAndSubdomains(let domain): [0x20] + domain
+            }
+        }, element: { $0.rule($1) })
+    }
+
+    private mutating func rule(_ node: Node) -> AddressRule? {
+        if case .object = node.value.content {
+            guard let fields = fields(of: node, [Key("domain"), Key("subdomains", "; write true or false")]) else {
+                return nil
+            }
+            let domain = fields["domain"].flatMap { text($0) }
+            let subdomains = fields["subdomains"].flatMap { boolean($0) }
+            guard let domain, let subdomains, let place = fields["domain"] else { return nil }
+            return checked(at: place) { () throws(RoleError) in
+                try AddressRule.domain(domain, includingSubdomains: subdomains)
+            }
+        }
+        guard case .string = node.value.content, let text = text(node) else {
+            error("must be an address, or an object such as {\"domain\": \"example.com\", \"subdomains\": false}", at: node)
+            return nil
+        }
+        return checked(at: node) { () throws(RoleError) in try AddressRule.address(text) }
+    }
+
+    private mutating func address(_ node: Node) -> EmailAddress? {
+        guard let text = text(node) else { return nil }
+        let rule = checked(at: node) { () throws(RoleError) in try AddressRule.address(text) }
+        guard case .address(let address)? = rule?.kind else { return nil }
+        return address
+    }
+
+    // MARK: Names
+
+    private mutating func table<Value>(
+        _ node: Node?, _ kind: String, read: (inout Self, String, Node) -> Value?
+    ) -> Table<Value> {
+        var table = Table<Value>()
+        guard let node, case .object(let members) = node.value.content else {
+            if let node { error("must be an object with a name for each \(kind)", at: node) }
+            table.isUnreadable = true
+            return table
+        }
+        for member in members {
+            let node = child(member, of: node)
+            let name = String(decoding: member.key, as: UTF8.self)
+            table.positions[member.key] = table.entries.count
+            table.entries.append(Named(name: name, node: node, value: read(&self, name, node)))
+        }
+        warnAboutLookalikes(table.entries.map { ($0.name, $0.node) }, kind)
+        return table
+    }
+
+    /// Finds what `name` refers to. Returns `nil` if it doesn't exist or has a mistake of its own.
+    private mutating func use<Value>(
+        _ name: String, _ kind: String, in table: inout Table<Value>, at node: Node
+    ) -> Value? {
+        if let position = table.positions[Array(name.utf8)] {
+            table.used.insert(position)
+            return table.entries[position].value
+        }
+        if !table.isUnreadable { error(Self.unknown(kind, name, table.entries.lazy.map(\.name)), at: node) }
+        return nil
+    }
+
+    private static func unknown(_ kind: String, _ name: String, _ names: some Sequence<String>) -> String {
+        let message = "there is no \(kind) \(ShownText.shortened(name))"
+        guard let near = ShownText.nearest(to: name, in: names) else { return message }
+        // Equal as `String`, but not the same bytes.
+        if near == name { return message + "; one that looks the same is spelled with other characters" }
+        return message + "; did you mean \(ShownText.shortened(near))?"
+    }
+
+    private mutating func warnAboutUnused<Value>(_ table: Table<Value>, _ message: String) {
+        for (position, entry) in table.entries.enumerated() where !table.used.contains(position) {
+            warn(message, at: entry.node)
+        }
+    }
+
+    private mutating func warnAboutLookalikes(_ names: [(name: String, node: Node)], _ kind: String) {
+        var seen: [String: String] = [:]
+        for (name, node) in names {
+            let looks = ShownText.looks(name)
+            if let other = seen[looks] {
+                warn(
+                    "the \(kind) \(ShownText.shortened(name)) looks like \(ShownText.shortened(other)), but is another one",
+                    at: node)
+            } else {
+                seen[looks] = name
+            }
+        }
+    }
+
+    // MARK: Values
+
+    private func child(_ member: JSONValue.Member, of node: Node) -> Node {
+        Node(value: member.value, path: node.path + [.key(member.key)], start: member.keyOffset)
+    }
+
+    /// The values of an object, by key. Returns `nil` if it isn't an object; a missing or unknown key
+    /// is only reported.
+    private mutating func fields(of node: Node, _ keys: [Key]) -> [String: Node]? {
+        guard case .object(let members) = node.value.content else {
+            error("must be an object with " + keys.map(\.name).joined(separator: ", "), at: node)
+            return nil
+        }
+        var fields: [String: Node] = [:]
+        for member in members {
+            let child = child(member, of: node)
+            let name = String(decoding: member.key, as: UTF8.self)
+            if keys.contains(where: { $0.name.utf8.elementsEqual(member.key) }) {
+                fields[name] = child
+            } else {
+                report(
+                    .error, Self.isSecret(member.key) ? Self.secretMessage : unknownKey(name, keys),
+                    offset: member.keyOffset, path: child.path)
+            }
+        }
+        for key in keys where fields[key.name] == nil {
+            if let need = key.need { error("\"\(key.name)\" is missing\(need)", at: node) }
+        }
+        return fields
+    }
+
+    private func unknownKey(_ name: String, _ keys: [Key]) -> String {
+        if let near = ShownText.nearest(to: name, in: keys.lazy.map(\.name)) {
+            return "there is no such key; did you mean \"\(near)\"?"
+        }
+        return "there is no such key; here can be " + keys.map(\.name).joined(separator: ", ")
+    }
+
+    private static let secretMessage = "passwords, tokens and other secrets don't belong in this file; remove it"
+
+    /// Whether a key looks like it names a secret, so that the message can say more than "unknown".
+    private static func isSecret(_ key: [UInt8]) -> Bool {
+        let letters = key.map(ASCII.lowercased).filter { (0x61...0x7A).contains($0) }
+        let name = String(decoding: letters, as: UTF8.self)
+        let whole: Set = ["pass", "pwd", "pw", "key", "auth"]
+        let parts = ["password", "passwd", "passphrase", "passcode", "secret", "token", "credential", "apikey", "privatekey", "oauth"]
+        return whole.contains(name) || parts.contains { name.contains($0) }
+    }
+
+    /// The elements of a list without those that are in it twice, which get a warning. Returns `nil`
+    /// if any is wrong.
+    private mutating func list<Element>(
+        of _: Element.Type, _ node: Node, _ what: String, key: (Element) -> [UInt8], element read: (inout Self, Node) -> Element?
+    ) -> [Element]? {
+        guard case .array(let values) = node.value.content else {
+            error("must be a list of \(what)", at: node)
+            return nil
+        }
+        var elements: [Element] = []
+        var seen: Set<[UInt8]> = []
+        var isValid = true
+        for (index, value) in values.enumerated() {
+            let child = Node(value: value, path: node.path + [.index(index)], start: value.offset)
+            guard let element = read(&self, child) else {
+                isValid = false
+                continue
+            }
+            if seen.insert(key(element)).inserted {
+                elements.append(element)
+            } else {
+                warn("this is in the list already", at: child)
+            }
+        }
+        return isValid ? elements : nil
+    }
+
+    private func isWord(_ word: String, _ node: Node) -> Bool { node.value.content == .string(Array(word.utf8)) }
+
+    private mutating func text(_ node: Node) -> String? {
+        if case .string(let bytes) = node.value.content { return String(decoding: bytes, as: UTF8.self) }
+        error("must be text", at: node)
+        return nil
+    }
+
+    private mutating func integer(_ node: Node) -> Int? {
+        if case .integer(let number) = node.value.content { return number }
+        error("must be a number", at: node)
+        return nil
+    }
+
+    private mutating func boolean(_ node: Node) -> Bool? {
+        if case .boolean(let value) = node.value.content { return value }
+        error("must be true or false", at: node)
+        return nil
+    }
+
+    private mutating func plainText(_ node: Node, limit: Int) -> String? {
+        guard let text = text(node) else { return nil }
+        guard let problem = Self.problem(inPlainText: text, limit: limit) else { return text }
+        error(problem, at: node)
+        return nil
+    }
+
+    private static func problem(inPlainText text: String, limit: Int) -> String? {
+        if text.isEmpty { return "can't be empty" }
+        if text.utf8.count > limit { return "can't be longer than \(limit) bytes" }
+        return text.utf8.allSatisfy { $0 >= 0x20 && $0 != 0x7F } ? nil : "can't have control characters"
+    }
+
+    /// Letters, digits and `-` in parts between dots (RFC 1123 section 2.1). The last part isn't a
+    /// number, so an IP address isn't a name: certificates rarely have one.
+    private static func isServerName(_ name: String) -> Bool {
+        let parts = name.utf8.split(separator: 0x2E, omittingEmptySubsequences: false)
+        guard name.utf8.count <= 253, let last = parts.last, !last.allSatisfy({ (0x30...0x39).contains($0) }) else {
+            return false
+        }
+        return parts.allSatisfy { part in
+            (1...63).contains(part.count) && part.first != 0x2D && part.last != 0x2D && part.allSatisfy { byte in
+                switch byte {
+                case 0x30...0x39, 0x41...0x5A, 0x61...0x7A, 0x2D: true
+                default: false
+                }
+            }
+        }
+    }
+
+    // MARK: Errors of Policy
+
+    private mutating func checked<Value>(at node: Node, _ make: () throws(RoleError) -> Value) -> Value? {
+        do throws(RoleError) {
+            return try make()
+        } catch {
+            self.error(Self.words(for: error), at: node)
+            return nil
+        }
+    }
+
+    private static func words(for error: RoleError) -> String {
+        func name(_ part: RoleError.Part) -> String {
+            switch part {
+            case .role: "the name of a role"
+            case .account: "the name of an account"
+            case .folder: "the name of a folder"
+            case .group: "the name of a group"
+            }
+        }
+        switch error {
+        case .empty(let part): return "\(name(part)) can't be empty"
+        case .tooLong(let part, let limit): return "\(name(part)) can't be longer than \(limit) bytes"
+        case .controlCharacter(let part): return "\(name(part)) can't have control characters"
+        case .tooMany(let list, let limit):
+            let what = switch list {
+            case .folders: "folders"
+            case .groups: "groups"
+            case .groupMembers: "members of a group"
+            case .recipients: "recipients"
+            }
+            return "there can't be more than \(limit) \(what)"
+        case .malformedAddress:
+            return "must be a bare address such as ann@example.com; "
+                + "for a domain, write {\"domain\": \"example.com\", \"subdomains\": false}"
+        case .malformedDomain: return "must be a bare domain such as example.com"
+        case .domainTooWide: return "this is too wide to include its subdomains"
+        case .ageOutOfRange(let limit): return "the age can't be more than \(limit) seconds"
+        case .outOfRange(_, let limit): return "must be from 1 to \(limit)"
+        case .sendNeedsLimits: return "the role may send, but has no limits on sending"
+        case .limitsWithoutSend: return "the role has limits on sending, but may not send"
+        case .approvalNeedsFixedRecipients:
+            return "without approval, this must be a list of addresses that isn't empty and has no domains"
+        }
+    }
+}
+
+private enum ASCII {
+    static func lowercased(_ byte: UInt8) -> UInt8 { (0x41...0x5A).contains(byte) ? byte | 0x20 : byte }
+}

@@ -1,0 +1,27 @@
+import PhotonMail
+
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#elseif canImport(Musl)
+import Musl
+#endif
+
+/// `photonmail check`: explains a configuration, or says what is wrong with it.
+enum CheckCommand {
+    /// In the current folder.
+    static let defaultPath = "photonmail.json"
+
+    /// Returns the exit status: 0 if PhotonMail can use the file, also with warnings, and 1 if not.
+    static func run(path: String) async -> Int32 {
+        do {
+            let report = CheckReport(try await ConfigurationFile.check(path: path))
+            print(report.text, terminator: "")
+            return report.isUsable ? 0 : 1
+        } catch {
+            fputs("photonmail: \(CheckReport.shown(path)): \(error)\n", stderr)
+            return 1
+        }
+    }
+}

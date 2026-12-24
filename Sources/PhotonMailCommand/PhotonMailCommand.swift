@@ -19,6 +19,7 @@ struct PhotonMailCommand {
         case version
         case serve(port: UInt16)
         case serveSocket(path: String)
+        case check(path: String)
 
         /// Returns `nil` for arguments that aren't a command.
         init?(_ arguments: [String]) {
@@ -30,6 +31,10 @@ struct PhotonMailCommand {
                 self = .serve(port: port)
             case 3 where arguments[0] == "serve" && arguments[1] == "--socket" && !arguments[2].isEmpty:
                 self = .serveSocket(path: arguments[2])
+            case 1 where arguments == ["check"]:
+                self = .check(path: CheckCommand.defaultPath)
+            case 2 where arguments[0] == "check" && !arguments[1].isEmpty && !arguments[1].hasPrefix("-"):
+                self = .check(path: arguments[1])
             default:
                 return nil
             }
@@ -39,6 +44,7 @@ struct PhotonMailCommand {
     static let usage = """
         usage: photonmail serve --port <port>     answer on 127.0.0.1 only; 0 picks a free port
                photonmail serve --socket <path>   answer on a Unix socket, for this user only
+               photonmail check [path]            explain a configuration; default photonmail.json
                photonmail --version
         """
 
@@ -51,6 +57,8 @@ struct PhotonMailCommand {
             exit(2)
         case .version:
             print("photonmail \(PhotonMailVersion.current)")
+        case .check(let path):
+            exit(await CheckCommand.run(path: path))
         case .serve(let port):
             await serve { .byteStream(try BSDSocketListener(configuration: .init(host: "127.0.0.1", port: port))) }
         case .serveSocket(let path):

@@ -86,47 +86,5 @@ private struct LineWriter {
         date.withReadableSpan { span in for index in span.indices { bytes.append(span[index]) } }
     }
 
-    /// Adds a JSON string. Everything that can't be seen, or that changes how the text around it is
-    /// shown, is written as `\uXXXX`.
-    mutating func string(_ text: String) {
-        bytes.append(0x22)
-        // A combining mark changes the character before it, which must not be a quote or an escape.
-        var canCombine = false
-        for scalar in text.unicodeScalars {
-            if scalar == "\"" || scalar == "\\" {
-                bytes.append(0x5C)
-                bytes.append(UInt8(scalar.value))
-                canCombine = false
-            } else if Self.mustEscape(scalar, canCombine: canCombine) {
-                for unit in UTF16.encode(scalar)! { escape(unit) }
-                canCombine = false
-            } else {
-                bytes += UTF8.encode(scalar)!
-                canCombine = true
-            }
-        }
-        bytes.append(0x22)
-    }
-
-    private mutating func escape(_ unit: UInt16) {
-        let digits: StaticString = "0123456789abcdef"
-        raw("\\u")
-        digits.withUTF8Buffer { digits in
-            for shift in stride(from: 12, through: 0, by: -4) { bytes.append(digits[Int(unit >> UInt16(shift)) & 15]) }
-        }
-    }
-
-    private static func mustEscape(_ scalar: Unicode.Scalar, canCombine: Bool) -> Bool {
-        if scalar.isASCII { return scalar.value < 0x20 || scalar.value == 0x7F }
-        // The empty Braille pattern is blank. U+FFFD stands for bytes that aren't UTF-8.
-        if scalar == "\u{2800}" || scalar == "\u{FFFD}" { return true }
-        switch scalar.properties.generalCategory {
-        case .control, .format, .lineSeparator, .paragraphSeparator, .spaceSeparator, .surrogate, .privateUse, .unassigned:
-            return true
-        case .nonspacingMark, .enclosingMark, .spacingMark:
-            return !canCombine || scalar.properties.isDefaultIgnorableCodePoint
-        default:
-            return scalar.properties.isDefaultIgnorableCodePoint
-        }
-    }
+    mutating func string(_ text: String) { QuotedText.append(text, to: &bytes) }
 }

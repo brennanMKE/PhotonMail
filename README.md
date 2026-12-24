@@ -45,6 +45,9 @@ There is no mail in it yet: the test command only comes back as an event. Photon
 programs on this machine only. Don't put it behind a reverse proxy, which would make every request
 look local.
 
+`photonmail check` explains a configuration in words: see [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
+`serve` doesn't use one yet.
+
 ## Platforms
 
 macOS 15 or later first, then Linux.

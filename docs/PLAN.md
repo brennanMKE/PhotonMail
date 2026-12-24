@@ -127,7 +127,7 @@ Proposed targets:
 | `Outbox` | Drafts, approvals, send limits, the send ledger. `SMTP` imports it, never the reverse |
 | `AuditLog` | Append-only record of requests and decisions |
 | `AgentInterface` | MCP tools and agent tokens. It doesn't import `Outbox`, so it can't approve |
-| `PhotonMail` | The PhotonHTTP middleware and component that ties the rest together |
+| `PhotonMail` | The PhotonHTTP middleware and component that ties the rest together, and the configuration with its explanation in words |
 | `PhotonMailCommand` | The `photonmail` program: command line, and a server with only PhotonMail in it. Named so because `photonmail` and `PhotonMail` collide on a case-insensitive disk |
 | `MailTestSupport` | Transport faults and scripted IMAP and SMTP servers, over PhotonHTTP's in-memory transports |
 | `MailBench` | Benchmarks, for development only; not a product |
@@ -148,9 +148,12 @@ A role grants **actions** within **limits**. Everything not granted is refused.
   "roles": {
     "support": {
       "account": "work",
-      "folders": ["Support"],
       "actions": ["headers", "read", "draft", "send"],
+      "folders": ["Support"],
+      "people": "anyone",
+      "age": {"days": 90},
       "send": {
+        "recipients": "anyone",
         "approval": "always",
         "replyOnly": true,
         "recipientsPerMessage": 3,
@@ -160,6 +163,8 @@ A role grants **actions** within **limits**. Everything not granted is refused.
   }
 }
 ```
+
+This is part of the file; [CONFIGURATION.md](CONFIGURATION.md) describes all of it.
 
 Rules:
 - One token per agent, stored only as a hash, revocable without affecting other agents.

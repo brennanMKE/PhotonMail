@@ -1,0 +1,67 @@
+{
+  "version": 1,
+  "groups": {
+    "Boat Project": [
+      "ann@example.com",
+      "bo@example.com",
+      {"domain": "boats.example.com", "subdomains": false}
+    ]
+  },
+  "accounts": {
+    "work": {
+      "address": "help@example.com",
+      "user": "help@example.com",
+      "imap": {"server": "imap.example.com", "port": 993},
+      "smtp": {"server": "smtp.example.com", "port": 465}
+    },
+    "private": {
+      "address": "cleo@example.com",
+      "user": "cleo",
+      "imap": {"server": "mail.example.com", "port": 993},
+      "smtp": {"server": "mail.example.com", "port": 465}
+    }
+  },
+  "roles": {
+    "support": {
+      "account": "work",
+      "actions": ["headers", "read", "draft", "send"],
+      "folders": ["Support"],
+      "people": "anyone",
+      "age": {"days": 90},
+      "send": {
+        "recipients": "anyone",
+        "approval": "always",
+        "replyOnly": true,
+        "recipientsPerMessage": 3,
+        "recipientsPerHour": 10,
+        "recipientsPerDay": 20
+      }
+    },
+    "boats": {
+      "account": "private",
+      "actions": ["headers", "label"],
+      "folders": "any",
+      "people": ["Boat Project"],
+      "age": "any"
+    },
+    "notifier": {
+      "account": "work",
+      "actions": ["send"],
+      "folders": [],
+      "people": [],
+      "age": "any",
+      "send": {
+        "recipients": ["cleo@example.com"],
+        "approval": "never",
+        "replyOnly": false,
+        "recipientsPerMessage": 1,
+        "recipientsPerHour": 2,
+        "recipientsPerDay": 5
+      }
+    }
+  },
+  "agents": {
+    "helper": {"roles": ["support", "boats"]},
+    "backup-monitor": {"roles": ["notifier"]}
+  }
+}
