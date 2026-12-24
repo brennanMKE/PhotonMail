@@ -313,6 +313,21 @@ private let search = #"{"folder":"INBOX"}"#
         }
     }
 
+    /// Nothing is done that can't be written down, and the owner hears why.
+    @Test func anAuditLogThatOthersCanReadIsReported() async throws {
+        try await World.run { (mail: World) async throws in
+            _ = try await mail.command("list_folders")
+            #expect(mail.reports.all == [])
+            for (mode, count) in [(0o644, 1), (0o644, 1), (0o600, 2)] {
+                try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: mail.folder + "/audit.jsonl")
+                let answer = try await mail.command("list_folders")
+                #expect(answer.contains("INBOX") == (mode == 0o600) && mail.reports.all.count == count)
+            }
+            #expect(mail.reports.all[0].hasPrefix("the audit log in ") && mail.reports.all[0].contains("audit.jsonl must be an ordinary file"))
+            #expect(mail.reports.all[1].hasSuffix(": it works again"))
+        }
+    }
+
     @Test func aSubmissionServerThatFailsIsReportedOnce() async throws {
         try await World.run { (mail: World) async throws in
             let place = #"account "work", SMTP server smtp.work.example.com, port 465: "#

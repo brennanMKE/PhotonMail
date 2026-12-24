@@ -1,20 +1,45 @@
 import HTTPCore
 
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#elseif canImport(Musl)
+import Musl
+#endif
+
 /// Why a record wasn't written. The action it belongs to must then be refused.
-package enum AuditLogError: Error, Sendable, Hashable {
+package enum AuditLogError: Error, Sendable, Hashable, CustomStringConvertible {
     package enum Step: Sendable, Hashable { case openFolder, openFile, inspect, replace, write, repair, forceToDisk }
 
     /// A name or a line is longer than `limit` bytes.
     case tooLong(limit: Int)
     /// Too many records are waiting, or the log has stopped.
     case notAccepted
-    /// The folder must belong to this user, and nobody else may be able to write in it.
+    /// The folder must belong to this user, and nobody else may be able to write in it. An access control list may
+    /// allow nothing.
     case folderNotPrivate
-    /// The file must be an ordinary one of this user, with mode 0600 and no second name.
+    /// The file must be an ordinary one of this user, with mode 0600, no second name, and no access
+    /// control list that allows anything.
     case fileNotPrivate
     /// Another process is writing to the log.
     case inUse
     case system(Step, code: Int32)
+
+    /// For the owner, with what to do.
+    package var description: String {
+        switch self {
+        case .tooLong(let limit): "a name or a line is longer than \(limit) bytes"
+        case .notAccepted: "too many records are waiting, or PhotonMail is stopping"
+        case .folderNotPrivate:
+            "its folder must belong to the user that runs PhotonMail, and nobody else may write there: try chmod 700, and chmod -N on macOS"
+        case .fileNotPrivate:
+            "\(AuditFile.name) must be an ordinary file of the user that runs PhotonMail, and others must have no access: try chmod 600, "
+                + "and chmod -N on macOS"
+        case .inUse: "another process is writing to it"
+        case .system(let step, let code): "\(String(cString: strerror(code))) (\(step))"
+        }
+    }
 }
 
 /// The record of what agents asked for and what was decided: `audit.jsonl`, one line of JSON each.
@@ -49,16 +74,20 @@ package final class AuditLog: Sendable {
     private let settings: Settings
     private let file: AuditFile
     private let entries: BoundedAsyncQueue<Entry>
+    private let report: @Sendable (AuditLogError?) -> Void
 
     /// - Parameter folder: must exist, belong to this user and not be writable by others. It is checked
     ///   for each write and never created or changed.
-    package convenience init(folder: String, settings: Settings = Settings()) {
-        self.init(folder: folder, settings: settings, calls: SystemFileCalls())
+    /// - Parameter report: told why nothing can be written, once until the reason changes, and `nil` when it works
+    ///   again. It must return at once.
+    package convenience init(folder: String, settings: Settings = Settings(), report: @escaping @Sendable (AuditLogError?) -> Void = { _ in }) {
+        self.init(folder: folder, settings: settings, calls: SystemFileCalls(), report: report)
     }
 
-    init(folder: String, settings: Settings, calls: any FileCalls) {
+    init(folder: String, settings: Settings, calls: any FileCalls, report: @escaping @Sendable (AuditLogError?) -> Void = { _ in }) {
         precondition(settings.fileSizeLimit > 0 && settings.filesKept > 0 && settings.waitingLimit > 0)
         self.settings = settings
+        self.report = report
         file = AuditFile(folder: folder, sizeLimit: settings.fileSizeLimit, filesKept: settings.filesKept, calls: calls)
         entries = BoundedAsyncQueue(capacity: settings.waitingLimit)
     }
@@ -92,6 +121,7 @@ package final class AuditLog: Sendable {
 
     private func write() async {
         var file = file
+        var problem: AuditLogError?
         var next = await entries.next()
         while let first = next {
             next = nil
@@ -116,6 +146,9 @@ package final class AuditLog: Sendable {
                     return (file, .failure(error))
                 }
             }
+            let old = problem
+            problem = if case .failure(let error) = result { error } else { nil }
+            if problem != old { report(problem) }
             for entry in batch { entry.continuation.resume(returning: result) }
             if next == nil { next = await entries.next() }
         }

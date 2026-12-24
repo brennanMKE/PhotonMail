@@ -216,6 +216,8 @@ of its own.
   translates its refusals. Only sending records addresses.
 - **Power cuts.** A record about sending is forced onto the disk before the action goes on. The others
   survive a crash of PhotonMail, but a power cut may lose the last ones.
+- **Private.** The folder and the file are checked for each write, with their access control lists on macOS. If one can't be
+  used, the owner is told why on standard error, once until it changes.
 - **Limits.** A file is replaced at 10 MB and 10 old ones are kept. There is no limit on their age.
 
 ### Reading mail

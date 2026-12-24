@@ -156,6 +156,22 @@ func readsArguments(arguments: [String], command: PhotonMailCommand.Command?) {
         #expect(throws: SocketFolder.Problem.self) { try SocketFolder.prepare(for: "/s") }
     }
 
+    #if canImport(Darwin)
+    /// The mode doesn't show these.
+    @Test func aSocketFolderWithAnAccessControlListIsRefused() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "pm-\(UInt32.random(in: 0 ... .max))").path()
+        try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(atPath: folder) }
+        for (entry, isAllowed) in [("everyone deny delete", true), ("everyone allow list", false)] {
+            #expect(try await ChildProcess.run(URL(filePath: "/bin/chmod"), ["+a", entry, folder]).status == 0)
+            if isAllowed { try SocketFolder.prepare(for: folder + "/s") } else {
+                let error = #expect(throws: SocketFolder.Problem.self) { try SocketFolder.prepare(for: folder + "/s") }
+                #expect(error?.description.contains("other users have access to the folder; try chmod 700, and chmod -N on macOS") == true)
+            }
+        }
+    }
+    #endif
+
     @Test func aPortInUseIsReported() async throws {
         let listener = try BSDSocketListener()
         let port = try await listener.start()

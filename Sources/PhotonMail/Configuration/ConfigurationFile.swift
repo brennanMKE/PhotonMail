@@ -1,4 +1,5 @@
 import AgentInterface
+import AuditLog
 import HTTPCore
 
 #if canImport(Darwin)
@@ -83,7 +84,7 @@ package enum ConfigurationFile {
         let folderStatus = try status(of: folderFile)
         // Root can write everywhere anyway.
         guard folderStatus.st_uid == geteuid() || folderStatus.st_uid == 0 else { throw .folderOfOtherOwner }
-        guard folderStatus.st_mode & 0o022 == 0, !hasAllowList(folderFile) else { throw .folderWritableByOthers }
+        guard folderStatus.st_mode & 0o022 == 0, !AccessList.opens(folderFile) else { throw .folderWritableByOthers }
 
         // Without waiting, or opening a named pipe would hang.
         let file = openat(folderFile, String(name), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
@@ -95,8 +96,8 @@ package enum ConfigurationFile {
         let fileStatus = try status(of: file)
         guard fileStatus.st_mode & S_IFMT == S_IFREG else { throw .notAFile }
         guard fileStatus.st_uid == geteuid() else { throw .otherOwner }
-        guard !isSecret || (fileStatus.st_mode & 0o077 == 0 && !hasAllowList(file)) else { throw .readableByOthers }
-        guard fileStatus.st_mode & 0o022 == 0, !hasAllowList(file) else { throw .writableByOthers }
+        guard !isSecret || (fileStatus.st_mode & 0o077 == 0 && !AccessList.opens(file)) else { throw .readableByOthers }
+        guard fileStatus.st_mode & 0o022 == 0, !AccessList.opens(file) else { throw .writableByOthers }
         return try contents(of: file)
     }
 
@@ -118,25 +119,6 @@ package enum ConfigurationFile {
             bytes += piece.prefix(count)
             guard bytes.count <= sizeLimit else { throw .tooLarge(limit: sizeLimit) }
         }
-    }
-
-    /// Whether an access control list gives anybody more than the mode says. Any such entry counts,
-    /// also one that only allows reading. macOS puts entries that deny on some folders; those are fine.
-    ///
-    /// On Linux the mode shows it: its group bits are the most that a list can give.
-    static func hasAllowList(_ file: Int32) -> Bool {
-        #if canImport(Darwin)
-        guard let list = acl_get_fd_np(file, ACL_TYPE_EXTENDED) else { return false }
-        defer { acl_free(UnsafeMutableRawPointer(list)) }
-        var entry: acl_entry_t?
-        var which = ACL_FIRST_ENTRY.rawValue
-        while acl_get_entry(list, which, &entry) == 0, let found = entry {
-            var tag = ACL_UNDEFINED_TAG
-            guard acl_get_tag_type(found, &tag) == 0, tag == ACL_EXTENDED_DENY else { return true }
-            which = ACL_NEXT_ENTRY.rawValue
-        }
-        #endif
-        return false
     }
 }
 

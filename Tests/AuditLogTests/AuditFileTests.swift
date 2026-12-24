@@ -60,6 +60,29 @@ import Testing
         #expect(text == "theirs\n")
     }
 
+    #if canImport(Darwin)
+    /// The mode doesn't show these. The same file is used all the time, as in a log that runs.
+    @Test(arguments: ["deny:delete", "allow:read", "allow:write", "allow:execute"]) func accessControlLists(entry: String) throws {
+        let isFine = entry.hasPrefix("deny")
+        var file = makeFile()
+        #expect(append("one\n", to: &file) == nil)
+        for (path, error) in [(folder.path, AuditLogError.folderNotPrivate), (folder.path(), .fileNotPrivate)] {
+            try setAccessList(entry, of: path)
+            #expect(append("two\n", to: &file) == (isFine ? nil : error))
+            #expect(error.description.contains("chmod -N"))
+            try setAccessList(nil, of: path)
+            #expect(append("three\n", to: &file) == nil)
+        }
+        let text = try folder.text()
+        #expect(text == (isFine ? "one\ntwo\nthree\ntwo\nthree\n" : "one\nthree\nthree\n"))
+    }
+
+    /// `errno` and open files are the only ways to fail here.
+    @Test func aListThatCannotBeReadCounts() {
+        #expect(AccessList.opens(-1))
+    }
+    #endif
+
     @Test func aFileOthersCanReadIsRefused() throws {
         try folder.write("old\n", mode: 0o644)
         var file = makeFile()

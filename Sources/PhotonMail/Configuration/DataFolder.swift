@@ -1,3 +1,4 @@
+import AuditLog
 import HTTPCore
 
 #if canImport(Darwin)
@@ -42,7 +43,7 @@ package enum DataFolder {
     }
 
     /// It blocks.
-    static func inspect(_ path: String) throws(Problem) {
+    package static func inspect(_ path: String) throws(Problem) {
         // Without waiting, or opening a named pipe would hang.
         let file = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard file >= 0 else {
@@ -59,7 +60,7 @@ package enum DataFolder {
         guard fstat(file, &status) == 0 else { throw .cannotInspect(code: errno) }
         guard status.st_mode & S_IFMT == S_IFDIR else { throw .notAFolder }
         guard status.st_uid == geteuid() else { throw .otherOwner }
-        guard status.st_mode & 0o077 == 0, !ConfigurationFile.hasAllowList(file) else { throw .openToOthers }
+        guard status.st_mode & 0o077 == 0, !AccessList.opens(file) else { throw .openToOthers }
         guard status.st_mode & 0o700 == 0o700 else { throw .notWritable }
     }
 }

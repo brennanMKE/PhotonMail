@@ -1,3 +1,5 @@
+import PhotonMail
+
 #if canImport(Darwin)
 import Darwin
 #elseif canImport(Glibc)
@@ -11,12 +13,12 @@ import Musl
 enum SocketFolder {
     enum Problem: Error, CustomStringConvertible {
         case system(folder: String, code: Int32)
-        case notPrivate(folder: String)
+        case notPrivate(folder: String, DataFolder.Problem)
 
         var description: String {
             switch self {
-            case .system(let folder, let code): "\(folder): \(String(cString: strerror(code)))"
-            case .notPrivate(let folder): "\(folder) must be a folder that belongs to you, with mode 0700"
+            case .system(let folder, let code): "\(CheckReport.shown(folder)): \(String(cString: strerror(code)))"
+            case .notPrivate(let folder, let problem): "the folder of the socket, \(CheckReport.shown(folder)): \(problem)"
             }
         }
     }
@@ -26,11 +28,7 @@ enum SocketFolder {
         var folder = "."
         if let slash = path.lastIndex(of: "/") { folder = slash == path.startIndex ? "/" : String(path[..<slash]) }
         if mkdir(folder, 0o700) != 0, errno != EEXIST { throw .system(folder: folder, code: errno) }
-        var status = stat()
-        // lstat, so a link isn't followed.
-        guard lstat(folder, &status) == 0 else { throw .system(folder: folder, code: errno) }
-        guard status.st_mode & S_IFMT == S_IFDIR, status.st_uid == geteuid(), status.st_mode & 0o077 == 0 else {
-            throw .notPrivate(folder: folder)
-        }
+        // The same rules as for the folder of PhotonMail's own files.
+        do throws(DataFolder.Problem) { try DataFolder.inspect(folder) } catch { throw .notPrivate(folder: folder, error) }
     }
 }

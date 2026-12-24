@@ -195,8 +195,12 @@ package struct ConfiguredMail: Sendable {
         let canSend = configuration.accounts.contains { $0.limit != nil }
         guard let (tokens, roles) = try? access(in: configuration) else { throw .invalid }
         do {
+            let log = AuditLog(folder: dataFolder) { problem in
+                report("the audit log in \(ShownText.quoted(dataFolder)): "
+                    + (problem.map { "\($0). What can't be written down isn't done, so agents are refused" } ?? "it works again"))
+            }
             let (mail, service, background) = try await PhotonMail.serving(
-                accounts, log: AuditLog(folder: dataFolder), ledger: canSend ? SendLedger(folder: LedgerSetup.folder(in: dataFolder)) : nil,
+                accounts, log: log, ledger: canSend ? SendLedger(folder: LedgerSetup.folder(in: dataFolder)) : nil,
                 tokens: tokens, clock: clock, configuration: settings(for: configuration), sending: sending, now: now
             ) { roles.role(of: $0, for: $1) }
             return ConfiguredMail(configuration, mail: mail, service: service, background: background, tokens: tokens, roles: roles)
