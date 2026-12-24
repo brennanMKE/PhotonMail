@@ -34,6 +34,9 @@ package enum EncodedWords {
         var content = ByteBuffer()
         /// Start of what is neither decoded nor copied yet.
         var pending = 0
+        /// End of the white space at `pending`, as far as it was searched. Kept, because many words
+        /// that stay as written can follow the same white space.
+        var spaceEnd = 0
         var index = 0
 
         while index < value.count {
@@ -46,7 +49,8 @@ package enum EncodedWords {
                 index += 1
                 continue
             }
-            let isAdjacent = charset != nil && isWhiteSpace(value.extracting(pending..<index))
+            while spaceEnd < index, value[spaceEnd] == 0x20 || value[spaceEnd] == 0x09 { spaceEnd += 1 }
+            let isAdjacent = charset != nil && spaceEnd == index
             if !isAdjacent || charset != word.charset {
                 if case .other = word.charset {
                     guard systemCharsets < maximumSystemCharsets else {
@@ -64,6 +68,7 @@ package enum EncodedWords {
             content.withReadableSpan { converter.convert($0, into: &text) }
             index = word.end
             pending = index
+            spaceEnd = index
         }
         converter.finish(into: &text)
         appendPlain(value.extracting(pending..<value.count), to: &text)
@@ -94,11 +99,6 @@ package enum EncodedWords {
         case 0x30...0x39, 0x41...0x5A, 0x61...0x7A, 0x80...0xFF: true
         default: false
         }
-    }
-
-    private static func isWhiteSpace(_ bytes: Span<UInt8>) -> Bool {
-        for index in bytes.indices where bytes[index] != 0x20 && bytes[index] != 0x09 { return false }
-        return true
     }
 }
 
