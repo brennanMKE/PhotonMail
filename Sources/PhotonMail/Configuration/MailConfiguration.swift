@@ -1,5 +1,6 @@
 package import AgentInterface
 package import MailCore
+package import Outbox
 package import Policy
 
 /// Who may do what with which mail, from the owner's file. docs/CONFIGURATION.md describes the file.
@@ -23,6 +24,8 @@ package struct MailConfiguration: Sendable, Equatable {
         package let user: String
         package let imap: Server
         package let smtp: Server
+        /// For all agents together. `nil` only if no role may send for the account.
+        package let limit: AccountLimit?
     }
 
     package struct Agent: Sendable, Equatable {
@@ -70,6 +73,9 @@ package struct MailConfiguration: Sendable, Equatable {
     package let agents: [Agent]
     /// `nil` if the file doesn't say. Then it can only be checked.
     package let listening: Listening?
+    /// Where PhotonMail keeps its own files, such as the send ledger: an absolute path, without `/` at its end.
+    /// `nil` only if no role may send. ``DataFolder`` checks what is there.
+    package let dataFolder: String?
 }
 
 /// Something wrong with the file, or worth a look.

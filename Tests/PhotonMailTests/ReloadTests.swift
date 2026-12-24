@@ -16,6 +16,8 @@ private struct Draft {
     var certificate = "cert.pem"
     var privateKey = "key.pem"
     var workUser = "me"
+    var workLimit = 50
+    var dataFolder = "/var/lib/photonmail"
     var accounts = ["work", "private"]
     /// Agents with their roles, `ID: (hash, is revoked)` of their tokens.
     var agents: [(name: String, roles: [String], tokens: [(id: String, hash: TokenHash, isRevoked: Bool)])] = []
@@ -26,7 +28,7 @@ private struct Draft {
         let accounts = accounts.map { name in
             let user = name == "work" ? workUser : "me"
             return #""\#(name)": {"address": "me@example.com", "user": "\#(user)", "imap": {"server": "imap.example.com", "port": 993}, "#
-                + #""smtp": {"server": "smtp.example.com", "port": 465}}"#
+                + #""smtp": {"server": "smtp.example.com", "port": 465}\#(name == "work" ? ", \"recipientsPerDay\": \(workLimit)" : "")}"#
         }
         let roles = self.accounts.map {
             #""\#($0)": {"account": "\#($0)", "actions": [\#(actions)], "folders": "any", "people": "anyone", "age": "any"}"#
@@ -36,7 +38,7 @@ private struct Draft {
             return #""\#(agent.name)": {"roles": [\#(list(agent.roles.map { "\"\($0)\"" }))], "tokens": [\#(list(tokens))]}"#
         }
         return """
-            {"version": 1, "groups": {}, "listen": {"address": "\(address)", "port": \(port),
+            {"version": 1, "dataFolder": "\(dataFolder)", "groups": {}, "listen": {"address": "\(address)", "port": \(port),
              "names": [\(list(names.map { "\"\($0)\"" }))], "certificate": "\(certificate)", "privateKey": "\(privateKey)"},
              "accounts": {\(list(accounts))}, "roles": {\(list(roles))}, "agents": {\(list(agents))}}
             """
@@ -265,7 +267,8 @@ private let json = "Content-Type: application/json"
         try await Running.run { mail in
             for (keys, change) in [
                 (["listen.address"], { $0.address = "127.0.0.1" }), (["listen.address"], { $0.address = "0.0.0.0" }),
-                (["listen.port"], { $0.port = 8444 }), (["listen.names"], { $0.names = ["mail.example.com"] }),
+                (["listen.port"], { $0.port = 8444 }), (["dataFolder"], { $0.dataFolder = "/var/lib/other" }),
+                ([#"accounts ("work")"#], { $0.workLimit = 51 }), (["listen.names"], { $0.names = ["mail.example.com"] }),
                 (["listen.certificate"], { $0.certificate = "other.pem" }), (["listen.privateKey"], { $0.privateKey = "other.pem" }),
                 ([#"accounts ("work")"#], { $0.workUser = "you" }), ([#"accounts ("private")"#], { $0.accounts = ["work"] }),
                 ([#"accounts ("third")"#], { $0.accounts.append("third") }),

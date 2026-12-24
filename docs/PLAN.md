@@ -303,7 +303,7 @@ Limits count **recipients** (To, Cc and Bcc together), because one message can h
 | Recipients per message | 10 | Owner, in the config |
 | Recipients per hour, per agent | 20 | Owner, in the config |
 | Recipients per day, per agent | 50 | Owner, in the config |
-| Recipients per day, per account | 100 | Owner, in the config |
+| Recipients per day, per account | None: must be written. 100 is suggested | Owner, in the config |
 | Absolute ceiling per day, whole service | 500 | Nobody: fixed in the code |
 
 - **Limits apply to approved mail too.** Approval doesn't bypass them.

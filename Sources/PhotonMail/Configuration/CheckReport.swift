@@ -1,4 +1,5 @@
 import MailCore
+import Outbox
 import Policy
 
 /// What `photonmail check` prints. All text from the file is in quotes, with whatever can't be seen
@@ -11,11 +12,13 @@ package struct CheckReport: Sendable, Equatable {
     /// The file can be used. Warnings don't change that.
     package let isUsable: Bool
 
-    package init(_ check: ConfigurationCheck) {
+    /// - Parameter folderProblem: what ``DataFolder/check(_:)`` found, if the file names a folder.
+    package init(_ check: ConfigurationCheck, folderProblem: DataFolder.Problem? = nil) {
         var writer = Writer()
-        isUsable = check.configuration != nil
+        isUsable = check.configuration != nil && folderProblem == nil
+        let errors = check.count(.error) + (folderProblem == nil ? 0 : 1)
         var warnings = check.count(.warning)
-        if let configuration = check.configuration { warnings += writer.explain(configuration) }
+        if let configuration = check.configuration { warnings += writer.explain(configuration, folderProblem) }
 
         if !check.problems.isEmpty {
             writer.line("Problems in the file")
@@ -25,7 +28,7 @@ package struct CheckReport: Sendable, Equatable {
             if sorted.count > Self.problemLimit { writer.line("  and \(sorted.count - Self.problemLimit) more") }
             writer.line()
         }
-        let counts = "\(Self.count(check.count(.error), "error")), \(Self.count(warnings, "warning"))."
+        let counts = "\(Self.count(errors, "error")), \(Self.count(warnings, "warning"))."
         writer.line(isUsable ? counts : counts + " PhotonMail can't use this file.")
         text = writer.text
     }
@@ -41,13 +44,23 @@ package struct CheckReport: Sendable, Equatable {
         mutating func line(_ line: String = "") { text += line + "\n" }
 
         /// Returns how many warnings it wrote.
-        mutating func explain(_ configuration: MailConfiguration) -> Int {
+        mutating func explain(_ configuration: MailConfiguration, _ folderProblem: DataFolder.Problem?) -> Int {
             var warnings = 0
             explain(configuration.listening)
+            if let folder = configuration.dataFolder {
+                line("PhotonMail's own files")
+                line("  Belong in the folder \(quoted(folder)), such as the count of recipients. This check only looks at the folder.")
+                if let folderProblem { line("  error: \(folderProblem)") }
+                line()
+            }
+            if configuration.roles.contains(where: { $0.sending != nil }) { explainSending() }
             for account in configuration.accounts {
                 line("Account \(quoted(account.name.description))")
                 line("  Sends as \(quoted(account.address.description)) and logs in as \(quoted(account.user)).")
                 line("  IMAP: \(account.imap.name), port \(account.imap.port). SMTP: \(account.smtp.name), port \(account.smtp.port).")
+                if let limit = account.limit?.recipientsPerDay {
+                    line("  All agents together can send to at most \(limit) recipient\(limit == 1 ? "" : "s") in a day for this account.")
+                }
                 line()
             }
             for group in configuration.groups {
@@ -119,6 +132,28 @@ package struct CheckReport: Sendable, Equatable {
                 line("  This check doesn't open them. While it runs, photonmail serve uses new files within a minute.")
             }
         }
+
+        /// The limits that are the same for every role. The times are those that the outbox uses.
+        private mutating func explainSending() {
+            let settings = MessageOutbox.Settings()
+            line("Sending")
+            line("  This version of PhotonMail can't send mail yet. These limits hold as soon as one can.")
+            line("  All accounts together can send to at most \(SendLimits.ceiling) recipients in a day. Nothing in the file can change that.")
+            line("  Every recipient counts, also if the message then can't be sent.")
+            line("  A day is the last 24 hours, not a date. Time while this machine is off doesn't count, so the limits may last longer.")
+            line("  A message over a limit is refused. It doesn't wait for a better time, and too many of them stop all sending.")
+            line("  A message that needs your approval waits at most \(Self.words(settings.waitingTime)) for it, and is dropped then.")
+            line("  After your approval it is sent within \(Self.words(settings.approvalTime)), or dropped.")
+            line("  A restart drops all messages that wait.")
+            line()
+        }
+
+        private static func words(_ time: Duration) -> String {
+            let minutes = time.components.seconds / 60
+            return minutes % 60 == 0 ? count(Int(minutes / 60), "hour") : count(Int(minutes), "minute")
+        }
+
+        private static func count(_ number: Int, _ word: String) -> String { CheckReport.count(number, word) }
 
         /// Across roles. Each role warns about itself.
         private static func combinesAttachmentsAndSending(_ agent: MailConfiguration.Agent) -> Bool {

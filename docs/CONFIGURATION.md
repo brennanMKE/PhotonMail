@@ -9,7 +9,8 @@ photonmail serve --config photonmail.json
 ```
 
 `check` explains in words what each role can and can't do, and warns about risky roles. Without a path
-it reads `photonmail.json` in the current folder. It never changes anything and connects to nothing.
+it reads `photonmail.json` in the current folder. It never changes anything and connects to nothing. Of the paths
+in the file it looks only at `dataFolder`.
 
 | Exit status | Meaning |
 |---:|---|
@@ -33,7 +34,7 @@ it reads `photonmail.json` in the current folder. It never changes anything and 
 
 ## Keys
 
-All but `listen` are required. Write `{}` if there are none of a kind.
+All but `listen` and `dataFolder` are required. Write `{}` if there are none of a kind.
 
 | Key | Value |
 |---|---|
@@ -43,6 +44,7 @@ All but `listen` are required. Write `{}` if there are none of a kind.
 | `roles` | Roles by name |
 | `agents` | Agents by name |
 | `listen` | Where `photonmail serve` answers. Without it, the file can only be checked |
+| `dataFolder` | [The folder for PhotonMail's own files](#limits-on-sending). Required if a role may send |
 
 Names are compared byte for byte, so `Support` and `support` are different. `check` warns about names
 that look alike, but doesn't notice letters of different scripts, such as Latin and Cyrillic `a`. Two agents or
@@ -51,13 +53,14 @@ accounts whose names differ only in how a letter such as `é` is encoded are an 
 **An address** is `"ann@example.com"`. **A domain** is `{"domain": "example.com", "subdomains": false}`,
 which means every address there. With `true` it includes the domains below it.
 
-**An account** needs all of these:
+**An account** has:
 
 | Key | Value |
 |---|---|
 | `address` | The sender of its mail |
 | `user` | The name to log in with |
 | `imap`, `smtp` | `{"server": "imap.example.com", "port": 993}`. TLS from the start is needed, so usually 993 and 465 |
+| `recipientsPerDay` | 1 to 500: how many recipients all agents together may send to in a day. Required if a role may send for the account, and there is no default. 100 is a good start |
 
 **An agent** has `roles`, a list of names. It can have one role for each account. It also has `tokens`, see
 [Tokens](#tokens). Without one that works, it can't connect.
@@ -83,6 +86,32 @@ which means every address there. With `true` it includes the domains below it.
 | `recipientsPerMessage` | 1 to 500, or 10 if it is missing |
 | `recipientsPerHour` | 1 to 500, or 20 if it is missing |
 | `recipientsPerDay` | 1 to 500, or 50 if it is missing |
+
+### Limits on sending
+
+**No mail can be sent yet.** The limits are checked and explained already, and hold as soon as it can.
+
+- To, Cc and Bcc count together, for the role, for the account's `recipientsPerDay`, and for the whole service: 500 in a
+  day, fixed in the code. The lowest one wins. A message that then can't be sent counts too.
+- An hour and a day are the last 60 minutes and the last 24 hours. Time while the machine is off doesn't count, so limits
+  may last longer, never shorter.
+- **A message over a limit is refused.** It doesn't wait. Too many of them stop all sending.
+- **A message that needs your approval** waits at most 24 hours, and is dropped then. After the approval it is sent within
+  15 minutes or dropped. A restart drops all of them.
+
+**`dataFolder`** is for files that PhotonMail writes itself, first of all the [count of recipients](SEND-LEDGER.md).
+Nothing is written there yet.
+
+```bash
+mkdir -m 700 /var/lib/photonmail
+```
+
+- It must be an absolute path, without `~`, `.` or `..`. It doesn't start at the folder of the configuration, because then
+  moving that file would mean another folder, without the count.
+- It must be a folder and not a symbolic link, and belong to the user that runs PhotonMail. Nobody else may have any
+  access, also not through an access control list. Folders above it aren't checked.
+- `check` looks at it and says what is wrong, and `serve` doesn't start with one that it can't use. Neither makes or
+  changes it, or anything in it.
 
 **`listen`** has:
 
@@ -133,7 +162,7 @@ standard error what it did.
 
 - **A file with an error changes nothing,** nor one that can't be read safely, because what it means isn't certain. The
   old tokens and roles stay in use, **also a token that the file revokes.**
-- **A restart is needed** for changes to `listen` and `accounts`. If a file has any, its new tokens and changed roles aren't
+- **A restart is needed** for changes to `listen`, `accounts` and `dataFolder`. If a file has any, its new tokens and changed roles aren't
   used. **But every token that isn't valid in it is revoked at once,** because that only takes access away. The same
   holds if its tokens can't be used, for example because one was revoked before. The next good file is used in full.
 - **Putting an old file back** therefore revokes the tokens that were added since, and doesn't bring the revoked ones back.

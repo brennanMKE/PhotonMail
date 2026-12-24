@@ -1,5 +1,6 @@
 import AgentInterface
 import MailCore
+import Outbox
 import Policy
 
 #if canImport(Darwin)
@@ -133,7 +134,7 @@ struct ConfigurationReader {
         let none = "; write {} if there are none"
         guard let fields = fields(of: root, [
             Key("version", "; write \(MailConfiguration.version)"), Key("groups", none), Key("accounts", none),
-            Key("agents", none), Key("roles", none), Key("listen", nil),
+            Key("agents", none), Key("roles", none), Key("listen", nil), Key("dataFolder", nil),
         ]) else { return nil }
         if let version = fields["version"] { _ = integer(version) }
 
@@ -145,6 +146,8 @@ struct ConfigurationReader {
         refuseEqualNames(agents, "agent")
         // After the agents, because it depends on their tokens.
         let listening = fields["listen"].flatMap { listening($0) }
+        let dataFolder = fields["dataFolder"].flatMap { folderPath($0) }
+        requireLimits(roles, accounts, hasDataFolder: fields["dataFolder"] != nil, at: root)
 
         guard !hasErrors else { return nil }
         warnAboutUnused(groups, "no role uses this group")
@@ -152,7 +155,29 @@ struct ConfigurationReader {
         warnAboutUnused(roles, "no agent has this role")
         return MailConfiguration(
             groups: groups.values, accounts: accounts.values, roles: roles.values, agents: agents.values,
-            listening: listening)
+            listening: listening, dataFolder: dataFolder)
+    }
+
+    /// Whoever may send needs the limit of the account, and the folder where recipients are counted. There is no
+    /// default, as for everything that limits access.
+    private mutating func requireLimits(
+        _ roles: Table<Role>, _ accounts: Table<MailConfiguration.Account>, hasDataFolder: Bool, at root: Node
+    ) {
+        let senders = roles.values.filter { $0.sending != nil }
+        for account in accounts.entries {
+            // Without a value, something else in the account is wrong and was reported.
+            guard let value = account.value, value.limit == nil,
+                  let role = senders.first(where: { $0.account == value.name }) else { continue }
+            error(
+                "\"recipientsPerDay\" is missing: the role \(ShownText.shortened(role.name)) may send for this account, so say to how "
+                    + "many recipients all agents together may send in a day, from 1 to \(SendLimits.ceiling); for example "
+                    + "\"recipientsPerDay\": \(AccountLimit.standard.recipientsPerDay)", at: account.node)
+        }
+        if !hasDataFolder, let role = senders.first {
+            error(
+                "\"dataFolder\" is missing: the role \(ShownText.shortened(role.name)) may send, and PhotonMail counts recipients in a "
+                    + "folder of its own; for example \"dataFolder\": \"/var/lib/photonmail\"", at: root)
+        }
     }
 
     private mutating func report(_ failure: JSONReader.Failure) {
@@ -187,13 +212,21 @@ struct ConfigurationReader {
 
     private mutating func account(_ name: String, _ node: Node) -> MailConfiguration.Account? {
         let accountName = checked(at: node) { () throws(RoleError) in try AccountName(name) }
-        guard let fields = fields(of: node, [Key("address"), Key("user"), Key("imap"), Key("smtp")]) else { return nil }
+        guard let fields = fields(of: node, [
+            Key("address"), Key("user"), Key("imap"), Key("smtp"), Key("recipientsPerDay", nil),
+        ]) else { return nil }
         let address = fields["address"].flatMap { address($0) }
         let user = fields["user"].flatMap { plainText($0, limit: 256) }
         let imap = fields["imap"].flatMap { server($0, portsWithoutTLS: [143]) }
         let smtp = fields["smtp"].flatMap { server($0, portsWithoutTLS: [25, 587]) }
-        guard let accountName, let address, let user, let imap, let smtp else { return nil }
-        return .init(name: accountName, address: address, user: user, imap: imap, smtp: smtp)
+        var limit: AccountLimit?
+        if let node = fields["recipientsPerDay"], let number = integer(node) {
+            limit = AccountLimit(recipientsPerDay: number)
+            if limit == nil { error("must be from 1 to \(SendLimits.ceiling)", at: node) }
+        }
+        guard let accountName, let address, let user, let imap, let smtp, (limit != nil) == (fields["recipientsPerDay"] != nil)
+        else { return nil }
+        return .init(name: accountName, address: address, user: user, imap: imap, smtp: smtp, limit: limit)
     }
 
     private mutating func server(_ node: Node, portsWithoutTLS: Set<Int>) -> MailConfiguration.Server? {
@@ -491,6 +524,17 @@ struct ConfigurationReader {
         guard let path = plainText(node, limit: 1024) else { return nil }
         guard path.contains("-----BEGIN") else { return path }
         error("must be the path of a file, not what is in it", at: node)
+        return nil
+    }
+
+    /// Not from the folder of the file, because the ledger must stay the same one when the file is moved: a new
+    /// one would have the whole budget.
+    private mutating func folderPath(_ node: Node) -> String? {
+        guard var path = filePath(node) else { return nil }
+        while path.utf8.last == 0x2F { path.removeLast() }
+        let parts = path.utf8.split(separator: 0x2F)
+        if path.utf8.first == 0x2F, !parts.contains(where: { $0.elementsEqual(".".utf8) || $0.elementsEqual("..".utf8) }) { return path }
+        error("must be the absolute path of a folder, such as /var/lib/photonmail, without ~, . or ..", at: node)
         return nil
     }
 

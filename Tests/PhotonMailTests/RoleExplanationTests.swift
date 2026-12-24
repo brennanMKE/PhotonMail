@@ -156,7 +156,31 @@ private func decides(_ ability: RoleExplanation.Ability, _ role: Role) throws ->
               Has the role "notifier" for the account "work".
               Can't use the account "private".
             """))
+        #expect(report.text.contains("""
+            PhotonMail's own files
+              Belong in the folder "/var/lib/photonmail", such as the count of recipients. This check only looks at the folder.
+
+            Sending
+              This version of PhotonMail can't send mail yet. These limits hold as soon as one can.
+              All accounts together can send to at most 500 recipients in a day. Nothing in the file can change that.
+              Every recipient counts, also if the message then can't be sent.
+              A day is the last 24 hours, not a date. Time while this machine is off doesn't count, so the limits may last longer.
+              A message over a limit is refused. It doesn't wait for a better time, and too many of them stop all sending.
+              A message that needs your approval waits at most 24 hours for it, and is dropped then.
+              After your approval it is sent within 15 minutes, or dropped.
+              A restart drops all messages that wait.
+
+            """))
+        #expect(report.text.contains("  All agents together can send to at most 25 recipients in a day for this account.\n"))
         #expect(report.text.hasSuffix("\n0 errors, 2 warnings.\n"))
+    }
+
+    /// The file is right, but PhotonMail can't use its folder.
+    @Test func aFolderThatCannotBeUsedIsAnError() throws {
+        let check = checkConfiguration(Array(try exampleConfiguration().utf8))
+        let report = CheckReport(check, folderProblem: .openToOthers)
+        #expect(!report.isUsable && report.text.contains("\n  error: other users have access to the folder; try chmod 700"))
+        #expect(report.text.hasSuffix("\n1 error, 2 warnings. PhotonMail can't use this file.\n"))
     }
 
     /// Attachments with one role and sending with another give the same risk as one role with both.

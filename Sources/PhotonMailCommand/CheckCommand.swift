@@ -16,7 +16,12 @@ enum CheckCommand {
     /// Returns the exit status: 0 if PhotonMail can use the file, also with warnings, and 1 if not.
     static func run(path: String) async -> Int32 {
         do {
-            let report = CheckReport(try await ConfigurationFile.check(path: path))
+            let check = try await ConfigurationFile.check(path: path)
+            var folderProblem: DataFolder.Problem?
+            if let folder = check.configuration?.dataFolder {
+                do throws(DataFolder.Problem) { try await DataFolder.check(folder) } catch { folderProblem = error }
+            }
+            let report = CheckReport(check, folderProblem: folderProblem)
             print(report.text, terminator: "")
             return report.isUsable ? 0 : 1
         } catch {

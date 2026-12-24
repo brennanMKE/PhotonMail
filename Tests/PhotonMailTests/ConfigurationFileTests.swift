@@ -38,6 +38,61 @@ private func problem(_ path: String) -> ConfigurationFile.Problem? {
     }
 }
 
+private func folderProblem(_ path: String) async -> DataFolder.Problem? {
+    do throws(DataFolder.Problem) {
+        try await DataFolder.check(path)
+        return nil
+    } catch {
+        return error
+    }
+}
+
+@Suite(.timeLimit(.minutes(1))) struct DataFolderTests {
+    @Test func onlyThisUserHasAccess() async throws {
+        let folder = try TestFolder()
+        for (mode, expected) in [
+            (0o700, nil), (0o1700, nil), (0o710, .openToOthers), (0o701, .openToOthers), (0o740, .openToOthers), (0o720, .openToOthers),
+            (0o755, .openToOthers), (0o777, .openToOthers), (0o500, .notWritable), (0o600, .notWritable),
+        ] as [(Int, DataFolder.Problem?)] {
+            try folder.setMode(mode, of: folder.path)
+            #expect(await folderProblem(folder.path) == expected, "\(String(mode, radix: 8))")
+            // It only looks.
+            let found = try FileManager.default.attributesOfItem(atPath: folder.path)[.posixPermissions] as? Int
+            #expect(found == mode)
+        }
+        try folder.setMode(0o700, of: folder.path)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["c.json"])
+    }
+
+    @Test func onlyAFolder() async throws {
+        let folder = try TestFolder()
+        #expect(await folderProblem(folder.file) == .notAFolder)
+        #expect(mkfifo(folder.path + "/pipe", 0o600) == 0)
+        #expect(await folderProblem(folder.path + "/pipe") == .notAFolder)
+        try FileManager.default.createDirectory(atPath: folder.path + "/a", withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        #expect(await folderProblem(folder.path + "/a") == nil)
+        try FileManager.default.createSymbolicLink(atPath: folder.path + "/link", withDestinationPath: folder.path + "/a")
+        #expect(await folderProblem(folder.path + "/link") == .isLink)
+        #expect(await folderProblem(folder.path + "/missing") == .missing)
+        #expect(!FileManager.default.fileExists(atPath: folder.path + "/missing"))
+        #expect(await folderProblem(folder.file + "/x") == .cannotOpen(code: ENOTDIR))
+        // Belongs to root.
+        if geteuid() != 0 { #expect(await folderProblem("/usr") == .otherOwner) }
+    }
+
+    #if canImport(Darwin)
+    /// The mode doesn't show these.
+    @Test func accessControlLists() async throws {
+        let folder = try TestFolder()
+        for (entry, expected) in [("everyone deny delete", nil), ("everyone allow list", .openToOthers)] as [(String, DataFolder.Problem?)] {
+            let result = try await ChildProcess.run(URL(filePath: "/bin/chmod"), ["+a", entry, folder.path])
+            #expect(result.status == 0, "\(result.stderr)")
+            #expect(await folderProblem(folder.path) == expected)
+        }
+    }
+    #endif
+}
+
 @Suite(.timeLimit(.minutes(1))) struct ConfigurationFileTests {
     @Test func modes() throws {
         let folder = try TestFolder()

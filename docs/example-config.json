@@ -1,5 +1,6 @@
 {
   "version": 1,
+  "dataFolder": "/var/lib/photonmail",
   "listen": {
     "address": "127.0.0.1",
     "port": 8443,
@@ -19,7 +20,8 @@
       "address": "help@example.com",
       "user": "help@example.com",
       "imap": {"server": "imap.example.com", "port": 993},
-      "smtp": {"server": "smtp.example.com", "port": 465}
+      "smtp": {"server": "smtp.example.com", "port": 465},
+      "recipientsPerDay": 25
     },
     "private": {
       "address": "cleo@example.com",

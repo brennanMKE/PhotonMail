@@ -124,7 +124,7 @@ package enum ConfigurationFile {
     /// also one that only allows reading. macOS puts entries that deny on some folders; those are fine.
     ///
     /// On Linux the mode shows it: its group bits are the most that a list can give.
-    private static func hasAllowList(_ file: Int32) -> Bool {
+    static func hasAllowList(_ file: Int32) -> Bool {
         #if canImport(Darwin)
         guard let list = acl_get_fd_np(file, ACL_TYPE_EXTENDED) else { return false }
         defer { acl_free(UnsafeMutableRawPointer(list)) }

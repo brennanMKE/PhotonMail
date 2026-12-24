@@ -31,7 +31,7 @@ HTTP handlers must never call the ledger, because it waits for the disk.
 |---|---|
 | Recipients in a message | The role |
 | Recipients of an agent in an hour, and in a day | The role |
-| Recipients of an account in a day | The caller, 100 by default. The configuration has no key for it yet |
+| Recipients of an account in a day | `recipientsPerDay` of the account in the [configuration](CONFIGURATION.md). It has no default |
 | Recipients of the whole service in a day | 500, fixed in the code |
 
 - To, Cc and Bcc count together. A list with the same address twice is refused, as `SMTP` does too.
@@ -123,7 +123,8 @@ one. **That gives the whole budget again,** so the owner should look at the audi
 ## What comes later
 
 - **`PhotonMail`** runs `run()` in its component.
-- **The configuration** needs the ledger's folder and the account's limit.
+- **The folder** will be `ledger` in the `dataFolder` of the configuration (#0047), because the ledger needs one of its
+  own. Nothing uses it yet (#0030). `photonmail check` looks at `dataFolder` only, never at a ledger.
 
 ## Tests
 

@@ -99,6 +99,7 @@ package struct ConfiguredMail: Sendable {
     /// These never change.
     private let listening: MailConfiguration.Listening?
     private let accounts: [MailConfiguration.Account]
+    private let dataFolder: String?
 
     package init(_ configuration: MailConfiguration) throws {
         let tokens = TokenRegistry()
@@ -119,6 +120,7 @@ package struct ConfiguredMail: Sendable {
         self.roles = roles
         listening = configuration.listening
         accounts = configuration.accounts
+        dataFolder = configuration.dataFolder
     }
 
     /// Uses the tokens and roles of `new` from now on. Only one task may call it.
@@ -175,6 +177,7 @@ package struct ConfiguredMail: Sendable {
         } else if listening != new.listening {
             keys.append("listen")
         }
+        if dataFolder != new.dataFolder { keys.append("dataFolder") }
         let changed = accounts.filter { !new.accounts.contains($0) }.map(\.name)
             + new.accounts.map(\.name).filter { name in !accounts.contains { $0.name == name } }
         if !changed.isEmpty { keys.append("accounts (\(Self.list(changed.map(\.description))))") }

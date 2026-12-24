@@ -20,6 +20,7 @@ struct ConfiguredServer: Sendable {
         case configuration(path: String, report: String)
         case nowhereToListen(path: String)
         case certificate(CertificateFiles.Problem)
+        case dataFolder(path: String, DataFolder.Problem)
         case portInUse(address: String, port: UInt16)
         /// `ConfigurationReader` refuses such a file, so this is a mistake in PhotonMail.
         case unsafe
@@ -31,6 +32,7 @@ struct ConfiguredServer: Sendable {
             case .nowhereToListen(let path):
                 "\(CheckReport.shown(path)) has no \"listen\", which says where to answer; see docs/CONFIGURATION.md"
             case .certificate(let problem): problem.description
+            case .dataFolder(let path, let problem): "\"dataFolder\", \(CheckReport.shown(path)): \(problem)"
             case .portInUse(let address, let port):
                 "port \(port) at \(address) is in use. If PhotonMail was just stopped, the system may keep the port for about "
                     + "30 seconds: start it again then. Otherwise another program has it"
@@ -67,6 +69,10 @@ struct ConfiguredServer: Sendable {
         guard listening.isLoopback
             || (listening.tls != nil && !listening.names.isEmpty && configuration.agents.contains { !$0.tokens.isEmpty })
         else { throw .unsafe }
+
+        if let folder = configuration.dataFolder {
+            do throws(DataFolder.Problem) { try await DataFolder.check(folder) } catch { throw .dataFolder(path: folder, error) }
+        }
 
         var tls: TLS?
         if let paths = listening.tls {

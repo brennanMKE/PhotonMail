@@ -193,6 +193,19 @@ private final class Reports: Sendable {
         try await Self.expectRefusal(folder, "other users may write to the file")
     }
 
+    @Test func aFolderForItsOwnFilesThatOthersCanEnterIsRefused() async throws {
+        let folder = try ServerFolder(try await TestCertificate.named(mailName), listen: Self.address + Self.names + Self.files)
+        let data = folder.path + "/data"
+        let text = try String(contentsOfFile: folder.configuration, encoding: .utf8)
+        try folder.write(text.replacingOccurrences(of: #""version": 1,"#, with: #""version": 1, "dataFolder": "\#(data)","#), to: "c.json")
+        try await Self.expectRefusal(folder, "\"dataFolder\", \"\(data)\": there is no such folder")
+        try FileManager.default.createDirectory(atPath: data, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o755])
+        try await Self.expectRefusal(folder, "other users have access to the folder")
+        try folder.setMode(0o700, of: "data")
+        _ = try await ConfiguredServer.prepare(path: folder.configuration)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: data) == [])
+    }
+
     /// The refusals above aren't because everything is refused. This opens no socket.
     @Test func aSafeConfigurationIsAccepted() async throws {
         let folder = try ServerFolder(try await TestCertificate.named(mailName), listen: Self.address + Self.names + Self.files)

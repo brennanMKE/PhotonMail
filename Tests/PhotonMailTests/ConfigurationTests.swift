@@ -17,10 +17,10 @@ func exampleConfiguration() throws -> String {
 
 /// Small enough to change one thing in it.
 private let small = """
-    {"version": 1,
+    {"version": 1, "dataFolder": "/var/lib/photonmail",
      "groups": {"Boats": ["ann@example.com", {"domain": "example.org", "subdomains": true}]},
      "accounts": {"work": {"address": "me@example.com", "user": "me",
-       "imap": {"server": "imap.example.com", "port": 993}, "smtp": {"server": "smtp.example.com", "port": 465}}},
+       "imap": {"server": "imap.example.com", "port": 993}, "smtp": {"server": "smtp.example.com", "port": 465}, "recipientsPerDay": 60}},
      "roles": {"support": {"account": "work", "actions": ["headers", "send"], "folders": ["Support"], "people": ["Boats"],
        "age": {"days": 30}, "send": {"recipients": ["bo@example.com"], "approval": "always", "replyOnly": true}}},
      "agents": {"helper": {"roles": ["support"]}}}
@@ -60,6 +60,8 @@ private func check(replacing old: String = "", with new: String = "") -> Configu
         #expect(account.name == work && account.address.description == "me@example.com" && account.user == "me")
         #expect(account.imap == .init(name: "imap.example.com", port: 993))
         #expect(account.smtp == .init(name: "smtp.example.com", port: 465))
+        #expect(account.limit?.recipientsPerDay == 60)
+        #expect(configuration.dataFolder == "/var/lib/photonmail")
     }
 
     @Test func wordsForNoLimit() throws {
@@ -117,6 +119,18 @@ private func check(replacing old: String = "", with new: String = "") -> Configu
         (#""imap.example.com""#, #""imap.example.com:993""#, "accounts.work.imap.server", "name of a server"),
         (#""imap.example.com""#, #""192.0.2.1""#, "accounts.work.imap.server", "name of a server"),
         ("993", "65536", "accounts.work.imap.port", "1 to 65535"), ("993", "0", "accounts.work.imap.port", "1 to 65535"),
+        (#""recipientsPerDay": 60"#, #""recipientsPerDay": 501"#, "accounts.work.recipientsPerDay", "1 to 500"),
+        (#""recipientsPerDay": 60"#, #""recipientsPerDay": 0"#, "accounts.work.recipientsPerDay", "1 to 500"),
+        (#""recipientsPerDay": 60"#, #""recipientsPerDay": "60""#, "accounts.work.recipientsPerDay", "number"),
+        (#""recipientsPerDay": 60"#, #""recipientsPerHour": 60"#, "accounts.work.recipientsPerHour", "no such key"),
+        (#""/var/lib/photonmail""#, #""photonmail""#, "dataFolder", "absolute path"),
+        (#""/var/lib/photonmail""#, #""~/photonmail""#, "dataFolder", "absolute path"),
+        (#""/var/lib/photonmail""#, #""/var/../lib""#, "dataFolder", "absolute path"),
+        (#""/var/lib/photonmail""#, #""/var/lib/.""#, "dataFolder", "absolute path"),
+        (#""/var/lib/photonmail""#, #""//""#, "dataFolder", "absolute path"),
+        (#""/var/lib/photonmail""#, #""""#, "dataFolder", "empty"),
+        (#""/var/lib/photonmail""#, #""/var\u0000/lib""#, "dataFolder", "control"),
+        (#""/var/lib/photonmail""#, "7", "dataFolder", "must be text"),
         // Rules about more than one value.
         (#""headers", "send""#, #""headers""#, "roles.support.send", "isn't in its actions"),
         (#""always""#, #""never", "x": 1"#, "roles.support.send.x", "no such key"),
@@ -139,6 +153,45 @@ private func check(replacing old: String = "", with new: String = "") -> Configu
             #expect(result.problems.map(\.path) == ["roles.support.send.recipients"] && result.configuration == nil)
         }
         #expect(check(replacing: #""always""#, with: #""never""#).configuration != nil)
+    }
+
+    /// Whoever may send needs the limit of the account and the folder. Each error says what to add and where.
+    @Test func sendingNeedsTheLimitOfTheAccountAndTheFolder() throws {
+        let noLimit = check(replacing: #", "recipientsPerDay": 60"#)
+        #expect(noLimit.configuration == nil && noLimit.problems.map(\.path) == ["accounts.work"])
+        let message = try #require(noLimit.problems.first?.message)
+        #expect(message.hasPrefix(#""recipientsPerDay" is missing: the role "support" may send for this account"#))
+        #expect(message.hasSuffix(#"from 1 to 500; for example "recipientsPerDay": 100"#))
+        let noFolder = check(replacing: #", "dataFolder": "/var/lib/photonmail""#)
+        #expect(noFolder.configuration == nil && noFolder.problems.map(\.path) == [""])
+        #expect(noFolder.problems.first?.message.contains(#""dataFolder" is missing: the role "support" may send"#) == true)
+
+        // Also if no agent has the role yet. One error for each account that needs it, and none for the others.
+        let sender = #"{"account": "work", "actions": ["send"], "folders": [], "people": [], "age": "any", "#
+            + #""send": {"recipients": [], "approval": "always", "replyOnly": false}}"#
+        let server = #"{"address": "me@example.com", "user": "me", "imap": {"server": "a.example.com", "port": 993}, "smtp": {"server": "a.example.com", "port": 465}}"#
+        let more = small.replacingOccurrences(of: #", "recipientsPerDay": 60"#, with: "")
+            .replacingOccurrences(of: #""accounts": {"#, with: #""accounts": {"unused": \#(server), "other": \#(server), "#)
+            .replacingOccurrences(
+                of: #""roles": {"support""#,
+                with: #""roles": {"second": \#(sender), "third": \#(sender.replacingOccurrences(of: "work", with: "other")), "support""#)
+        #expect(checkConfiguration(Array(more.utf8)).problems.map(\.path) == ["accounts.other", "accounts.work"])
+
+        // Without sending, neither is needed, but both may be there.
+        let send = #", "send": {"recipients": ["bo@example.com"], "approval": "always", "replyOnly": true}"#
+        let reading = small.replacingOccurrences(of: #""headers", "send""#, with: #""headers""#).replacingOccurrences(of: send, with: "")
+        #expect(checkConfiguration(Array(reading.utf8)).configuration?.accounts.first?.limit?.recipientsPerDay == 60)
+        let neither = reading.replacingOccurrences(of: #", "recipientsPerDay": 60"#, with: "")
+            .replacingOccurrences(of: #", "dataFolder": "/var/lib/photonmail""#, with: "")
+        let configuration = try #require(checkConfiguration(Array(neither.utf8)).configuration)
+        #expect(configuration.accounts.first?.limit == nil && configuration.dataFolder == nil)
+        #expect(!CheckReport(checkConfiguration(Array(neither.utf8))).text.contains("Sending\n"))
+    }
+
+    /// With `/` at its end, a symbolic link would be followed.
+    @Test func theFolderHasNoSlashAtItsEnd() {
+        let result = check(replacing: "/var/lib/photonmail", with: "/var/lib/photonmail//")
+        #expect(result.configuration?.dataFolder == "/var/lib/photonmail")
     }
 
     @Test func anAgentHasOneRoleForEachAccount() {
