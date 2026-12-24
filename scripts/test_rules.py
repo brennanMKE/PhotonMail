@@ -3,7 +3,7 @@
 import copy
 import unittest
 
-from check_rules import owner_problems, package_problems, source_problems, test_run_problems
+from check_rules import ledger_problems, owner_problems, package_problems, source_problems, test_run_problems
 
 
 def target(name, *dependencies, kind="regular"):
@@ -94,6 +94,17 @@ class OwnerRules(unittest.TestCase):
         declarations = "struct OwnerProof: ~Copyable {}\nfunc approve(_ proof: consuming OwnerProof) {}\nfunc resume() async {}\ntry file.resume()"
         self.assertEqual(owner_problems({"Outbox/A.swift": declarations}), [])
         self.assertEqual(len(owner_problems({"PhotonMail/A.swift": declarations})), 2)
+
+
+class LedgerRules(unittest.TestCase):
+    def test_only_the_command_makes_one(self):
+        for line, allowed in (("try await SendLedger.create(folder: f)", "PhotonMail/Sending/LedgerSetup.swift"),
+                              ("try await LedgerSetup\n    .create(in: f)", "PhotonMailCommand/CreateLedgerCommand.swift"),
+                              ("exit(await CreateLedgerCommand.run(path: p))", "PhotonMailCommand/PhotonMailCommand.swift")):
+            self.assertEqual(ledger_problems({allowed: line}), [])
+            self.assertEqual(len(ledger_problems({allowed: line + "\n" + line})), 1)
+            self.assertEqual(len(ledger_problems({"PhotonMailCommand/ConfiguredServer.swift": line})), 1, line)
+        self.assertEqual(ledger_problems({"PhotonMail/A.swift": "/// Never call SendLedger.create(folder:)."}), [])
 
 
 class TestRunRules(unittest.TestCase):

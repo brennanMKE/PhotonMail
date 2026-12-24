@@ -9,7 +9,8 @@ was contacted.
    trust. TLS 1.2 is the lowest version it offers.
 2. **Host names:** Network.framework refuses a certificate for another name when we supply the test
    CA ourselves. PhotonHTTP has no way to supply a CA, so the same can't yet be tested through
-   `TCPTransport`. This is the one gap to close before a password is sent (request 1).
+   `TCPTransport`. Since #0049 `TLSMailConnector` therefore also compares the certificate's names with the server's itself, before
+   anything is sent, and that is tested. The system's own check of the name still isn't (request 1).
 3. **Mail code must pass `alpn: []`**, because the default offers `http/1.1`. It must never set
    `pinnedCertificate`, which turns off the trust and name checks.
 4. **STARTTLS works on macOS** with a Network.framework framer, including the certificate checks.

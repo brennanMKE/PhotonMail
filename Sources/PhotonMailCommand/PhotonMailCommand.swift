@@ -21,6 +21,7 @@ struct PhotonMailCommand {
         case serveSocket(path: String)
         case serveConfiguration(path: String)
         case check(path: String)
+        case createLedger(path: String)
         case token
 
         /// Returns `nil` for arguments that aren't a command.
@@ -39,6 +40,10 @@ struct PhotonMailCommand {
                 self = .check(path: CheckCommand.defaultPath)
             case 2 where arguments[0] == "check" && !arguments[1].isEmpty && !arguments[1].hasPrefix("-"):
                 self = .check(path: arguments[1])
+            case 1 where arguments == ["create-ledger"]:
+                self = .createLedger(path: CheckCommand.defaultPath)
+            case 2 where arguments[0] == "create-ledger" && !arguments[1].isEmpty && !arguments[1].hasPrefix("-"):
+                self = .createLedger(path: arguments[1])
             case 1 where arguments == ["token"]:
                 self = .token
             default:
@@ -52,6 +57,7 @@ struct PhotonMailCommand {
                photonmail serve --port <port>     try it on 127.0.0.1 with invented mail; 0 picks a free port
                photonmail serve --socket <path>   try it on a Unix socket, for this user only
                photonmail check [path]            explain a configuration; default photonmail.json
+               photonmail create-ledger [path]    make the first send ledger, which sending needs; never replaces one
                photonmail token                   make a token for an agent, and show it once
                photonmail --version
 
@@ -59,6 +65,10 @@ struct PhotonMailCommand {
         With --port or --socket, serve prints one that works until it stops. With --config, only the
         tokens of its agents work, and none is printed.
         """
+
+    /// Where the passwords of accounts come from. There is nothing yet, so no account is connected: that is the owner's
+    /// decision (#0010), and #0030 puts it here.
+    private static let passwords: (any PasswordSource)? = nil
 
     static func main() async {
         // The output may be a pipe, and whoever reads it waits for the address.
@@ -71,6 +81,8 @@ struct PhotonMailCommand {
             print("photonmail \(PhotonMailVersion.current)")
         case .check(let path):
             exit(await CheckCommand.run(path: path))
+        case .createLedger(let path):
+            exit(await CreateLedgerCommand.run(path: path))
         case .token:
             // The only place that has it: no file, no log.
             print(NewToken.text(), terminator: "")
@@ -83,22 +95,35 @@ struct PhotonMailCommand {
             }
         case .serveConfiguration(let path):
             await exitOnError {
-                let configured = try await ConfiguredServer.prepare(path: path)
-                do {
-                    try await serve(
-                        configured.mail, names: configured.listening.names, on: try configured.makeListener(),
-                        announcement: configured.announcement, ending: configured.addressEnding
-                    ) {
-                        let report: @Sendable (String) -> Void = { fputs("photonmail: \($0)\n", stderr) }
-                        await withTaskGroup(of: Void.self) { group in
-                            group.addTask { await configured.watchCertificate(clock: ContinuousClock(), report: report) }
-                            group.addTask { await configured.watchConfiguration(clock: ContinuousClock(), report: report) }
-                        }
-                    }
-                } catch {
-                    throw configured.explained(error)
+                let report: @Sendable (String) -> Void = { fputs("photonmail: \($0)\n", stderr) }
+                let configured = try await ConfiguredServer.prepare(
+                    path: path, connecting: ConfiguredServer.connecting(with: passwords, report: report))
+                for problem in configured.problems { report(problem) }
+                try await serve(configured, report: report)
+            }
+        }
+    }
+
+    /// Serves what a configuration says, and uses its changes.
+    ///
+    /// - Parameters:
+    ///   - report: told what happens meanwhile.
+    ///   - say: shows one line.
+    static func serve(
+        _ configured: ConfiguredServer, report: @escaping @Sendable (String) -> Void, say: @escaping @Sendable (String) -> Void = { print($0) }
+    ) async throws {
+        do {
+            try await serve(
+                configured.mail, names: configured.listening.names, on: try configured.makeListener(),
+                announcement: configured.announcement, ending: configured.addressEnding, around: { try await configured.configured.run($0) }, say: say
+            ) {
+                await withTaskGroup(of: Void.self) { group in
+                    group.addTask { await configured.watchCertificate(clock: ContinuousClock(), report: report) }
+                    group.addTask { await configured.watchConfiguration(clock: ContinuousClock(), report: report) }
                 }
             }
+        } catch {
+            throw configured.explained(error)
         }
     }
 
@@ -125,9 +150,13 @@ struct PhotonMailCommand {
     ///   - names: the only ones accepted in `Host`, if there are any.
     ///   - announcement: printed once the server listens.
     ///   - ending: printed after each address.
+    ///   - around: runs the server, its argument, with what must go on until after it has stopped.
+    ///   - say: shows one line.
     ///   - meanwhile: runs beside the server and is cancelled when that has ended.
     static func serve(
         _ mail: PhotonMail, names: [String] = [], on listener: ServerListener, announcement: String, ending: String = "",
+        around: @escaping @Sendable (_ serve: () async throws -> Void) async throws -> Void = { try await $0() },
+        say: @escaping @Sendable (String) -> Void = { print($0) },
         meanwhile: @escaping @Sendable () async -> Void = {}
     ) async throws {
         let server = Server(listeners: [listener], protocols: [HTTP1()]) {
@@ -142,15 +171,15 @@ struct PhotonMailCommand {
                 try await withThrowingTaskGroup(of: Void.self) { beside in
                     beside.addTask { await meanwhile() }
                     defer { beside.cancelAll() }
-                    try await server.run()
+                    try await around { try await server.run() }
                 }
             }
             group.addTask { if await signals.wait() { server.requestShutdown() } }
             group.addTask {
                 // If the server can't start, `run` throws the reason.
                 guard let addresses = try? await server.waitUntilRunning() else { return }
-                print(announcement)
-                for address in addresses { print("listening on \(address)\(ending)") }
+                say(announcement)
+                for address in addresses { say("listening on \(address)\(ending)") }
             }
             try await group.waitForAll()
         }

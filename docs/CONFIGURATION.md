@@ -44,7 +44,7 @@ All but `listen` and `dataFolder` are required. Write `{}` if there are none of 
 | `roles` | Roles by name |
 | `agents` | Agents by name |
 | `listen` | Where `photonmail serve` answers. Without it, the file can only be checked |
-| `dataFolder` | [The folder for PhotonMail's own files](#limits-on-sending). Required if a role may send |
+| `dataFolder` | [The folder for PhotonMail's own files](#limits-on-sending). Required if a role may send, and to connect accounts |
 
 Names are compared byte for byte, so `Support` and `support` are different. `check` warns about names
 that look alike, but doesn't notice letters of different scripts, such as Latin and Cyrillic `a`. Two agents or
@@ -89,7 +89,7 @@ which means every address there. With `true` it includes the domains below it.
 
 ### Limits on sending
 
-**No mail can be sent yet.** The limits are checked and explained already, and hold as soon as it can.
+**No mail can be sent yet,** because [no mailbox can be connected](#serving-over-https). The limits hold as soon as it can.
 
 - To, Cc and Bcc count together, for the role, for the account's `recipientsPerDay`, and for the whole service: 500 in a
   day, fixed in the code. The lowest one wins. A message that then can't be sent counts too.
@@ -99,12 +99,18 @@ which means every address there. With `true` it includes the domains below it.
 - **A message that needs your approval** waits at most 24 hours, and is dropped then. After the approval it is sent within
   15 minutes or dropped. A restart drops all of them.
 
-**`dataFolder`** is for files that PhotonMail writes itself, first of all the [count of recipients](SEND-LEDGER.md).
-Nothing is written there yet.
+**`dataFolder`** is for files that PhotonMail writes itself: `audit.jsonl`, the record of what agents did, and `ledger/ledger`, the
+[count of recipients](SEND-LEDGER.md). Without the folder no account can be connected, because nothing is done that can't be recorded.
 
 ```bash
 mkdir -m 700 /var/lib/photonmail
+photonmail create-ledger photonmail.json     # once, before the first mail is sent
 ```
+
+- **`create-ledger` makes the first count, and never replaces one,** not even a damaged one. Only you should run it: a new one knows
+  of no mail that was sent, so every limit starts at zero. What to do after damage is in [SEND-LEDGER.md](SEND-LEDGER.md#a-missing-ledger).
+- **`serve` never makes one.** If it is missing, damaged or in use, `serve` says so when it starts. Reading works, and nothing is sent
+  until you have fixed it and started `serve` again.
 
 - It must be an absolute path, without `~`, `.` or `..`. It doesn't start at the folder of the configuration, because then
   moving that file would mean another folder, without the count.
@@ -184,10 +190,18 @@ standard error what it did.
 photonmail serve --config photonmail.json
 ```
 
-**No mailbox can be connected yet,** because PhotonMail has no place for the password of an account. Agents can
-connect and see the names of their accounts, but every mail command is refused, saying that the account isn't
+**No mailbox can be connected yet,** because PhotonMail has no place for the password of an account (#0010). `serve` says so when it
+starts. Agents can connect and see the names of their accounts, but every mail command is refused, saying that the account isn't
 connected. These refusals aren't in the audit log. The account `demo` with invented mail exists only without a
 configuration.
+
+The rest is built and tested with invented passwords and servers (#0049). Once there is a place for passwords:
+
+- An account is connected when an agent first needs it, always with TLS and a certificate for the server's name.
+- The password is asked for each new connection, and must come within 20 seconds.
+- **An account that fails doesn't affect the others.** Standard error says which account, which server and why, once until the
+  reason changes, and again when it works. It never has the server's own words, because a server could repeat a password.
+- Stopping `serve` gives a message on its way 10 seconds to get its result.
 
 Don't put PhotonMail behind a reverse proxy, and not behind `tailscale serve`, which is one too: every request
 would seem to come from this machine.

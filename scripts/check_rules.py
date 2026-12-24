@@ -48,6 +48,27 @@ def owner_problems(files):
     return problems
 
 
+# A new send ledger has the whole budget, so only the owner's command may make one (docs/SEND-LEDGER.md).
+LEDGER_MAKERS = {
+    r"\bSendLedger\s*\.\s*create\b": "PhotonMail/Sending/LedgerSetup.swift",
+    r"\bLedgerSetup\s*\.\s*create\b": "PhotonMailCommand/CreateLedgerCommand.swift",
+    r"\bCreateLedgerCommand\b": "PhotonMailCommand/PhotonMailCommand.swift",
+}
+
+
+def ledger_problems(files):
+    """Places in `files`, a dictionary of path below Sources/ to text, that could make a new ledger by themselves."""
+    problems = []
+    for path, text in sorted(files.items()):
+        code = re.sub(r"//.*", "", text)
+        for pattern, allowed in LEDGER_MAKERS.items():
+            count = len(re.findall(pattern, code))
+            declares = path == "PhotonMailCommand/CreateLedgerCommand.swift" and "CreateLedger" in pattern
+            if count > (1 if path == allowed or declares else 0):
+                problems.append(f"{path}: only the owner's command may make a send ledger")
+    return problems
+
+
 IMPORT = re.compile(
     r"^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:(?:public|package|internal|fileprivate|private)\s+)?"
     r"import\s+(?:(?:struct|class|enum|protocol|func|var|let|typealias)\s+)?(\w+)", re.M)

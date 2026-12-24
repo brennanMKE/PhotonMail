@@ -39,6 +39,8 @@ extension ChildProcess {
     // The configuration alone says where to answer.
     (["serve", "--config", "/a/b.json", "--port", "0"], nil), (["serve", "--address", "192.0.2.1", "--port", "0"], nil),
     (["check"], .check(path: "photonmail.json")), (["check", "/a/b.json"], .check(path: "/a/b.json")),
+    (["create-ledger"], .createLedger(path: "photonmail.json")), (["create-ledger", "/a/b.json"], .createLedger(path: "/a/b.json")),
+    (["create-ledger", "--force"], nil), (["create-ledger", ""], nil), (["create-ledger", "a", "b"], nil),
     (["token"], .token), (["token", "helper"], nil),
     (["check", "--help"], nil), (["check", ""], nil), (["check", "a", "b"], nil),
     (["serve"], nil), ([], nil), (["--nope"], nil), (["--version", "extra"], nil),

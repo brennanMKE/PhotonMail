@@ -70,6 +70,7 @@ taken once, so a second connection can't send it again.
 - **Sending.** `Sender` is one task for the service. It sends one message at a time for each account, the oldest first. It
   opens the connection before it calls `send`. If that fails, or takes 30 seconds, it tries again after 10 seconds, then 20,
   40, 80 and 120, until the message expires.
+  The password is asked for before each connection. Why an account can't send is reported to the owner, once until it changes.
 - **`Submission.report`** tells what became of a message: `ready` at most once, and exactly one ending. `Submissions` keeps
   the state for the agent, without any part of the message.
 - **What an agent is told:** the state, and the answer to a refusal by its own role. Not why the ledger, the log or the owner
@@ -78,7 +79,8 @@ taken once, so a second connection can't send it again.
   message on its way has 10 seconds to get its result. Then it is broken off, and the result is written down as it is, often
   *unknown*. The ledger and the audit log stop after that.
   PhotonHTTP cancels its components as soon as the last connection is closed, so the sender, the ledger and the audit log aren't part of
-  PhotonMail's component. The program runs its server inside `MailBackground.run`, which `PhotonMail.serving` returns.
+  PhotonMail's component. The program runs its server inside `MailBackground.run`, which `PhotonMail.serving` returns; `serve --config`
+  does it through `ConfiguredMail.run` (#0049).
 
 ## Limits in memory
 

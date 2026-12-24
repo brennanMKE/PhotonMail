@@ -454,3 +454,24 @@ import Testing
         #expect(sent.readableView.string(in: sent) == String(decoding: Self.wholeConversation.utf8.dropLast(3), as: UTF8.self))
     }
 }
+
+/// What a result says about the server, for the owner.
+@Test(arguments: [
+    (.notSent(.init(reason: .refused(.login, isTemporary: false), reply: nil)), [.loginRefused]),
+    (.notSent(.init(reason: .refused(.greeting, isTemporary: true), reply: nil)), [.turnedAway]),
+    (.notSent(.init(reason: .notSupported(.login), reply: nil)), [.loginNotSupported]),
+    (.notSent(.init(reason: .interrupted(.connection(.timedOut)), reply: nil)), [.timedOut]),
+    (.uncertain(.init(reason: .connection(.connectionLost), reply: nil)), [.connectionLost]),
+    (.uncertain(.init(reason: .unexpectedReply, reply: nil)), [.unexpectedAnswer]),
+    // The server works, and only this message was refused.
+    (.notSent(.init(reason: .refused(.recipient(0), isTemporary: false), reply: nil)), [nil]),
+    (.notSent(.init(reason: .heldBack, reply: nil)), [nil]),
+    // These show nothing: PhotonMail stops, or nothing was sent.
+    (.uncertain(.init(reason: .connection(.cancelled), reply: nil)), []),
+    (.notSent(.init(reason: .badEnvelope(.noRecipients), reply: nil)), []),
+] as [(SubmissionResult, [ConnectionProblem?])])
+func whatAResultTellsAboutTheServer(result: SubmissionResult, expected: [ConnectionProblem?]) {
+    var told: [ConnectionProblem?] = []
+    result.tell { told.append($0) }
+    #expect(told == expected)
+}

@@ -158,7 +158,7 @@ private func decides(_ ability: RoleExplanation.Ability, _ role: Role) throws ->
             """))
         #expect(report.text.contains("""
             PhotonMail's own files
-              Belong in the folder "/var/lib/photonmail", such as the count of recipients. This check only looks at the folder.
+              Belong in the folder "/var/lib/photonmail", such as the audit log and the count of recipients. This check only looks at the folder.
 
             Sending
               This version of PhotonMail can't send mail yet. These limits hold as soon as one can.
@@ -173,6 +173,16 @@ private func decides(_ ability: RoleExplanation.Ability, _ role: Role) throws ->
             """))
         #expect(report.text.contains("  All agents together can send to at most 25 recipients in a day for this account.\n"))
         #expect(report.text.hasSuffix("\n0 errors, 2 warnings.\n"))
+    }
+
+    /// Without a role that may send the folder isn't required, but no account can be connected without it.
+    @Test func aMissingFolderIsPointedOut() {
+        let text = """
+            {"version": 1, "groups": {}, "agents": {}, "roles": {}, "accounts": {"work": {"address": "me@example.com", "user": "me",
+             "imap": {"server": "imap.example.com", "port": 993}, "smtp": {"server": "smtp.example.com", "port": 465}}}}
+            """
+        let report = CheckReport(checkConfiguration(Array(text.utf8)))
+        #expect(report.isUsable && report.text.contains("The file has no \"dataFolder\". PhotonMail needs one before it can connect accounts"))
     }
 
     /// The file is right, but PhotonMail can't use its folder.
