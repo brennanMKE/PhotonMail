@@ -1,5 +1,7 @@
 # PhotonMail
 
+![PhotonMail: a self-hosted mail gateway that gives AI agents limited, audited access to a mailbox](docs/images/banner.png)
+
 An email service for AI agents, written in Swift. It runs as middleware in
 [PhotonHTTP](https://github.com/brennanMKE/PhotonHTTP). PhotonMail holds the mail account's
 credentials and connects to the provider over IMAP and SMTP. Each agent gets its own token with
