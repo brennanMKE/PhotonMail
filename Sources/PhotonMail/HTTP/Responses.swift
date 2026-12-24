@@ -102,6 +102,8 @@ extension HTTPResponse {
             case .refused(.tooManyStreams): try await writer.write(event: "refused", ["reason": "too_many_streams"])
             case .finished(let id, let outcome): try await writer.write(event: "finished", outcome.json(for: id))
             case .keyReused(let id): try await writer.write(event: "key_reused", ["operation": .string(id.description)])
+            // The only news there is.
+            case .news(let reply): try await writer.write(event: "submission", reply.json)
             }
             return true
         }
@@ -123,7 +125,7 @@ extension HTTPResponse {
             case .keyReused: result = MailOutcome.toolProblem("This idempotencyKey was used for another command. Nothing was done.")
             case nil: result = MailOutcome.toolProblem("PhotonMail stopped before there was a result." + doubt)
             // Never sent to the stream of one command.
-            case .opened: return true
+            case .opened, .news: return true
             }
             try await writer.write(event: "message", call.answer(result, server: MCPTool.server))
             return false

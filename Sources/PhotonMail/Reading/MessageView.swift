@@ -12,15 +12,16 @@ struct MessageView: Sendable {
     /// What decides about a message: our own reading of the server's headers, and when the server
     /// received it. The `Date` in the message never counts.
     func facts(of overview: MessageOverview, in folder: Policy.FolderName) -> MessageFacts {
-        let header = overview.header
-        func field(_ name: StaticString) -> AddressField {
-            let fields = header.fields(named: name)
-            // Other software may take `From : ann@example.com` for something else.
-            guard !fields.contains(where: \.hasSpaceBeforeColon) else { return .unreadable }
-            return AddressField(fields.map { AddressList(parsing: $0, in: header) })
-        }
-        return MessageFacts(
-            account: account, folder: folder, from: field("From"), to: field("To"), cc: field("Cc"), received: overview.received)
+        MessageFacts(
+            account: account, folder: folder, from: Self.addresses("From", of: overview), to: Self.addresses("To", of: overview),
+            cc: Self.addresses("Cc", of: overview), received: overview.received)
+    }
+
+    static func addresses(_ name: StaticString, of overview: MessageOverview) -> AddressField {
+        let fields = overview.header.fields(named: name)
+        // Other software may take `From : ann@example.com` for something else.
+        guard !fields.contains(where: \.hasSpaceBeforeColon) else { return .unreadable }
+        return AddressField(fields.map { AddressList(parsing: $0, in: overview.header) })
     }
 
     /// Throws unless the role may do `request` with this message. Pass `nil` if it wasn't found.

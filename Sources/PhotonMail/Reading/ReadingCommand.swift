@@ -102,7 +102,7 @@ package struct SearchRequest: Sendable, Equatable {
     }
 }
 
-/// What an agent can ask for. Only ``change(_:)`` changes mail.
+/// What an agent can ask for. Only ``change(_:)`` changes mail, and only ``submit(_:)`` can lead to one being sent.
 package enum ReadingCommand: MailCommand {
     /// The folders that the role can see.
     case folders
@@ -116,8 +116,18 @@ package enum ReadingCommand: MailCommand {
     /// One attachment, by its number in ``AttachmentList/attachments`` or ``MessageBody/attachments``.
     case attachment([Int], of: MailReference)
     case change(ChangeRequest)
+    /// Puts a message into the outbox.
+    case submit(SubmissionRequest)
+    /// What became of the agent's own submissions: one, or `nil` for all.
+    case submissions(OperationID?)
+    case cancelSubmission(OperationID)
 
-    package var isRead: Bool { if case .change = self { false } else { true } }
+    package var isRead: Bool {
+        switch self {
+        case .folders, .search, .header, .text, .attachments, .attachment, .submissions: true
+        case .change, .submit, .cancelSubmission: false
+        }
+    }
 
     package var byteCount: Int {
         switch self {
@@ -126,6 +136,8 @@ package enum ReadingCommand: MailCommand {
         case .header(let reference), .text(let reference), .attachments(let reference): reference.byteCount
         case .attachment(let number, let reference): number.count * 8 + reference.byteCount
         case .change(let request): request.byteCount
+        case .submit(let request): request.byteCount
+        case .submissions, .cancelSubmission: 32
         }
     }
 }

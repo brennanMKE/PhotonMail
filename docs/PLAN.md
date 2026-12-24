@@ -105,7 +105,8 @@ request ──> check ──> bounded queue ──> mail system (tasks) ──> 
   the ledger to disk does block, so it uses PhotonHTTP's blocking pool. Long parsing is done in
   pieces, so it doesn't hold a core.
 - **Shutdown.** When the server drains, new commands get 503, streams end, commands that haven't
-  started are reported as not done, and a send in progress is recorded before the task ends.
+  started are reported as not done, and a send in progress is recorded before the task ends. For that, the
+  sender, the ledger and the audit log run around the server, not in its component ([OUTBOX.md](OUTBOX.md)).
 
 Requests still share three things, each behind a short lock that is never held while waiting, nor
 together with another:

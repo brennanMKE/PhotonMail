@@ -438,7 +438,7 @@ private func isRefusal(_ outcome: Outcome) -> Bool {
         ]
         for refusal in refusals {
             let name = "\(refusal)".replacing("Policy.Action", with: "")
-            let reason = "\(AuditRecord.Reason(refusal))".replacing("AuditLog.AuditRecord.Reason.Grant", with: "")
+            let reason = "\(AuditRecord.Reason(refusing: refusal))".replacing("AuditLog.AuditRecord.Reason.Grant", with: "")
             #expect(name == reason)
             #expect(ReadingProblem(refusal).answer == .refused(refusal.answer))
         }

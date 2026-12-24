@@ -11,6 +11,8 @@ import Synchronization
 import Testing
 
 /// The outbox and SMTP together: from an agent's message to what the server gets.
+///
+/// The role needs no approval, because only the outbox's own tests may play the owner.
 @Suite(.timeLimit(.minutes(1))) struct MessageDeliveryTests {
     typealias Delivering = MessageDelivery<TestConnection.Client, ManualClock>
 
@@ -41,13 +43,17 @@ import Testing
         let ledger = SendLedger(folder: folder.path)
         let role = try Role(
             name: "support", account: AccountName("work"), actions: [.send], folders: .any, people: .anyone, age: .any,
-            sending: SendLimits(recipients: .anyone, repliesOnly: false, approval: .always, recipientsPerHour: 100, recipientsPerDay: 100))
+            sending: SendLimits(
+                recipients: .only(try ["bob@example.com", "cat@example.com", Self.longAddress].map { try .address($0) }), repliesOnly: false,
+                approval: .never, recipientsPerHour: 100, recipientsPerDay: 100))
         let outbox = MessageOutbox(
             ledger: ledger, settings: .init(), clock: .system, write: { [records] (record) async throws(AuditLogError) in records.add(record) },
             authorize: { _ in isAllowed() ? SendAuthority(role: role, accountLimit: .standard) : nil })
         async let _ = ledger.run()
         try await body(outbox, ledger)
     }
+
+    private static let longAddress = String(repeating: "x", count: 65) + "@example.com"
 
     private static func submission(_ number: Int, bcc: String = "cat@example.com") throws -> Submission {
         Submission(
@@ -60,12 +66,11 @@ import Testing
             stamp: try MessageStamp(secondsSinceEpoch: 0, messageID: MessageID("<\(number)@example.com>"), boundary: "=_b"))
     }
 
-    /// Returns also the exact bytes that the owner approved.
-    private static func approved(_ submission: Submission, in outbox: MessageOutbox) async throws -> OutboxID {
-        let id = try await outbox.submit(submission).id
+    private static func ready(_ submission: Submission, in outbox: MessageOutbox) async throws -> OutboxID {
+        let (id, status) = try await outbox.submit(submission)
         let item = try #require(outbox.items().first { $0.id == id })
+        #expect(status == .ready && item.status == .ready)
         #expect(item.preview.bcc.count == 1 && item.preview.attachments.map(\.name) == ["a.txt"])
-        try await outbox.approve(OwnerProof(id: id, digest: item.digest))
         return id
     }
 
@@ -105,9 +110,9 @@ import Testing
         return bytes.readableView.string(in: bytes)
     }
 
-    @Test func theServerGetsWhatWasApproved() async throws {
+    @Test func theServerGetsWhatWasSubmitted() async throws {
         try await withOutbox { outbox, ledger in
-            let id = try await Self.approved(try Self.submission(1), in: outbox)
+            let id = try await Self.ready(try Self.submission(1), in: outbox)
             let (report, result, sent) = try await send(id, from: outbox)
             #expect(report == .init(delivery: .sent, heldBack: nil, isRecorded: true))
             guard case .accepted(let reply)? = result else { Issue.record("\(String(describing: result))"); return }
@@ -115,7 +120,7 @@ import Testing
             #expect(sent == Self.conversation(1) + "QUIT\r\n")
             let status = try await ledger.status()
             #expect(status == LedgerStatus(stop: nil, countedToday: 2, unknown: []))
-            #expect(records.results == [.allowed, .allowed, .allowed, .done])
+            #expect(records.results == [.allowed, .allowed, .done])
         }
     }
 
@@ -125,7 +130,7 @@ import Testing
         try await withOutbox { outbox, ledger in
             for count in 0..<Self.replies.count {
                 let submission = try Self.submission(count)
-                let (report, _, sent) = try await send(try await Self.approved(submission, in: outbox), from: outbox, replies: count)
+                let (report, _, sent) = try await send(try await Self.ready(submission, in: outbox), from: outbox, replies: count)
                 #expect(outbox.items().isEmpty)
                 let again = await refusal(of: submission, in: outbox)
                 if count == Self.replies.count - 1 {
@@ -136,9 +141,9 @@ import Testing
                 } else {
                     #expect(report.delivery == .notSent(.serverUnavailable))
                     #expect(!sent.contains("\r\n.\r\n"))
-                    // The agent may ask again, and the owner has to approve again.
+                    // The agent may ask again. That a new approval is needed then is in `MessageOutboxTests`.
                     #expect(again == nil)
-                    #expect(outbox.items().map(\.status) == [.waitingForApproval])
+                    #expect(outbox.items().count == 1)
                     for item in outbox.items() { _ = try await outbox.reject(item.id) }
                 }
             }
@@ -155,7 +160,7 @@ import Testing
             for (index, count) in ((total - 20)...total).enumerated() {
                 let connection = TestConnection()
                 connection.client.failSending(afterBytes: count)
-                let id = try await Self.approved(try Self.submission(1000 + index), in: outbox)
+                let id = try await Self.ready(try Self.submission(1000 + index), in: outbox)
                 let (report, _, sent) = try await send(id, from: outbox, on: connection)
                 #expect(sent.utf8.count == count)
                 #expect(report.delivery == (count == total ? .sent : count < total - 3 ? .notSent(.serverUnavailable) : .unknown), "\(count) of \(total)")
@@ -173,7 +178,7 @@ import Testing
         let connection = TestConnection()
         let end = "--=_b--\r\n"
         try await withOutbox(isAllowed: { !Self.sent(on: connection).contains(end) }) { outbox, _ in
-            let id = try await Self.approved(try Self.submission(1), in: outbox)
+            let id = try await Self.ready(try Self.submission(1), in: outbox)
             let (report, result, sent) = try await send(id, from: outbox, on: connection)
             #expect(report == .init(delivery: .notSent(.heldBack), heldBack: .notAuthorized, isRecorded: true))
             #expect(result == .notSent(.init(reason: .heldBack, reply: nil)))
@@ -200,7 +205,7 @@ import Testing
 
     @Test func aMessageCannotBeHandedOverTwice() async throws {
         try await withOutbox { outbox, _ in
-            let id = try await Self.approved(try Self.submission(1), in: outbox)
+            let id = try await Self.ready(try Self.submission(1), in: outbox)
             let broken = TestConnection(), good = TestConnection(), clock = ManualClock()
             try await broken.server.send(ByteBuffer(), endOfStream: true)
             for reply in Self.replies { try await good.server.send(ByteBuffer(bytes: (reply + "\r\n").utf8), endOfStream: false) }
@@ -220,8 +225,8 @@ import Testing
 
     @Test func aConnectionTakesOneMessage() async throws {
         try await withOutbox { outbox, _ in
-            let one = try await Self.approved(try Self.submission(1), in: outbox)
-            let two = try await Self.approved(try Self.submission(2), in: outbox)
+            let one = try await Self.ready(try Self.submission(1), in: outbox)
+            let two = try await Self.ready(try Self.submission(2), in: outbox)
             let connection = TestConnection(), clock = ManualClock()
             for reply in Self.replies { try await connection.server.send(ByteBuffer(bytes: (reply + "\r\n").utf8), endOfStream: false) }
             try await connection.server.send(ByteBuffer(), endOfStream: true)
@@ -237,7 +242,7 @@ import Testing
 
     @Test func anAddressThatSMTPCannotSayStopsBeforeTheLogin() async throws {
         try await withOutbox { outbox, _ in
-            let id = try await Self.approved(try Self.submission(1, bcc: String(repeating: "x", count: 65) + "@example.com"), in: outbox)
+            let id = try await Self.ready(try Self.submission(1, bcc: Self.longAddress), in: outbox)
             let (report, result, sent) = try await send(id, from: outbox)
             #expect(report.delivery == .notSent(.badMessage))
             #expect(result == .notSent(.init(reason: .badEnvelope(.badRecipient(index: 1)), reply: nil)))

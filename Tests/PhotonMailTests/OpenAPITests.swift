@@ -110,11 +110,19 @@ private struct Schemas {
                 + "Date: Wed, 23 Dec 2026 10:00:00 +0000\nSubject: \(String(repeating: "long ", count: 300))\nSubject: other", file: Array("x".utf8))
         let mail = [FakeMail(uid: 5, header: "From: ann@example.com", file: Array("content".utf8)), hostile]
         let command = "/accounts/{account}/commands/", outcome = "/accounts/{account}/operations/{operation}"
-        try await ReadingServer.run(["INBOX": mail, "Sent": [], "Trash": [], "Drafts": []], role: try makeRole(everyChange)) { mail in
+        try await ReadingServer.run(["INBOX": mail, "Sent": [], "Trash": [], "Drafts": []], role: try makeRole(everyChange.union([.send]), sending: try makeLimits(.always, to: nil)),
+                                sending: SendingWorld()) { mail in
             func get(_ path: String, _ headers: [String] = [], as token: String? = nil) async throws -> Response {
                 try await mail.request("GET", "/mail" + path, headers: headers, as: token)
             }
-            for (name, arguments, _) in AgentHTTPTests.results + AgentHTTPTests.results.map({ ($0.0, $0.1.replacing("7.5.", with: "7.6."), $0.2) }) {
+            let (submission, _) = try await mail.command("submit_message", SubmittingTests.message)
+            for (name, arguments) in ["submission_status", "cancel_submission"].map({ ($0, #"{"submission":"\#(submission)"}"#) }) {
+                let (_, result) = try await mail.command(name, arguments)
+                #expect(result.text.contains(#""outcome":"done""#))
+                try check(result, "get", outcome)
+            }
+            let examples = AgentHTTPTests.results.map { ($0.name, $0.arguments) } + SubmittingTests.examples
+            for (name, arguments) in examples + examples.map({ ($0.0, $0.1.replacing("7.5.", with: "7.6.")) }) {
                 let path = "/mail/accounts/work/commands/\(name)"
                 let accepted = try await mail.request("POST", path, headers: [MailServer.json], body: arguments)
                 try check(accepted, "post", command + name)
@@ -151,7 +159,7 @@ private struct Schemas {
             let events = "/accounts/{account}/events"
             func post(_ name: String) async throws -> Response {
                 let path = "/mail/accounts/work/commands/\(name)"
-                let arguments = AgentHTTPTests.results.first { $0.name == name }!.arguments
+                let arguments = (AgentHTTPTests.results.map { ($0.name, $0.arguments) } + SubmittingTests.examples).first { $0.0 == name }!.1
                 return try Response(Array(try await mail.request("POST", path, headers: [MailServer.json], body: arguments).utf8))
             }
             func get(_ path: String) async throws -> Response { try Response(Array(try await mail.request("GET", "/mail" + path).utf8)) }
@@ -176,6 +184,18 @@ private struct Schemas {
                 #expect(seen["\(method) \(path)"] == documented, "\(method) \(path)")
             }
         }
+    }
+
+    @Test func everyStateIsDocumented() throws {
+        for state in SubmissionState.allCases {
+            for isCancelling in [false, true] {
+                let bytes = ReadingReply.submission(.init(id: .random(), state: state, submitted: testNow, isCancelling: isCancelling)).json.bytes
+                let value = try JSONSerialization.jsonObject(with: Data(bytes.readableView.string(in: bytes).utf8))
+                #expect(schemas.problems(value, ["$ref": "#/components/schemas/Submission"]).isEmpty)
+            }
+        }
+        let states = ((schemas.all["Submission"]?["properties"] as? [String: [String: Any]])?["state"])?["enum"] as? [String]
+        #expect(states == SubmissionState.allCases.map(\.rawValue))
     }
 
     /// Outcomes that take a special moment, and every word that the code has for them.

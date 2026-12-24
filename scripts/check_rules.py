@@ -8,6 +8,7 @@ UNREACHABLE = {
     "Policy": {"MailTransport", "IMAP", "SMTP", "Outbox"},
     "AgentInterface": {"IMAP", "SMTP", "Outbox"},
     "Outbox": {"SMTP", "AgentInterface"},
+    "MailTestSupport": {"Outbox"},
 }
 
 # The only modules a source file in these targets may import.
@@ -19,6 +20,33 @@ FORBIDDEN_CODE = {
     r"\bTask\.detached\b": "detached tasks are not allowed; use structured tasks",
     r"\bimport\s+Security\b|\bSecItem\w+": "the Keychain can raise a system prompt",
 }
+
+# What only the owner may cause (docs/OUTBOX.md). Nothing in the program does, until #0010 is decided. Tests of
+# `Outbox` play the owner, and no others do.
+OWNER_TESTS = "OutboxTests/"
+RESUME = r"\bresume\b(?!\s*\(\s*(?:returning|throwing|with)\s*:)"
+
+
+def owner_problems(files):
+    """Uses of what is only for the owner in `files`, a dictionary of path below Sources/ or Tests/ to text."""
+    problems = []
+    for path, text in sorted(files.items()):
+        if path.startswith(OWNER_TESTS):
+            continue
+        code = re.sub(r"//.*", "", text)
+        resume = RESUME
+        if path.startswith("Outbox/"):
+            # Its own declarations. The ledger's records and commands have a `resume` too, with arguments.
+            for known in (r"\bstruct OwnerProof\b", r"\bconsuming OwnerProof\b", r"\bfunc resume\(\)", r"\bfile\.resume\(\)"):
+                code = re.sub(known, "", code)
+            resume = r"\bresume\s*\(\s*\)|\bledger\s*\.\s*resume\b"
+        if re.search(r"\bOwnerProof\b", code):
+            problems.append(f"{path}: only the owner's approval may make an OwnerProof")
+        # MailTestSupport can't reach the ledger, and its clock resumes continuations.
+        if re.search(resume, code) and not path.startswith("MailTestSupport/"):
+            problems.append(f"{path}: only the owner may resume sending")
+    return problems
+
 
 IMPORT = re.compile(
     r"^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:(?:public|package|internal|fileprivate|private)\s+)?"

@@ -122,8 +122,8 @@ one. **That gives the whole budget again,** so the owner should look at the audi
 
 ## What comes later
 
-- **`PhotonMail`** runs `run()` in its component.
-- **The configuration** needs the ledger's folder and the account's limit.
+- **Connecting real accounts** (#0030): `MailBackground` runs the ledger that `PhotonMail.serving` was given, but `photonmail serve` doesn't
+  give it one yet.
 
 ## Tests
 

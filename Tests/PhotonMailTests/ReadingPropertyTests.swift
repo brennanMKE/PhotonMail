@@ -121,7 +121,7 @@ private struct SeededGenerator: RandomNumberGenerator {
             case .text(let reference): messages.first { $0.reference == reference }.map { allows(.read, $0) }
             case .attachments(let reference), .attachment(_, let reference): messages.first { $0.reference == reference }.map { allows(.attachments, $0) }
             case .change(.setFlag(_, _, let reference)): messages.first { $0.reference == reference }.map { allows(.label, $0) }
-            case .folders, .search, .change: nil
+            case .folders, .search, .change, .submit, .submissions, .cancelSubmission: nil
             }
             if let expected { #expect(((try? outcome.get()) != nil) == expected, "\(command)") }
             if case .search(let request) = command, case .success(.search(let results)) = outcome {

@@ -372,6 +372,8 @@ import Testing
                 #expect(outbox.items().isEmpty)
                 let again = await outbox.refusalOfSubmitting(makeSubmission(number))
                 #expect(again == (outcome == .notSent ? nil : .ledger(.alreadyTried(outcome))))
+                // The same message needs a new approval.
+                #expect(outbox.items().map(\.status) == (outcome == .notSent ? [.waitingForApproval] : []))
                 for item in outbox.items() { _ = try await outbox.reject(item.id) }
             }
             let status = try await ledger.status()
@@ -410,6 +412,89 @@ import Testing
             let report = try await outbox.send(third, through: sender)
             #expect(report.heldBack == .cancelled)
             #expect(world.wire.sent.isEmpty)
+        }
+    }
+
+    // MARK: What the submitter hears
+
+    @Test func eachMessageHasOneEnding() async throws {
+        let support = try AuditRecord.AgentName("support")
+        try await world.run { outbox, ledger in
+            func submit(_ number: Int, isReady: Bool = true) async throws -> (OutboxID, Reports) {
+                let reports = Reports()
+                let id = try await outbox.submit(makeSubmission(number, report: reports.add)).id
+                #expect(reports.list.isEmpty)
+                if isReady {
+                    try await outbox.approveAsOwner(id)
+                    #expect(reports.list == [.ready(id)])
+                }
+                return (id, reports)
+            }
+
+            for (number, (delivery, ending)) in [(Delivery.sent, Progress.Ending.sent), (.unknown, .unknown), (.notSent(.serverRefused), .notSent)].enumerated() {
+                let (id, reports) = try await submit(number)
+                let sender = world.sender(delivery)
+                // The log has the result by then.
+                sender.atQuit = { #expect(reports.list.count == 1) }
+                _ = try await outbox.send(id, through: sender)
+                #expect(reports.list == [.ready(id), .ended(ending)])
+            }
+
+            let (cancelled, first) = try await submit(10, isReady: false)
+            _ = try await outbox.cancel(cancelled, by: support)
+            #expect(first.list == [.ended(.cancelled)])
+            let (rejected, second) = try await submit(11, isReady: false)
+            _ = try await outbox.reject(rejected)
+            #expect(second.list == [.ended(.rejected)])
+            _ = try? await outbox.cancel(rejected, by: support)
+            #expect(second.list.count == 1)
+
+            // On its way. The first one who wants it back counts.
+            for (number, isOwner) in [(12, false), (13, true)] {
+                let (id, reports) = try await submit(number)
+                let sender = world.sender()
+                sender.beforeDot = {
+                    if isOwner { _ = try? await outbox.reject(id) }
+                    _ = try? await outbox.cancel(id, by: support)
+                    #expect(reports.list.count == 1)
+                }
+                _ = try await outbox.send(id, through: sender)
+                #expect(reports.list == [.ready(id), .ended(isOwner ? .rejected : .cancelled)])
+            }
+
+            // Too late: the server has it.
+            let (late, third) = try await submit(14)
+            let sender = world.sender()
+            sender.afterDot = { _ = try? await outbox.cancel(late, by: support) }
+            _ = try await outbox.send(late, through: sender)
+            #expect(third.list == [.ready(late), .ended(.sent)])
+
+            // Expired when it was to be sent, and when it was looked for.
+            let (old, fourth) = try await submit(15), (older, fifth) = try await submit(16)
+            world.clock.advance(15 * minute)
+            let refusal = await outbox.refusalOfSending(old, world.sender())
+            #expect(refusal == .expired)
+            #expect(fourth.list == [.ready(old), .ended(.expired)])
+            await outbox.removeExpired()
+            #expect(fifth.list == [.ready(older), .ended(.expired)])
+
+            // Held back without a connection, and refused at once.
+            let (stopped, sixth) = try await submit(17)
+            try await ledger.stop()
+            _ = await outbox.refusalOfSending(stopped, world.sender())
+            #expect(sixth.list == [.ready(stopped), .ended(.notSent)])
+            let none = Reports()
+            _ = await outbox.refusalOfSubmitting(makeSubmission(18, report: none.add))
+            #expect(none.list.isEmpty)
+        }
+    }
+
+    @Test func aMessageWithoutApprovalIsReadyAtOnce() async throws {
+        world.authorities["support"] = try exempt()
+        try await world.run { outbox, _ in
+            let reports = Reports()
+            let id = try await outbox.submit(makeSubmission(report: reports.add)).id
+            #expect(reports.list == [.ready(id)])
         }
     }
 

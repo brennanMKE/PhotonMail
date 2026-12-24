@@ -1,14 +1,14 @@
 # Agent interface
 
-Agents search and read mail, set flags, move messages and save drafts over HTTP, in one of two ways:
+Agents search and read mail, set flags, move messages, save drafts and submit messages to be sent over HTTP, in one of two ways:
 
 - **MCP**, for models and the programs they run in: one address, `/mail/mcp`.
 - **REST**, for everything else. [openapi.json](openapi.json) has every path, status and field, and a test
   compares it with the program.
 
-Both do the same with the same arguments, roles and audit log. Nothing here sends mail or deletes it for good.
+Both do the same with the same arguments, roles and audit log. Nothing here deletes mail for good, or approves a message.
 
-`photonmail serve --port` has a demo account with invented mail that can't be changed. With a
+`photonmail serve --port` has a demo account with invented mail that can't be changed and can't send. With a
 [configuration](CONFIGURATION.md), the agents, tokens and accounts in it are used, but no mailbox is connected yet:
 every command ends with `not_done` and a `detail` that says so.
 
@@ -57,6 +57,10 @@ anyone who can create folders in the account.
 | `move_message` | `message`, `folder` | `move` |
 | `trash_message` | `message` | `trash` |
 | `save_draft` | `to`, `subject`, `text`, and `cc` if wanted | `draft` |
+| `submit_message` | `to`, `subject`, `text`, and `cc` and `bcc` if wanted | `send` |
+| `submit_reply` | the same, and `message` | `send` and `read` |
+| `submission_status` | `submission` if wanted | – |
+| `cancel_submission` | `submission` | – |
 
 - `message` is a text such as `7.42.INBOX` from a search. Send it back unchanged. It stops working if the mail
   server rebuilds the folder: then search again.
@@ -68,7 +72,7 @@ anyone who can create folders in the account.
 
 ### Changes
 
-The last four commands change the mailbox. Their result is `"change": "done"`, with the message's `message` as it is
+`set_flag`, `move_message`, `trash_message` and `save_draft` change the mailbox. Their result is `"change": "done"`, with the message's `message` as it is
 now if that is known, and sometimes a `note`.
 
 - **There are three outcomes: done, not done and uncertain.** Uncertain means that the connection broke before the
@@ -89,6 +93,42 @@ now if that is known, and sometimes a `note`.
   delete the message there later.
 - **`save_draft`** takes plain text, and up to 100 addresses such as `ann@example.com`, without names. The sender is always
   the account's own address, so `from` is refused. So is `bcc`, because a saved draft would lose it. The draft isn't sent.
+
+### Sending
+
+`submit_message` and `submit_reply` hand PhotonMail a message to send. **The result doesn't mean that it was sent:**
+
+```json
+{"submission": "93d1997e…", "state": "waiting_for_approval", "submitted": "2026-12-23T10:00:00Z", "note": "It wasn't sent. …"}
+```
+
+| `state` | Meaning |
+|---|---|
+| `waiting_for_approval` | The owner has to approve it, within 24 hours. How they do that isn't built yet (#0010), so until then it ends as `expired` |
+| `ready` | It goes out as soon as the mail server can be reached, or expires after 15 minutes |
+| `sending` | On its way |
+| `sent` | The mail server took it. It can still come back later as undeliverable |
+| `not_sent` | Nobody got it, and it won't be sent |
+| `unknown` | The connection broke at the last moment, so it may have been sent. **Don't submit it again.** Tell the user |
+| `expired` | It waited too long. Nobody got it |
+| `cancelled` | Taken back in time. Nobody got it |
+
+- **The last five are final.** A message is tried once, and never again by itself. When one gets there, the agent's event
+  streams of that account get the event `submission`, with the same JSON. With MCP, or without a stream, ask
+  `submission_status`.
+- **`submission`** is the ID of the operation that submitted it. Without it, `submission_status` gives your last 100 in the
+  account, newest first, and `omitted` if there are more. Another agent's looks like one that doesn't exist.
+- **They are kept in memory.** After a restart, waiting messages are gone without being sent, and so are all states. Those
+  that were sent, or may have been, are kept for 7 days, and of the others your last 100.
+- **`cancel_submission`** gives the state afterwards. While the message is `sending`, it is held back only if the mail server
+  doesn't have it yet: ask again.
+- **The sender** is always the account's own address, so `from` is refused. Text is plain, without attachments.
+- **A reply** needs a message that you can read. PhotonMail takes the thread from it, and checks the role's rules for replies
+  with it. It adds nobody: give every address. If the message has no proper `Message-ID`, the reply isn't part of its thread.
+- **Use a key here above all.** With the same key and arguments, a message is never submitted twice, for as long as its state is
+  kept. That doesn't hold after a restart: look in Sent, or ask the user, before you submit it again.
+- **Refusals** say what your role doesn't allow. For everything else, such as a limit or the stop switch, you are only told that
+  the message wasn't accepted. The reason is in the audit log, for the owner.
 
 ## REST
 
@@ -123,7 +163,7 @@ data: {"operation":"93d1997e…","outcome":"done","result":{"notice":"…","mess
   made; and `not_done` with a `reason`. All but `done` have a `detail` in words. If it says what your role can see, pass that on instead of answering from
   other mail.
 - **404 for an operation** means: not finished, unknown, forgotten or another agent's.
-- **Events** are `opened`, `finished`, `key_reused` and `refused`. The last one ends the stream, with the `reason`
+- **Events** are `opened`, `finished`, `submission`, `key_reused` and `refused`. The last one ends the stream, with the `reason`
   `token_refused`, `account_refused` if you have no role for the account any more, or `too_many_streams`. An agent can have 4 streams for each account.
   When its last one ends, the reads it sent this way are stopped. Without any stream they aren't: fetch the
   outcome instead.
@@ -166,6 +206,7 @@ curl -N -H "$auth" -H "Content-Type: application/json" -H "Accept: application/j
   `get_attachment` adds the file as an embedded resource in base64.
 - **Annotations** say which tools only read. `set_flag`, `move_message` and `trash_message` are marked as destructive, so a
   client may ask the user first, and as safe to repeat. `save_draft` only adds something, and each call without a key adds another draft.
+  `submit_message` and `submit_reply` are destructive and not safe to repeat without a key.
 - **Refusals are results** with `isError`, so that the model reads them. JSON-RPC errors are for messages that
   break the protocol, and for unknown tools.
 - **Every agent gets the same list of tools.** What a role doesn't allow is refused with a reason, and nothing in
@@ -180,7 +221,8 @@ that only knows OAuth gets a 401 without the metadata it looks for, and can't co
 
 ## For the owner
 
-- The audit log has a record for every command that reached the account's worker. Requests refused earlier
+- The audit log has a record for every command that reached the account's worker, except for `submission_status`, and for
+  cancelling what isn't there or has ended. Requests refused earlier
   aren't in it: a wrong token or argument, an account without a role, a full queue.
 - A change has two records: `allowed` before it, and then `done`, `failed` or `unknown`. If `allowed` has nothing after
   it, PhotonMail stopped or couldn't write, so treat it as `unknown`. A move's records name the folder it goes to. A

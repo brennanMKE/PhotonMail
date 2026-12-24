@@ -146,6 +146,14 @@ package struct MailHandOff<Worker: MailWorker, C: Clock>: Sendable where C.Durat
         for account in accounts.values { account.recheckStreams() }
     }
 
+    /// Sends `news` to the open streams of one agent, and to nobody else. It gets lost if there are none, or if
+    /// very much of it waits, so the agent must be able to ask for the same thing.
+    ///
+    /// Returns at once. Only for the mail system, not for requests.
+    package func tell(_ news: Reply, to agent: AgentID, in account: AccountID) {
+        accounts[account]?.tell(news, to: agent)
+    }
+
     /// Does the mail work, until ``shutDown()`` or cancellation. Call it once, from
     /// `ServerComponent.run`: tasks started in a handler would run on its connection's event loop.
     ///

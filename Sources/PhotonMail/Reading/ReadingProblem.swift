@@ -2,6 +2,7 @@ import AuditLog
 import IMAP
 import MailCore
 import MailTransport
+import Outbox
 import Policy
 
 /// Why a command gave nothing: what the owner's log says, and what the agent is told.
@@ -33,7 +34,7 @@ struct ReadingProblem: Error, Equatable {
         self.answer = answer
     }
 
-    init(_ refusal: Refusal) { self.init(result: .refused(.init(refusal)), answer: .refused(refusal.answer)) }
+    init(_ refusal: Refusal) { self.init(result: .refused(.init(refusing: refusal)), answer: .refused(refusal.answer)) }
 
     init(_ error: any Error) {
         switch error {
@@ -106,8 +107,15 @@ struct ReadingProblem: Error, Equatable {
             "Not found, or outside what this role can see. It can see \(role?.scope ?? "nothing here"). "
                 + "Say so, and don't answer from other mail instead."
         case .actionNotGranted(let action): "This role doesn't allow \"\(action.rawValue)\"."
-        // Only sending is refused for these.
-        case .noRecipients, .tooManyRecipients, .recipientNotAllowed, .notAReply, .recipientNotInThread: "This isn't allowed."
+        // Only sending is refused for these. Positions count from 0 through To, Cc and Bcc.
+        case .noRecipients: "The message has no recipient."
+        case .tooManyRecipients(let limit): "This role can send a message to \(limit) \(limit == 1 ? "address" : "addresses") at most."
+        case .recipientNotAllowed(let position):
+            "This role can't send to address number \(position + 1), counted through to, cc and bcc. The message wasn't accepted for anybody."
+        case .notAReply: "This role can only answer mail. Use submit_reply."
+        case .recipientNotInThread(let position):
+            "Address number \(position + 1), counted through to, cc and bcc, isn't in the message that this answers. This role can answer only "
+                + "people who are."
         }
     }
 }
@@ -137,43 +145,5 @@ extension Role {
         case .atMost(let seconds): "; only mail of the last \(seconds) seconds"
         }
         return folderText + peopleText + ageText
-    }
-}
-
-extension AuditRecord.Reason {
-    init(_ refusal: Refusal) {
-        self = switch refusal {
-        case .actionNotGranted(let action): .actionNotGranted(.init(action))
-        case .otherAccount: .otherAccount
-        case .notFound: .notFound
-        case .folderNotAllowed: .folderNotAllowed
-        case .peopleNotAllowed: .peopleNotAllowed
-        case .peopleUncertain: .peopleUncertain
-        case .tooOld: .tooOld
-        case .dateUnknown: .dateUnknown
-        case .dateInFuture: .dateInFuture
-        case .destinationNotAllowed: .destinationNotAllowed
-        case .destinationUnknown: .destinationUnknown
-        case .noRecipients: .noRecipients
-        case .tooManyRecipients(let limit): .tooManyRecipients(limit: limit)
-        case .recipientNotAllowed(let position): .recipientNotAllowed(position: position)
-        case .notAReply: .notAReply
-        case .recipientNotInThread(let position): .recipientNotInThread(position: position)
-        }
-    }
-}
-
-extension AuditRecord.Reason.Grant {
-    init(_ action: Action) {
-        self = switch action {
-        case .headers: .headers
-        case .read: .read
-        case .attachments: .attachments
-        case .label: .label
-        case .move: .move
-        case .trash: .trash
-        case .draft: .draft
-        case .send: .send
-        }
     }
 }

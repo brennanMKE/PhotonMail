@@ -28,7 +28,7 @@ extension ReadingReply {
         var members: [JSONOutput.Member] = []
         switch self {
         // They have no text from mail.
-        case .folders, .changed: break
+        case .folders, .changed, .submission, .submissions: break
         case .search, .header, .text, .attachments, .attachment: members.append(.init("notice", .string(ReadingForm.notice)))
         }
         switch self {
@@ -53,6 +53,10 @@ extension ReadingReply {
             members.add("change", "done")
             members.add("message", report.message.map { .string($0.text) })
             members.add("note", report.note.map { .string($0) })
+        case .submission(let report): members += report.members
+        case .submissions(let list):
+            members.add("submissions", .array(list.submissions.map { .object($0.members) }))
+            members.add("omitted", list.omitted > 0 ? .integer(Int64(list.omitted)) : nil)
         }
         return .object(members)
     }
@@ -64,6 +68,29 @@ extension ChangeReport {
         case .flag: nil
         case .move, .trash: message == nil ? "The old \"message\" doesn't work any more. The new one isn't known." : nil
         case .draft: "It is saved as a draft and wasn't sent."
+        }
+    }
+}
+
+extension SubmissionReport {
+    fileprivate var members: [JSONOutput.Member] {
+        var members: [JSONOutput.Member] = [.init("submission", .string(id.description)), .init("state", .string(state.rawValue))]
+        members.add("submitted", MessageHeader.time(submitted).map { .string($0) })
+        members.append(.init("note", .string(note)))
+        return members
+    }
+
+    private var note: String {
+        switch state {
+        case _ where isCancelling: "It is on its way. It is held back if that is still possible. Ask for its state again."
+        case .waitingForApproval: "It wasn't sent. It waits until the owner approves it, for 24 hours at most. Don't submit it again."
+        case .ready: "It wasn't sent yet, and goes out as soon as the mail server can be reached. Don't submit it again."
+        case .sending: "It is being sent. Ask for its state again."
+        case .sent: "The mail server took it."
+        case .notSent: "Nobody got it, and it won't be sent. Tell the user: the owner can see the reason in the audit log."
+        case .unknown: "It may have been sent or not. Don't submit it again. Tell the user."
+        case .expired: "It waited too long. Nobody got it, and it won't be sent."
+        case .cancelled: "Nobody got it, and it won't be sent."
         }
     }
 }

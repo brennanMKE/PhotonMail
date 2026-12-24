@@ -148,7 +148,7 @@ package struct ConfiguredMail: Sendable {
 /// An account whose mailbox PhotonMail can't reach yet. It answers the same to everything, so it tells
 /// nothing about the role, and writes no audit record, because no mail is read.
 struct UnconnectedWorker: MailWorker {
-    static let refusal = "PhotonMail isn't connected to this account's mailbox yet, so nothing was read or changed. "
+    static let refusal = "PhotonMail isn't connected to this account's mailbox yet, so nothing was read, changed or sent. "
         + "Tell your user. Trying again doesn't help."
 
     func perform(_ command: ReadingCommand, as id: OperationID, for agent: Agent) async throws(MailWorkError) -> ReadingReply {
