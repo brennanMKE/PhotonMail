@@ -315,8 +315,8 @@ Milestones and their goals are defined in `docs/PLAN.md` section 9. Work them in
 | M2 | IMAP, read-only | #0026–#0030 | A test proves no command that changes the mailbox can be sent |
 | M3 | Roles and agents | #0025, #0031–#0035, #0037, #0044, #0046; people and their mailboxes not filed | Every action is tested both granted and refused |
 | M4 | Organize and draft | #0039, #0041, #0043 | Tests pass for label, move, Trash and saved drafts |
-| M5 | Send | #0036, #0038, #0042, #0045, #0047, #0048; the owner's approval not filed (#0010) | No abuse, crash, full-disk or clock test exceeds the send limits |
-| M6 | Release | not filed | Linux, packages, service files and install guide are ready |
+| M5 | Send | #0036, #0038, #0042, #0045, #0047–#0049; the owner's approval not filed (#0010) | No abuse, crash, full-disk or clock test exceeds the send limits |
+| M6 | Release | #0050; the rest not filed | Linux, packages, service files and install guide are ready |
 
 To list one milestone's issues:
 
