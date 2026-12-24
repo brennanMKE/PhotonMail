@@ -168,22 +168,24 @@ where C.Duration == Duration, Worker.Command == ReadingCommand, Worker.Reply == 
                 return answer([
                     .init("content", [["type": "text", "text": .encoded(accountList(of: agent))]]), .init("isError", .boolean(false)),
                 ])
-            case .read(let form):
+            case .command(let form):
                 let account: AccountID
                 let command: ReadingCommand
+                let key: String?
                 do throws(ArgumentProblem) {
-                    let (name, rest) = try MCPTool.account(in: arguments, for: form)
+                    let (name, givenKey, rest) = try MCPTool.split(arguments, for: form)
                     guard let found = self.account(name, of: agent) else {
                         // It depends on the agent alone, so it doesn't tell whether there is such an account.
                         let names = accounts(agent.id).map { ShownText.shortened($0.name) }.joined(separator: ", ")
                         throw ArgumentProblem(text: "You can't use an account with this name. You can use: \(names.isEmpty ? "none" : names).")
                     }
-                    (account, command) = (found, try form.command(rest))
+                    (account, command, key) = (found, try form.command(rest), givenKey)
                 } catch {
                     return answer(MailOutcome.toolProblem(error.text))
                 }
                 do {
-                    return .mail(result: try handOff.follow(command, from: agent, to: account), of: call, clock: clock, heartbeat: heartbeat)
+                    let stream = try handOff.follow(command, key: key, from: agent, to: account)
+                    return .mail(result: stream, of: call, isChange: !command.isRead, clock: clock, heartbeat: heartbeat)
                 } catch {
                     return answer(MailOutcome.toolProblem(error.textForModel))
                 }
@@ -198,7 +200,8 @@ extension HandOffRefusal {
         case .full, .closed: "PhotonMail can't take this now. Try again in a moment."
         case .agentLimit: "You have too many commands waiting. Try again when some are done."
         case .commandTooLarge: "This command is too large."
-        case .invalidKey, .unknownAccount: "PhotonMail can't do this."
+        case .invalidKey: "\"idempotencyKey\" must have 1 to 256 bytes."
+        case .unknownAccount: "PhotonMail can't do this."
         }
     }
 }

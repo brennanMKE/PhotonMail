@@ -42,7 +42,8 @@ package struct AuditRecord: Sendable, Hashable {
     }
 
     package enum Action: Sendable, Hashable {
-        case folders, search, headers, read, attachments, label, move, trash, draft
+        case folders, search, headers, read, attachments, label, trash, draft
+        case move(to: FolderName)
         /// All recipients: To, Cc and Bcc. No other action has addresses.
         case send(to: [EmailAddress])
 

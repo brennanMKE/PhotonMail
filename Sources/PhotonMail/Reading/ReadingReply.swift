@@ -191,6 +191,7 @@ package enum ReadingReply: MailReply, Equatable {
     case text(MessageBody)
     case attachments(AttachmentList)
     case attachment(AttachmentContent)
+    case changed(ChangeReport)
 
     package var byteCount: Int {
         switch self {
@@ -200,6 +201,7 @@ package enum ReadingReply: MailReply, Equatable {
         case .text(let body): body.byteCount
         case .attachments(let list): list.byteCount
         case .attachment(let content): content.byteCount
+        case .changed(let report): report.byteCount
         }
     }
 }

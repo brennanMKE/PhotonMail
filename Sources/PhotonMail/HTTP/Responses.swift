@@ -95,34 +95,43 @@ extension HTTPResponse {
     ) -> HTTPResponse where C.Duration == Duration {
         .stream(stream, clock, heartbeat) { event, writer in
             switch event {
+            case nil: return false
             case .opened: try await writer.write(event: "opened", [:])
             case .refused(.tokenRefused): try await writer.write(event: "refused", ["reason": "token_refused"])
             case .refused(.tooManyStreams): try await writer.write(event: "refused", ["reason": "too_many_streams"])
             case .finished(let id, let outcome): try await writer.write(event: "finished", outcome.json(for: id))
             case .keyReused(let id): try await writer.write(event: "key_reused", ["operation": .string(id.description)])
             }
+            return true
         }
     }
 
-    /// The answer to an MCP call, once it is there. If the client leaves first, the read is stopped.
+    /// The answer to an MCP call, once it is there. If the client leaves first, a read is stopped and a change
+    /// goes on.
     static func mail<C: Clock>(
-        result stream: MailEventStream<ReadingReply>, of call: MCPRequest, clock: C, heartbeat: Duration
+        result stream: MailEventStream<ReadingReply>, of call: MCPRequest, isChange: Bool, clock: C, heartbeat: Duration
     ) -> HTTPResponse where C.Duration == Duration {
         .stream(stream, clock, heartbeat) { event, writer in
             let result: [JSONOutput.Member]
+            // Without an outcome nobody may think that nothing was changed.
+            let doubt = isChange ? " The change may have been made all the same. Don't repeat it, and tell the user." : ""
             switch event {
             case .finished(let id, let outcome): result = outcome.toolResult(id: id)
-            case .refused: result = MailOutcome.toolProblem("The token isn't valid any more.")
-            // Neither is ever sent to the stream of one command.
-            case .opened, .keyReused: return
+            case .refused: result = MailOutcome.toolProblem("The token isn't valid any more." + doubt)
+            case .keyReused: result = MailOutcome.toolProblem("This idempotencyKey was used for another command. Nothing was done.")
+            case nil: result = MailOutcome.toolProblem("PhotonMail stopped before there was a result." + doubt)
+            // Never sent to the stream of one command.
+            case .opened: return true
             }
             try await writer.write(event: "message", call.answer(result, server: MCPTool.server))
+            return false
         }
     }
 
+    /// - Parameter write: returns whether more may follow. It gets `nil` if the stream ended before that.
     private static func stream<C: Clock>(
         _ stream: MailEventStream<ReadingReply>, _ clock: C, _ heartbeat: Duration,
-        write: @escaping @Sendable (MailEvent<ReadingReply>, any HTTPBodyWriter) async throws -> Void
+        write: @escaping @Sendable (MailEvent<ReadingReply>?, any HTTPBodyWriter) async throws -> Bool
     ) -> HTTPResponse where C.Duration == Duration {
         var response = mail()
         response.headers.append(.contentType, "text/event-stream")
@@ -142,10 +151,8 @@ extension HTTPResponse {
                 waitForHeartbeat()
                 while let wake = try await group.next() {
                     switch wake {
-                    case .event(nil):
-                        return
-                    case .event(let event?):
-                        try await write(event, writer)
+                    case .event(let event):
+                        guard try await write(event, writer) else { return }
                         waitForEvent()
                     case .heartbeat:
                         try await writer.write(ByteBuffer(":\n\n"))

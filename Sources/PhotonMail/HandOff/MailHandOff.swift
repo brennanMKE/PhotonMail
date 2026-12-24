@@ -2,7 +2,7 @@ import HTTPCore
 
 /// How much the hand-off holds, for each account.
 package struct HandOffLimits: Sendable {
-    /// Commands accepted but not started. One with a stream of its own counts until its stream is gone,
+    /// Commands accepted but not started. One with a stream of its own counts until its stream is gone too,
     /// because that holds the result.
     package var places = 64
     /// The same for one agent. Must be less than `places`, so one agent can't take them all.
@@ -44,9 +44,9 @@ package enum HandOffRefusal: Error, Hashable, Sendable {
 
 /// Passes commands from HTTP requests to the mail system, and results back as events.
 ///
-/// Requests call ``submit(_:key:from:to:)``, ``follow(_:from:to:)``, ``openStream(for:on:)`` and
-/// ``result(of:for:in:)``. None of them suspends. They share two things, each behind a short lock: the account's queue and
-/// its ``ResultStore``. ``run()`` belongs to the server component.
+/// Requests call ``submit(_:key:from:to:)``, ``follow(_:key:from:to:)``, ``openStream(for:on:)`` and
+/// ``result(of:for:in:)``. None of them suspends. They share two things, each behind a short lock: the
+/// account's queue and its ``ResultStore``. ``run()`` belongs to the server component.
 package struct MailHandOff<Worker: MailWorker, C: Clock>: Sendable where C.Duration == Duration {
     package typealias Command = Worker.Command
     package typealias Reply = Worker.Reply
@@ -77,15 +77,15 @@ package struct MailHandOff<Worker: MailWorker, C: Clock>: Sendable where C.Durat
     ) throws(HandOffRefusal) -> OperationID {
         guard let target = accounts[account] else { throw .unknownAccount }
         guard command.byteCount <= limits.commandBytes else { throw .commandTooLarge }
-        let id: OperationID
-        if let key {
-            guard 1...limits.keyBytes ~= key.utf8.count else { throw .invalidKey }
-            id = secret.operationID(agent: agent.id, key: key, account: account)
-        } else {
-            id = .random()
-        }
+        let id = try operationID(key: key, agent, account)
         try target.add(.perform(Operation(id: id, agent: agent, command: command)), for: agent.id)
         return id
+    }
+
+    private func operationID(key: String?, _ agent: Agent, _ account: AccountID) throws(HandOffRefusal) -> OperationID {
+        guard let key else { return .random() }
+        guard 1...limits.keyBytes ~= key.utf8.count else { throw .invalidKey }
+        return secret.operationID(agent: agent.id, key: key, account: account)
     }
 
     /// Accepts a command and returns a stream that carries its outcome and then ends.
@@ -93,12 +93,23 @@ package struct MailHandOff<Worker: MailWorker, C: Clock>: Sendable where C.Durat
     /// The outcome of a read goes to that stream only. When the stream is left, a read is stopped, whatever
     /// other streams the agent has. The first event can also be ``MailEvent/refused(_:)``, if the token was
     /// revoked.
-    package func follow(_ command: Command, from agent: Agent, to account: AccountID) throws(HandOffRefusal) -> MailEventStream<Reply> {
+    ///
+    /// A change goes on without its stream, and its outcome is kept and goes to the agent's other streams
+    /// too. If the mail system stops during a change, the stream ends without an event.
+    ///
+    /// - Parameter key: as in ``submit(_:key:from:to:)``, but only for a change. Following a change again with
+    ///   its key gives its outcome, which is how a client that lost its stream finds it. For another command
+    ///   the event is ``MailEvent/keyReused(_:)``.
+    package func follow(
+        _ command: Command, key: String? = nil, from agent: Agent, to account: AccountID
+    ) throws(HandOffRefusal) -> MailEventStream<Reply> {
         guard let target = accounts[account] else { throw .unknownAccount }
         guard command.byteCount <= limits.commandBytes else { throw .commandTooLarge }
+        let id = try operationID(key: command.isRead ? nil : key, agent, account)
         let subscriber = Subscriber<Reply>(agent: agent, buffer: 1)
-        try target.add(.follow(Operation(id: .random(), agent: agent, command: command, isFollowed: true), subscriber), for: agent.id)
-        return MailEventStream(subscriber) { [store = target.store] in store.releasePlace(of: agent.id) }
+        let place = SharedPlace { [store = target.store] in store.releasePlace(of: agent.id) }
+        try target.add(.follow(Operation(id: id, agent: agent, command: command, place: place), subscriber), for: agent.id)
+        return MailEventStream(subscriber) { place.leave() }
     }
 
     /// Asks for a stream of the agent's events on one account. Its first event says whether it is

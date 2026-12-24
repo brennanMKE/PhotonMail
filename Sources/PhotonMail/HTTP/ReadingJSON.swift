@@ -26,7 +26,11 @@ extension ReadingReply {
     /// The content of an attachment isn't in it: see ``MailOutcome/file``.
     var json: JSONOutput {
         var members: [JSONOutput.Member] = []
-        if case .folders = self {} else { members.append(.init("notice", .string(ReadingForm.notice))) }
+        switch self {
+        // They have no text from mail.
+        case .folders, .changed: break
+        case .search, .header, .text, .attachments, .attachment: members.append(.init("notice", .string(ReadingForm.notice)))
+        }
         switch self {
         case .folders(let list):
             members.add("folders", .array(list.folders.map(\.json)))
@@ -45,8 +49,22 @@ extension ReadingReply {
             members.add("attachment", content.attachment.json)
             members.add("size", .integer(Int64(content.content.untrustedValue.readableBytes)))
             members.add("damaged", ifTrue: content.isDamaged)
+        case .changed(let report):
+            members.add("change", "done")
+            members.add("message", report.message.map { .string($0.text) })
+            members.add("note", report.note.map { .string($0) })
         }
         return .object(members)
+    }
+}
+
+extension ChangeReport {
+    fileprivate var note: String? {
+        switch kind {
+        case .flag: nil
+        case .move, .trash: message == nil ? "The old \"message\" doesn't work any more. The new one isn't known." : nil
+        case .draft: "It is saved as a draft and wasn't sent."
+        }
     }
 }
 
@@ -143,7 +161,9 @@ extension MailOutcome<ReadingReply> {
         case .done: nil
         case .doneReplyTooLarge: ("done_reply_too_large", nil, "The result is too large.")
         case .failed(let text): ("failed", nil, text)
+        case .uncertain(let text): ("uncertain", nil, text)
         case .notDone(.refused(let text)): ("not_done", "refused", text)
+        case .notDone(.failed(let text)): ("not_done", "failed", text)
         case .notDone(.tokenRefused): ("not_done", "token_refused", "The token isn't valid any more.")
         case .notDone(.nobodyWaiting): ("not_done", "nobody_waiting", "Nobody was waiting for this, so it was stopped.")
         case .notDone(.shuttingDown): ("not_done", "shutting_down", "PhotonMail is stopping. Try again later.")

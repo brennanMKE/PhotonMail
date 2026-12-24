@@ -74,7 +74,9 @@ struct FakeMail: Sendable {
     }
 }
 
-/// An IMAP server in memory with just the commands that reading needs.
+/// An IMAP server in memory with just the commands that reading and changing need.
+///
+/// The folders `Sent`, `Trash`, `Spam` and `Drafts` are marked for their use, and other marks can be given.
 ///
 /// A search finds every message, whatever was asked for, except for its `UID` range. It opens
 /// connections itself, so it is also the mailbox's connector.
@@ -85,6 +87,8 @@ final class FakeMailbox: MailConnector {
         case bye
         /// Never answers, and waits for the client to close the connection.
         case hang
+        /// Does what was asked for, and ends the connection instead of saying so.
+        case dropAfter
         /// Answers after ``release()``.
         case hold
         /// These bytes for part 2, whatever its size was said to be.
@@ -98,6 +102,10 @@ final class FakeMailbox: MailConnector {
         var commands: [String] = []
         var connections = 0
         var fault: @Sendable (String) -> Fault? = { _ in nil }
+        /// Each draft that was saved, whole.
+        var drafts: [String] = []
+        var uses = ["Sent": #"\Sent"#, "Trash": #"\Trash"#, "Spam": #"\Junk"#, "Drafts": #"\Drafts"#]
+        var capabilities = "MOVE UIDPLUS"
     }
 
     static let uidValidity: UInt32 = 7
@@ -109,6 +117,12 @@ final class FakeMailbox: MailConnector {
 
     /// Every command so far, without tags and logins.
     var commands: [String] { state.withLock { $0.commands } }
+    /// The commands that change something, or would.
+    var changes: [String] { commands.filter { command in ["UID STORE", "UID MOVE", "APPEND"].contains { command.hasPrefix($0) } } }
+    var drafts: [String] { state.withLock { $0.drafts } }
+    func mail(in folder: String) -> [FakeMail] { state.withLock { $0.folders[folder] ?? [] } }
+    func setUses(_ uses: [String: String]) { state.withLock { $0.uses = uses } }
+    func setCapabilities(_ capabilities: String) { state.withLock { $0.capabilities = capabilities } }
     var connections: Int { state.withLock { $0.connections } }
     /// The commands since the last call.
     func takeCommands() -> [String] {
@@ -148,8 +162,9 @@ final class FakeMailbox: MailConnector {
 
     private func serve(_ transport: InMemoryTransport) async throws {
         func send(_ text: String) async throws { try await transport.send(ByteBuffer(bytes: Array((text + "\r\n").utf8)), endOfStream: false) }
-        var reader = WireReader(limits: .init(lineLength: 1 << 16, blockSize: 0))
+        var reader = WireReader(limits: .init(lineLength: 1 << 16, blockSize: 1 << 20))
         var open: [FakeMail] = []
+        var openName = ""
         try await send("* OK [CAPABILITY IMAP4rev1 SASL-IR AUTH=PLAIN] \(serverWords)")
         while true {
             guard let next = try reader.nextLine() else {
@@ -176,26 +191,34 @@ final class FakeMailbox: MailConnector {
                 try await send("* BYE \(serverWords)")
                 return
             case .hang: continue
+            case .dropAfter:
+                if command.hasPrefix("APPEND ") {
+                    try await send("+ go")
+                    try await receiveDraft(command, &reader, transport)
+                } else {
+                    _ = change(command, in: openName)
+                }
+                await transport.close(.abort)
+                return
             case .hold: _ = await gate.next()
             case .content(let bytes): content = bytes
             case .mail(let mail): other = mail
             }
 
             if command.hasPrefix("AUTHENTICATE") {
-                try await send("\(tag) OK [CAPABILITY IMAP4rev1 ESEARCH X-\(serverWords)] \(serverWords)")
+                try await send("\(tag) OK [CAPABILITY IMAP4rev1 ESEARCH \(state.withLock { $0.capabilities }) X-\(serverWords)] \(serverWords)")
                 continue
             } else if command.hasPrefix("LIST") {
-                for name in state.withLock({ $0.folders.keys.sorted() }) {
-                    try await send("* LIST (\(name == "Sent" ? #"\Sent"# : #"\X"# + serverWords)) \"/\" \"\(name)\"")
-                }
+                let (names, uses) = state.withLock { ($0.folders.keys.sorted(), $0.uses) }
+                for name in names { try await send("* LIST (\(uses[name] ?? #"\X"# + serverWords)) \"/\" \"\(name)\"") }
                 try await send(#"* LIST (\Noselect) "/" ""# + serverWords + "\"")
-            } else if command.hasPrefix("EXAMINE ") {
-                let name = String(command.dropFirst(9).dropLast())
+            } else if command.hasPrefix("EXAMINE ") || command.hasPrefix("SELECT ") {
+                let name = String(command.split(separator: " ", maxSplits: 1)[1].dropFirst().dropLast())
                 guard let folder = state.withLock({ $0.folders[name] }) else {
                     try await send("\(tag) NO [NONEXISTENT] \(serverWords)")
                     continue
                 }
-                open = folder
+                (open, openName) = (folder, name)
                 try await send("* \(open.count) EXISTS")
                 try await send("* OK [UIDVALIDITY \(Self.uidValidity)] \(serverWords)")
             } else if command.hasPrefix("UID SEARCH") {
@@ -203,6 +226,17 @@ final class FakeMailbox: MailConnector {
                 let found = open.map(\.uid).filter { $0 <= highest }
                 try await send("* ESEARCH (TAG \"\(tag)\") UID COUNT \(found.count)"
                     + (found.isEmpty ? "" : " ALL " + found.map(String.init).joined(separator: ",")))
+            } else if command.hasPrefix("APPEND ") {
+                try await send("+ go")
+                try await receiveDraft(command, &reader, transport)
+                try await send("\(tag) OK [APPENDUID \(Self.uidValidity) 1] \(serverWords)")
+                continue
+            } else if let answers = change(command, in: openName) {
+                for answer in answers { try await send(answer) }
+                open = mail(in: openName)
+            } else if command.hasPrefix("UID FETCH "), command.hasSuffix(" (UID FLAGS)") {
+                let uids = Self.uids(command.split(separator: " ")[2])
+                for mail in open where uids.contains(where: { $0.contains(mail.uid) }) { try await send("* 1 FETCH (UID \(mail.uid) FLAGS (\(mail.flags)))") }
             } else if command.hasPrefix("UID FETCH ") {
                 let uids = Self.uids(command.split(separator: " ")[2])
                 for mail in open where uids.contains(where: { $0.contains(mail.uid) }) {
@@ -212,6 +246,49 @@ final class FakeMailbox: MailConnector {
             try await send("* OK \(serverWords)")
             try await send("\(tag) OK \(serverWords)")
         }
+    }
+
+    /// Does what a command asks for, and returns the answers before its last. `nil` if it changes nothing.
+    private func change(_ command: String, in folder: String) -> [String]? {
+        let words = command.split(separator: " ", maxSplits: 3).map(String.init)
+        guard words.count == 4, let uid = UInt32(words[2]) else { return nil }
+        return state.withLock { state in
+            guard let index = state.folders[folder]?.firstIndex(where: { $0.uid == uid }) else { return nil }
+            if command.hasPrefix("UID STORE") {
+                let flag = words[3].split(separator: "(")[1].dropLast()
+                var flags = state.folders[folder]![index].flags.split(separator: " ").filter { $0.lowercased() != flag.lowercased() }
+                if words[3].hasPrefix("+") { flags.append(flag) }
+                state.folders[folder]![index].flags = flags.joined(separator: " ")
+                return ["* 1 FETCH (UID \(uid) FLAGS (\(flags.joined(separator: " "))))"]
+            }
+            let destination = String(words[3].dropFirst().dropLast())
+            guard command.hasPrefix("UID MOVE"), state.folders[destination] != nil else { return nil }
+            var mail = state.folders[folder]!.remove(at: index)
+            mail.uid = (state.folders[destination]!.map(\.uid).max() ?? 0) + 1
+            state.folders[destination]!.append(mail)
+            return ["* OK [COPYUID \(Self.uidValidity) \(uid) \(mail.uid)] \(serverWords)", "* 1 EXPUNGE"]
+        }
+    }
+
+    private func receiveDraft(_ command: String, _ reader: inout WireReader, _ transport: InMemoryTransport) async throws {
+        var left = Int(command.split(separator: "{")[1].dropLast())!
+        try reader.beginBlock(size: left)
+        var bytes: [UInt8] = []
+        while left > 0 {
+            if let piece = reader.nextBlockPiece() {
+                bytes += (piece.offset..<piece.endOffset).map { reader.buffer.byte(at: $0) }
+                left -= piece.length
+                continue
+            }
+            let count = try await reader.fill { buffer, room in try await transport.receive(into: &buffer, maxLength: room) }
+            if count == 0 { throw CancellationError() }
+        }
+        // The empty rest of the command's line.
+        while try reader.nextLine() == nil {
+            let count = try await reader.fill { buffer, room in try await transport.receive(into: &buffer, maxLength: room) }
+            if count == 0 { throw CancellationError() }
+        }
+        state.withLock { $0.drafts.append(String(decoding: bytes, as: UTF8.self)) }
     }
 
     private static func uids(_ text: some StringProtocol) -> [ClosedRange<UInt32>] {
@@ -294,7 +371,10 @@ struct ReadingFixture: Sendable {
         roles = Roles(role.map { [alice.id: $0] } ?? [:])
         mailbox = IMAP.Mailbox(connector: server, clock: clock) { try Credentials(user: "ann@example.com", password: "secret") }
         log = AuditLog(folder: logFolder)
-        worker = ReadingWorker(account: try AccountName("work"), mailbox: mailbox, log: log, limits: limits, now: { testNow }) { [roles] in roles[$0] }
+        worker = ReadingWorker(
+            account: try AccountName("work"), sender: try OutgoingMailbox(address: "ann@example.com"), mailbox: mailbox, log: log, limits: limits,
+            now: { testNow }
+        ) { [roles] in roles[$0] }
     }
 
     func perform(_ command: ReadingCommand, for agent: Agent = alice) async -> Result<ReadingReply, MailWorkError> {

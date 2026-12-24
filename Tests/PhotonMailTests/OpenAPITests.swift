@@ -110,7 +110,7 @@ private struct Schemas {
                 + "Date: Wed, 23 Dec 2026 10:00:00 +0000\nSubject: \(String(repeating: "long ", count: 300))\nSubject: other", file: Array("x".utf8))
         let mail = [FakeMail(uid: 5, header: "From: ann@example.com", file: Array("content".utf8)), hostile]
         let command = "/accounts/{account}/commands/", outcome = "/accounts/{account}/operations/{operation}"
-        try await ReadingServer.run(["INBOX": mail, "Sent": []], role: try makeRole()) { mail in
+        try await ReadingServer.run(["INBOX": mail, "Sent": [], "Trash": [], "Drafts": []], role: try makeRole(everyChange)) { mail in
             func get(_ path: String, _ headers: [String] = [], as token: String? = nil) async throws -> Response {
                 try await mail.request("GET", "/mail" + path, headers: headers, as: token)
             }
@@ -181,7 +181,7 @@ private struct Schemas {
     /// Outcomes that take a special moment, and every word that the code has for them.
     @Test func everyOutcomeIsDocumented() throws {
         let outcomes: [MailOutcome<ReadingReply>] = [
-            .doneReplyTooLarge, .failed("x"), .notDone(.tokenRefused), .notDone(.refused("x")), .notDone(.nobodyWaiting), .notDone(.shuttingDown),
+            .doneReplyTooLarge, .failed("x"), .uncertain("x"), .notDone(.tokenRefused), .notDone(.refused("x")), .notDone(.failed("x")), .notDone(.nobodyWaiting), .notDone(.shuttingDown),
         ]
         for outcome in outcomes {
             let bytes = outcome.json(for: .random()).bytes

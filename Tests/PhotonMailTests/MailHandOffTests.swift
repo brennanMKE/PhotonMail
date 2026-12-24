@@ -521,7 +521,111 @@ private func requestsDoNotSuspend(_ handOff: FakeHandOff) throws {
         #expect(fixture.places == 0)
     }
 
+    /// A client that lost its stream asks again with its key.
+    @Test func aFollowedChangeGoesOnAndItsOutcomeCanBeFound() async throws {
+        try await Fixture.run { fixture in
+            func follow(_ command: FakeCommand, key: String? = "k", from agent: Agent = alice) throws -> FakeStream {
+                try fixture.handOff.follow(command, key: key, from: agent, to: work)
+            }
+            func outcome(_ stream: FakeStream, of agent: Agent = alice) async -> String? {
+                guard case .finished(let id, let outcome) = await stream.next() else { return nil }
+                #expect(await stream.next() == nil)
+                // The same agent can also fetch it, and nobody else.
+                #expect(fixture.result(id, for: agent) == text(outcome))
+                #expect(fixture.result(id, for: agent == alice ? bob : alice) == nil)
+                return text(outcome)
+            }
+            let change = FakeCommand.change("change", stalls: true)
+            var lost: FakeStream? = try follow(change)
+            #expect(await fixture.worker.nextStart() == "change")
+            lost?.leave()
+            lost = nil
+            #expect(fixture.places == 0)
+            // While it runs, and also twice.
+            let (again, other) = (try follow(change), try follow(change))
+            // Behind them in the queue.
+            let general = try await fixture.openStream()
+            fixture.worker.release()
+            #expect(await outcome(again) == "did change")
+            #expect(await outcome(other) == "did change")
+            // Afterwards, and by REST too.
+            #expect(await outcome(try follow(change)) == "did change")
+            let id = try fixture.submit(change, key: "k")
+            #expect(await general.outcome(of: id) == "did change")
+            #expect(await general.outcome(of: id) == "did change")
+            #expect(fixture.result(id) == "did change")
+
+            // Another command with the same key isn't carried out.
+            guard case .keyReused(id) = await (try follow(.change("different"))).next() else { return #expect(Bool(false)) }
+            // The key of another agent is another key, and without one every change is new.
+            fixture.worker.release()
+            #expect(await outcome(try follow(change, from: bob), of: bob) == "did change")
+            #expect(await outcome(try follow(.change("free"), key: nil)) == "did free")
+            #expect(await outcome(try follow(.change("free"), key: nil)) == "did free")
+            #expect(fixture.worker.started == ["change", "change", "free", "free"])
+            #expect(throws: HandOffRefusal.invalidKey) { try follow(change, key: "") }
+        }
+    }
+
+    /// An uncertain change must not run again. One that wasn't made may.
+    @Test func anUncertainChangeIsNotRepeated() async throws {
+        try await Fixture.run { fixture in
+            for (command, expected, runs) in [
+                ("uncertain", "uncertain: who knows", 1), ("not done", "not done: failed(\"no connection\")", 2), ("refuse", "not done: refused(\"not allowed\")", 2),
+            ] {
+                for _ in 0..<2 {
+                    let stream = try fixture.handOff.follow(.change(command), key: command, from: alice, to: work)
+                    guard case .finished(let id, let outcome) = await stream.next() else { return #expect(Bool(false)) }
+                    #expect(text(outcome) == expected)
+                    #expect(fixture.result(id) == expected)
+                }
+                #expect(fixture.worker.started.count { $0 == command } == runs)
+            }
+        }
+    }
+
+    /// A change that waits keeps its place when its client leaves. Otherwise an agent that keeps leaving could
+    /// queue as many as it likes.
+    @Test func leavingDoesNotMakeRoomForMoreChanges() async throws {
+        var limits = HandOffLimits()
+        (limits.places, limits.placesPerAgent) = (8, 3)
+        try await Fixture.run(limits: limits) { fixture in
+            _ = try fixture.submit(.change("running", stalls: true), from: bob)
+            #expect(await fixture.worker.nextStart() == "running")
+            for index in 0..<3 { try fixture.handOff.follow(.change("\(index)"), from: alice, to: work).leave() }
+            #expect(fixture.places == 3)
+            #expect(throws: HandOffRefusal.agentLimit) { try fixture.handOff.follow(.change("more"), from: alice, to: work) }
+            // A read is stopped, so it does make room.
+            try fixture.handOff.follow(.read("read"), from: bob, to: work).leave()
+            // A read that nobody has seen leave yet may still start.
+            while fixture.places > 3 { await Task.yield() }
+            fixture.worker.release()
+            for index in 0..<3 { #expect(await fixture.worker.nextStart() == "\(index)") }
+            while fixture.places > 1 { await Task.yield() }
+            let stream = try fixture.handOff.follow(.change("last"), from: alice, to: work)
+            guard case .finished = await stream.next() else { return #expect(Bool(false)) }
+            #expect(!fixture.worker.started.contains("read"))
+        }
+    }
+
     // MARK: Shutdown
+
+    /// The stream of a change that is running ends without an event, because nobody knows yet.
+    @Test func shutdownFinishesAFollowedChange() async throws {
+        let fixture = try Fixture()
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask { await fixture.handOff.run() }
+            while !fixture.isOpen { await Task.yield() }
+            let stream = try fixture.handOff.follow(.change("running", stalls: true), key: "k", from: alice, to: work)
+            #expect(await fixture.worker.nextStart() == "running")
+            fixture.handOff.shutDown()
+            #expect(await stream.next() == nil)
+            fixture.worker.release()
+            try await group.waitForAll()
+            #expect(fixture.worker.cancelled.isEmpty && fixture.worker.started == ["running"])
+        }
+        #expect(fixture.places == 0)
+    }
 
     @Test func shutdownReportsWhatHasNotStarted() async throws {
         let fixture = try Fixture()

@@ -1,6 +1,7 @@
 package import AuditLog
 import HTTPCore
 package import IMAP
+package import MailCore
 package import Policy
 
 /// How much one command reads and gives. Every reply stays below ``HandOffLimits/replyBytes``.
@@ -32,9 +33,10 @@ package struct ReadingLimits: Sendable {
     package init() {}
 }
 
-/// Reads one account's mail for agents, each within its role.
+/// Reads and changes one account's mail for agents, each within its role. One worker does both, so commands
+/// stay in order. `Changes.swift` has the part about changes.
 ///
-/// For every command, in this order:
+/// For every read, in this order:
 ///
 /// 1. Find the agent's role, as it is now.
 /// 2. Refuse what can be refused without the mailbox.
@@ -48,23 +50,26 @@ package struct ReadingLimits: Sendable {
 package struct ReadingWorker<Connector: MailConnector, C: Clock>: MailWorker where C.Duration == Duration {
     package typealias MailClient = Client<Connector.Transport, C>
 
-    private let account: Policy.AccountName
-    private let mailbox: IMAP.Mailbox<Connector, C>
+    let account: Policy.AccountName
+    let sender: OutgoingMailbox
+    let mailbox: IMAP.Mailbox<Connector, C>
     private let log: AuditLog
     private let limits: ReadingLimits
-    private let now: @Sendable () -> Int64
-    private let role: @Sendable (AgentID) -> Role?
+    let now: @Sendable () -> Int64
+    let role: @Sendable (AgentID) -> Role?
 
     /// - Parameters:
+    ///   - sender: who drafts are from. Agents can't choose it.
     ///   - now: seconds since 1970.
     ///   - role: the agent's role for this account, or `nil` if it has none. Asked for each command, so
     ///     it may change.
     package init(
-        account: Policy.AccountName, mailbox: IMAP.Mailbox<Connector, C>, log: AuditLog, limits: ReadingLimits = ReadingLimits(),
-        now: @escaping @Sendable () -> Int64, role: @escaping @Sendable (AgentID) -> Role?
+        account: Policy.AccountName, sender: OutgoingMailbox, mailbox: IMAP.Mailbox<Connector, C>, log: AuditLog,
+        limits: ReadingLimits = ReadingLimits(), now: @escaping @Sendable () -> Int64, role: @escaping @Sendable (AgentID) -> Role?
     ) {
         precondition(limits.examinedMessages > 0 && limits.examinedMessages <= Int(UInt32.max))
         self.account = account
+        self.sender = sender
         self.mailbox = mailbox
         self.log = log
         self.limits = limits
@@ -73,6 +78,7 @@ package struct ReadingWorker<Connector: MailConnector, C: Clock>: MailWorker whe
     }
 
     package func perform(_ command: ReadingCommand, as id: OperationID, for agent: Agent) async throws(MailWorkError) -> ReadingReply {
+        if case .change(let request) = command { return .changed(try await change(request, for: agent.id)) }
         let role = role(agent.id)
         let outcome: Result<ReadingReply, ReadingProblem>
         do {
@@ -94,25 +100,33 @@ package struct ReadingWorker<Connector: MailConnector, C: Clock>: MailWorker whe
     }
 
     private func record(_ command: ReadingCommand, _ outcome: Result<ReadingReply, ReadingProblem>, of agent: AgentID) async throws(AuditLogError) {
-        func message(_ reference: MailReference) throws(AuditLogError) -> AuditRecord.Subject {
-            .message(try FolderNames.forLog(reference.folder), uidValidity: reference.uidValidity, uid: reference.uid)
-        }
         let (action, subject): (AuditRecord.Action, AuditRecord.Subject) = switch command {
         case .folders: (.folders, .account)
         // One record. The messages outside the role were not asked for one by one, and thousands of
         // records would hide the others.
         case .search(let request): (.search, .folder(try FolderNames.forLog(request.folder)))
-        case .header(let reference): (.headers, try message(reference))
-        case .text(let reference): (.read, try message(reference))
-        case .attachments(let reference), .attachment(_, let reference): (.attachments, try message(reference))
+        case .header(let reference): (.headers, try Self.subject(reference))
+        case .text(let reference): (.read, try Self.subject(reference))
+        case .attachments(let reference), .attachment(_, let reference): (.attachments, try Self.subject(reference))
+        case .change: preconditionFailure("changes have records of their own")
         }
         let result: AuditRecord.Result = switch outcome {
         case .success: .allowed
         case .failure(let problem): problem.result
         }
+        try await record(action, subject, result, of: agent)
+    }
+
+    func record(
+        _ action: AuditRecord.Action, _ subject: AuditRecord.Subject, _ result: AuditRecord.Result, of agent: AgentID
+    ) async throws(AuditLogError) {
         try await log.record(AuditRecord(
             time: now(), agent: try .init(agent.name), account: try .init(account.description), action: action, subject: subject,
             result: result))
+    }
+
+    static func subject(_ reference: MailReference) throws(AuditLogError) -> AuditRecord.Subject {
+        .message(try FolderNames.forLog(reference.folder), uidValidity: reference.uidValidity, uid: reference.uid)
     }
 
     // MARK: Commands
@@ -120,6 +134,7 @@ package struct ReadingWorker<Connector: MailConnector, C: Clock>: MailWorker whe
     /// Throws a ``Refusal``, a ``ReadingProblem`` or an error of the mailbox.
     private func carryOut(_ command: ReadingCommand, _ view: MessageView) async throws -> ReadingReply {
         switch command {
+        case .change: preconditionFailure("changes are carried out elsewhere")
         case .folders: return .folders(try await folders(view))
         case .search(let request): return .search(try await search(request, view))
         case .header(let reference):
@@ -166,7 +181,7 @@ package struct ReadingWorker<Connector: MailConnector, C: Clock>: MailWorker whe
     }
 
     /// Checks what can be checked without the mailbox, and returns the folder to open.
-    private func possible(_ request: MessageRequest, _ reference: MailReference, _ view: MessageView) throws(Refusal) -> IMAP.FolderName {
+    func possible(_ request: MessageRequest, _ reference: MailReference, _ view: MessageView) throws(Refusal) -> IMAP.FolderName {
         try view.requirePossible(request, in: reference.folder)
         guard reference.uid > 0, let folder = FolderNames.forMailbox(reference.folder) else { throw .notFound }
         return folder
@@ -176,7 +191,7 @@ package struct ReadingWorker<Connector: MailConnector, C: Clock>: MailWorker whe
     ///
     /// This is a round trip of its own. A hidden message then takes as long as one that doesn't exist, no
     /// matter how large it is, and what goes wrong later is about a message that the agent may know of.
-    private nonisolated(nonsending) static func find(
+    nonisolated(nonsending) static func find(
         _ reference: MailReference, _ folder: IMAP.FolderName, for request: MessageRequest, _ client: MailClient, _ view: MessageView
     ) async throws -> MessageOverview {
         let found: MessageOverview?

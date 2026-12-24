@@ -28,8 +28,12 @@ package protocol MailReply: Sendable {
 package enum MailWorkError: Error, Hashable, Sendable {
     /// Policy or a limit said no. Nothing was done.
     case refused(String)
-    /// It went wrong. A change may have been made.
+    /// It went wrong. Only for reads: a change has the two below.
     case failed(String)
+    /// It went wrong before anything was changed.
+    case notDone(String)
+    /// The change may have been made or not, and nobody here can tell.
+    case uncertain(String)
 }
 
 /// Does the mail work of one account.
@@ -49,14 +53,17 @@ package enum MailOutcome<Reply: MailReply>: Sendable {
     case done(Reply)
     /// The command was carried out, but its reply was too large to keep.
     case doneReplyTooLarge
-    /// It went wrong. A change may have been made.
+    /// It went wrong.
     case failed(String)
+    /// The change may have been made or not. It is never repeated: the same key gives this again.
+    case uncertain(String)
     /// Nothing was changed. Repeating the command with the same key tries again.
     case notDone(Reason)
 
     package enum Reason: Hashable, Sendable {
         case tokenRefused
         case refused(String)
+        case failed(String)
         /// The agent's last stream ended before the read did.
         case nobodyWaiting
         case shuttingDown
@@ -70,7 +77,7 @@ package enum MailOutcome<Reply: MailReply>: Sendable {
     var byteCount: Int {
         switch self {
         case .done(let reply): reply.byteCount
-        case .failed(let text), .notDone(.refused(let text)): text.utf8.count
+        case .failed(let text), .uncertain(let text), .notDone(.refused(let text)), .notDone(.failed(let text)): text.utf8.count
         case .doneReplyTooLarge, .notDone: 0
         }
     }
