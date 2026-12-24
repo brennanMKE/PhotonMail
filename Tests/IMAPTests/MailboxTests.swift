@@ -145,6 +145,27 @@ final class ScriptedConnector: MailConnector {
         }
     }
 
+    /// Each request that is given up costs a connection, and servers lock accounts that log in too often.
+    @Test func newConnectionsAreLimited() async throws {
+        let clock = ManualClock()
+        let limit = 30
+        let givenUp: [Step] = SessionTests.login + [.expectTagged("NOOP"), .send("* 1 EXISTS"), .expectEnd]
+        let scripts = Array(repeating: givenUp, count: limit) + [SessionTests.login + Self.noop]
+        try await Self.run(scripts, clock: clock) { mailbox, connector in
+            for index in 0..<limit {
+                let request = Task { try await Self.noop(mailbox) }
+                while connector.connections[index].counts.receives < 3 { await Task.yield() }
+                request.cancel()
+                await #expect(throws: CancellationError.self) { try await request.value }
+            }
+            await #expect(throws: MailboxError.waiting(.seconds(300))) { try await Self.noop(mailbox) }
+            #expect(connector.count == limit)
+            clock.advance(by: .seconds(300))
+            try await Self.noop(mailbox)
+            #expect(connector.count == limit + 1)
+        }
+    }
+
     @Test func requestsAfterTheEndAreRefused() async throws {
         let mailbox = TestMailbox(connector: ScriptedConnector(0), clock: ManualClock()) { SessionTests.credentials }
         let running = Task { await mailbox.run() }

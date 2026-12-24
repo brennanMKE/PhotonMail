@@ -68,6 +68,7 @@ looked at only every 10 seconds, counted from when the folder's connection began
 | Folders for each agent in an account, with all its tokens | 3 |
 | Folders for each account, and so connections | 5, and 1 for commands |
 | New connections for watching, for each account | 10 in 5 minutes |
+| New connections for commands, for each account | 30 in 5 minutes. After that, commands fail until there is room again |
 | Messages looked at in one round | 200; the rest follows in the next |
 | References in one event | 20 |
 
