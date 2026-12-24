@@ -63,6 +63,17 @@ package final class SendLedger: Sendable {
         }
     }
 
+    /// Reads the secret for operation IDs, and what was sent before. Call it once, before ``run()`` and before any
+    /// command is accepted. It locks the folder.
+    ///
+    /// If it throws, send nothing in this run of the program, even if the ledger works later: without the secret,
+    /// a repeated command isn't recognized.
+    package func recall() async throws(LedgerError) -> LedgerMemory {
+        try await blocking { [self] () throws(LedgerError) in
+            try file.withLock { (file) throws(LedgerError) in try file.recall() }
+        }
+    }
+
     // MARK: Sending
 
     /// Why ``permit(for:)`` would refuse now, or `nil`. It counts no recipients and gives no permit, so ask

@@ -81,13 +81,13 @@ request ──> check ──> bounded queue ──> mail system (tasks) ──> 
   isn't durable either: a crash loses commands that haven't started. An agent that hears nothing
   repeats the command with the same key.
 - **Operation IDs** are an HMAC of the account, the agent and its key, using a server secret kept across
-  restarts. Submitting needs no lookup, IDs can't be guessed, and the account's task drops
+  restarts. It is a part of the send ledger (#0048). Submitting needs no lookup, IDs can't be guessed, and the account's task drops
   duplicates. The same key with a different command is an error. Without a key the ID is random.
 - **Lost streams.** A result stays available by operation ID for a limited time, to the same agent
   only. Reads are cancelled when nobody wants them. An accepted change or send carries on, and an
   agent repeating it with the same key gets the first result instead of a second action. That holds
   while the result is kept: afterwards the key is forgotten too, so preventing a second send for
-  longer is the ledger's job. A command that was refused or not done can be repeated.
+  longer is the ledger's job, also after a restart ([SEND-LEDGER.md](SEND-LEDGER.md)). A command that was refused or not done can be repeated.
 - **Following one command.** An MCP call opens a stream for just that command (#0034). Its outcome goes there
   only. If the stream is left, a read is stopped, whatever other streams the agent has. The command keeps its
   place until the stream is gone, so results that nobody collects stay few. A change goes on, and its outcome is
@@ -327,6 +327,7 @@ says how, and has the rule for time. In short:
 - A message that wasn't sent still counts.
 - 10 requests over a limit within an hour turn the stop switch on.
 - A missing ledger stops sending. Only the owner's setup makes one.
+- It knows which commands were sent, so a repeated one never sends twice.
 
 One gap can't be closed here: a mailing-list address counts as one recipient, however many
 people it reaches. The approval screen and recipient allowlists are the protection.

@@ -72,6 +72,10 @@ private struct World {
     var hasResumeFailed = false
     /// Messages that must never get a second permit: sent, or perhaps sent.
     var finished: [(number: Int, time: Int64)] = []
+    /// It is certain that nobody got them.
+    var unsent: [Int] = []
+    var secret: LedgerSecret?
+    var repetitions = 0
     var nextNumber = 0
     var grants = 0, refusals = 0, problems: [String] = []
 
@@ -211,14 +215,36 @@ private struct World {
         if chance(5), let old = finished.randomElement(using: &random) {
             // The same message again. It is remembered for 7 days of the ledger's time, which is never faster.
             guard clock.real - old.time <= 7 * day else { return }
-            let result = program.request(try makeRequest(old.number, count: 1, agent: agent.name, account: agent.account, limits: agent.limits))
-            if case .success = result { expect(false, "message \(old.number) got a second permit") }
-            if case .failure(.overLimit) = result { expect(false, "a limit hit for a message known already") }
+            // The same bytes, the same command with other bytes, or its key with another message.
+            let kind = Int.random(in: 0..<3, using: &random)
+            let operation = kind == 0 ? makeOperation() : makeOperation(old.number, content: kind == 1 ? old.number : -1)
+            let result = program.request(try makeRequest(
+                kind == 0 ? old.number : -1_000_000 - nextNumber, count: 1, agent: agent.name, account: agent.account, limits: agent.limits,
+                operation: operation))
+            switch (kind, result) {
+            case (_, .success): expect(false, "message \(old.number) got a second permit, kind \(kind)")
+            case (_, .failure(.overLimit)): expect(false, "a limit hit for a message known already")
+            case (1, .failure(.repeated(let outcome, _))): expect(outcome != .notSent, "\(old.number) isn't known as sent")
+            case (2, .failure(.keyReused)), (0, .failure(.alreadyTried)), (0, .failure(.stopped)), (_, .failure(.ledger)): break
+            case (_, .failure(let refusal)): expect(false, "\(refusal) for a repeated message, kind \(kind)")
+            }
+            repetitions += 1
+            return
+        }
+        if !isRough, chance(5), let number = unsent.randomElement(using: &random) {
+            // Its command may be tried again, with the same message only.
+            let answer = try program.request(makeRequest(
+                -1_000_000 - nextNumber, count: 600, agent: agent.name, account: agent.account, limits: agent.limits,
+                operation: makeOperation(number, content: number)))
+            let expected = expected(agent, 600)
+            expect(answer == .failure(expected!), "\(answer) for a message that wasn't sent, instead of \(expected!)")
             return
         }
         let count = Int.random(in: 1...(chance(5) ? 600 : agent.limits.message), using: &random)
         nextNumber += 1
-        let request = try makeRequest(nextNumber, count: count, agent: agent.name, account: agent.account, limits: agent.limits)
+        let request = try makeRequest(
+            nextNumber, count: count, agent: agent.name, account: agent.account, limits: agent.limits,
+            operation: makeOperation(nextNumber, content: nextNumber))
         let answer = isRough ? nil : expected(agent, count)
         switch program.request(request) {
         case .success(let id):
@@ -252,7 +278,7 @@ private struct World {
     }
 
     mutating func ended(_ message: Open, _ outcome: SendOutcome) {
-        if outcome != .notSent { finished.append((message.number, clock.real)) }
+        if outcome == .notSent { unsent.append(message.number) } else { finished.append((message.number, clock.real)) }
         if let index = exact.firstIndex(where: { $0.id == message.id }) { exact[index].end = clock.real }
     }
 
@@ -303,8 +329,24 @@ private struct World {
             if let index = exact.firstIndex(where: { $0.id == message.id }) { exact[index].end = clock.real }
         }
         open = []
+        recall()
         check(program.prepare())
         if disk.isDead { try restart(isCrash: true) }
+    }
+
+    /// The new run knows every message that was sent or may have been, before it accepts any command.
+    mutating func recall() {
+        switch program.recall() {
+        case .success(let memory):
+            expect(secret == nil || secret == memory.secret, "another secret")
+            secret = memory.secret
+            let known = Set(memory.sends.map(\.operation.id))
+            for (number, time) in finished where clock.real - time <= 7 * day {
+                expect(known.contains(makeOperation(number).id), "message \(number) is forgotten")
+            }
+            for number in unsent where !isRough { expect(!known.contains(makeOperation(number).id), "\(number) wasn't sent") }
+        case .failure(let error): check(error)
+        }
     }
 
     /// Nothing that happened may lock sending for good.
@@ -332,7 +374,7 @@ private struct World {
 @Suite(.timeLimit(.minutes(Run.timeLimit))) struct LedgerModelTests {
     /// Crashes, power cuts, failed calls, a full disk, restarts and clock jumps.
     @Test func noWindowOfRealTimeIsEverOverALimit() throws {
-        var (grants, refusals) = (0, 0)
+        var (grants, refusals, repetitions) = (0, 0, 0)
         for round in Run.list {
             var world = try World(isRough: true, random: Run.generator(1, round))
             for _ in 0..<Run.operations where world.problems.isEmpty { try world.step() }
@@ -340,11 +382,13 @@ private struct World {
             #expect(world.problems.isEmpty, "LEDGER_SEED=\(Run.seed) LEDGER_ROUND=\(round)")
             grants += world.grants
             refusals += world.refusals
+            repetitions += world.repetitions
         }
         // Otherwise the test shows nothing. One round alone may have few.
         guard Run.only == nil else { return }
         #expect(grants > 5 * Run.list.count)
         #expect(refusals > 5 * Run.list.count)
+        #expect(repetitions > Run.list.count / 2)
     }
 
     /// Without failures, each answer is exactly the right one: not too strict either. The program is still

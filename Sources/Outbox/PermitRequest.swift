@@ -33,10 +33,11 @@ package struct PermitRequest: Sendable {
     /// From the agent's role, as it is now.
     package let limits: SendLimits
     package let accountLimit: AccountLimit
+    package let operation: SubmittedOperation
 
     package init(
         agent: AuditRecord.AgentName, account: AccountName, digest: MessageDigest, recipients: [EmailAddress],
-        limits: SendLimits, accountLimit: AccountLimit
+        limits: SendLimits, accountLimit: AccountLimit, operation: SubmittedOperation
     ) {
         self.agent = agent
         self.account = account
@@ -44,6 +45,7 @@ package struct PermitRequest: Sendable {
         self.recipients = recipients
         self.limits = limits
         self.accountLimit = accountLimit
+        self.operation = operation
     }
 }
 
@@ -69,6 +71,10 @@ package enum SendRefusal: Error, Sendable, Hashable {
     case duplicateRecipient(index: Int)
     /// This exact message had a permit already. `nil` if that one is still open.
     case alreadyTried(SendOutcome?)
+    /// The same command sent its message already, or may have. `nil` if its permit is still open.
+    case repeated(SendOutcome?, submitted: Int64)
+    /// The same key had a permit for another message.
+    case keyReused
     case ledger(LedgerError)
 }
 

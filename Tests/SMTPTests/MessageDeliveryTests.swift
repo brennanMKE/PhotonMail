@@ -63,7 +63,8 @@ import Testing
                 bcc: [try OutgoingMailbox(address: bcc)], subject: "Hi", text: ".dot\nbye",
                 attachments: [try OutgoingAttachment(name: "a.txt", type: "text/plain", byteCount: 3)]),
             contents: [ByteBuffer(bytes: "abc".utf8)],
-            stamp: try MessageStamp(secondsSinceEpoch: 0, messageID: MessageID("<\(number)@example.com>"), boundary: "=_b"))
+            stamp: try MessageStamp(secondsSinceEpoch: 0, messageID: MessageID("<\(number)@example.com>"), boundary: "=_b"),
+            operation: SubmittedOperation(id: .random(in: 0 ... .max), content: .zero, submitted: 0))
     }
 
     private static func ready(_ submission: Submission, in outbox: MessageOutbox) async throws -> OutboxID {
@@ -137,7 +138,10 @@ import Testing
                     #expect(report.delivery == .unknown)
                     #expect(records.results.last == .refused(.alreadyTried))
                     #expect(sent == Self.conversation(count))
-                    #expect(again == .ledger(.alreadyTried(.unknown)))
+                    #expect(again == .ledger(.repeated(.unknown, submitted: 0)))
+                    // The same bytes from another command.
+                    let same = await refusal(of: try Self.submission(count), in: outbox)
+                    #expect(same == .ledger(.alreadyTried(.unknown)))
                 } else {
                     #expect(report.delivery == .notSent(.serverUnavailable))
                     #expect(!sent.contains("\r\n.\r\n"))

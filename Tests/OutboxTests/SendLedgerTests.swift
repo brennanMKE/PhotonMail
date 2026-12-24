@@ -73,7 +73,10 @@ import Testing
             #expect(recipients == request.recipients)
             try await permit.finish(.sent)
             let again = await send(ledger, request)
-            #expect(again == .alreadyTried(.sent))
+            #expect(again == .repeated(.sent, submitted: request.operation.submitted))
+            // The same bytes from another command.
+            let same = await send(ledger, try makeRequest(1, count: 3))
+            #expect(same == .alreadyTried(.sent))
             let status = try await ledger.status()
             #expect(status == LedgerStatus(stop: nil, countedToday: 3, unknown: []))
         }

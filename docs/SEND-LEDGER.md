@@ -9,7 +9,8 @@
 ## How a message is sent
 
 1. The caller asks for a permit for one exact message: the agent, the account, a hash of the message's
-   bytes with its recipient list, the recipients, and the limits of the role as it is now.
+   bytes with its recipient list, the recipients, the limits of the role as it is now, and the command that the
+   message came with.
 2. The ledger checks the switch and all limits. Over a limit means refused, never queued.
 3. It writes the record and forces it onto the disk (`F_FULLFSYNC` on macOS). Only then there is a permit.
 4. Right before the last step of sending, the caller checks `maySend`. It answers at once, and is `false`
@@ -24,6 +25,54 @@ first is open, or after it ended as *sent* or *unknown*, for 7 days of the ledge
 It counts no recipients, but a request over a limit still counts towards the stop switch.
 
 HTTP handlers must never call the ledger, because it waits for the disk.
+
+## The same command again
+
+An agent that hears nothing repeats its command with the same key. That never sends a second message, also not after
+a restart or a crash (#0048), although the message would then have another date and so another hash.
+
+**Stored in the ledger, in the same record as the permit:**
+
+| What | Made from |
+|---|---|
+| The operation's ID | HMAC of the account, the agent and its key. Random without a key |
+| A mark of the content | HMAC of that ID and everything the agent gave: recipients, subject, text, message replied to |
+| When it was submitted | The date and time. Only shown to the agent |
+
+**The secret for both is a part of the ledger's file too,** in its first line. So the two can't disagree, there is one file to
+protect, and there is no moment with a new secret and old records. It is made once, by `SendLedger.create(folder:)`. If the file
+is missing, damaged or open to others, there is no secret and nothing is sent. Nothing makes a new one by itself.
+Without the secret, the marks tell nobody whether a guess of a message is right. **Don't give the file to anybody**, not even to look for a mistake.
+
+`PhotonMail.serving` reads both with `recall()` before the first request, so that no request waits for the disk. **If that fails, nothing
+is sent until PhotonMail is started again,** even if the file is readable later: this run's IDs come from another secret. The same happens if an older run of PhotonMail
+still has the ledger at that moment, so let that one end first.
+Reading writes nothing, so a full disk stops sending only until there is room.
+
+| The ledger knows, for this ID | The same message | Another message |
+|---|---|---|
+| Nothing, or older than 7 days of its time | New | New |
+| Only *not sent* | New. It needs a new approval, and counts again | Refused |
+| *Sent*, *unknown*, or a permit that is still open | Refused, with the first result | Refused |
+
+The ledger decides this itself, before the switch and the limits, so repeating isn't a hit. The list of submissions in memory starts with the same
+records and usually answers first.
+
+**What each crash leads to,** in the order in which sending reaches the disk:
+
+| The program ends | On the disk | The same command after the restart |
+|---|---|---|
+| Before the audit record `allowed`, also while the message waits | Nothing | New. Nobody got it |
+| After it, before the permit's record is complete | An `allowed` without a result | New. Nobody got it |
+| After the permit, before the final dot | An open permit | `unknown`. Nobody got it, but nobody can tell |
+| After the final dot, before the result is on the disk | An open permit | `unknown` |
+| After the result, before its audit record | The result | `sent`, `unknown`, or new if it wasn't sent |
+
+Limits of this:
+
+- A new ledger knows no commands. After replacing one, look into the audit log before agents go on.
+- An agent or account that gets another name has other IDs, so a repeated command is new.
+- A message that never got a permit isn't in the ledger. After a restart, its key can be used for anything.
 
 ## What counts
 
@@ -95,8 +144,13 @@ running. It never stays locked, because time goes on while PhotonMail runs.
 ## On the disk
 
 `ledger` in a folder of its own, mode 0700, with mode 0600. Each line has its length, its fields and a
-SHA-256 checksum that includes the line before. Names are hexadecimal. There are no addresses, subjects
-or text.
+SHA-256 checksum that includes the line before. Names are hexadecimal. There are no addresses, subjects,
+text, keys or tokens. The first line has the secret for operation IDs. The limits allow about 4,000 permits in the 7 days, or 5 MB
+with the longest names, and a file over 8 MB is refused.
+
+- **Two versions.** `photonmail-ledger-1` had no secret and no commands. It is still read, with all its counts, and written anew with a
+  new secret when it is first opened. Messages from before that are only recognized by their bytes. An older PhotonMail refuses a file
+  of version 2 as damaged.
 
 - **Locked.** The folder itself is locked, so a second process gets `inUse`.
 - **Written anew** when it is opened, after a failure and after 1,000 lines: first `ledger.new`, forced to
@@ -118,7 +172,7 @@ refuses if there is a file already. It is for the owner's setup. The program mus
 none, because deleting the file would then reset all limits.
 
 After damage or a deleted file, the owner stops PhotonMail, moves the damaged file away, and creates a new
-one. **That gives the whole budget again,** so the owner should look at the audit log first.
+one. **That gives the whole budget again, and forgets which commands were sent,** so the owner should look at the audit log first.
 
 ## What comes later
 

@@ -17,7 +17,7 @@ limits and the stop switch. `Sources/PhotonMail/Sending` calls it (#0045).
 
 - **One attempt.** After step 4 begins, the message is gone from the outbox, whatever happened. A refused
   one never waits for a better moment.
-- **An unknown one is never sent again automatically.** The ledger refuses the same bytes for 7 days.
+- **An unknown one is never sent again automatically.** The ledger refuses the same bytes, and the same command, for 7 days.
 - **A role without approval** needs its list of recipients. It must need none at both ends: if the role
   needs one by the time of sending, the message is dropped. If it stops needing one, a waiting message
   still waits.
@@ -65,7 +65,8 @@ taken once, so a second connection can't send it again.
 
 - **Submitting.** The worker of the account takes `submit_message` and `submit_reply` from the hand-off, so no request waits.
   It looks up the message that a reply answers, and makes the stamp: `Message-ID` and boundary from a hash of the operation's
-  ID, and the time of the first try, which `Submissions` keeps. So a repeated command finds the first message.
+  ID, and the time of the first try. A repeated command finds the first message in `Submissions`, which starts with what the
+  ledger knows. If it isn't there, the ledger refuses it ([SEND-LEDGER.md](SEND-LEDGER.md)).
 - **Sending.** `Sender` is one task for the service. It sends one message at a time for each account, the oldest first. It
   opens the connection before it calls `send`. If that fails, or takes 30 seconds, it tries again after 10 seconds, then 20,
   40, 80 and 120, until the message expires.
@@ -94,8 +95,8 @@ memory again. Times are measured with the ledger's clock, which nobody can set.
 - Never call it from an HTTP handler, because it waits for the disk.
 - `authorize` must say what the token may do **now**, and answer at once. It is asked at each step.
 - The sender's address (`From`) must come from the account's configuration. The outbox doesn't check it.
-- Make the `MessageStamp` from the operation's ID, so that a repeated request gives the same bytes and is
-  recognized.
+- Give each `Submission` its command, with an ID and a mark made with the ledger's secret. That is how a repeated
+  command is recognized. Make the `MessageStamp` from the operation's ID too.
 - Open the connection first, then call `send`. Otherwise an unreachable server uses up the approval.
 - Call `removeExpired()` now and then. The agents hear of it through `report`.
 - A request over a limit counts towards the stop switch when it is submitted too.

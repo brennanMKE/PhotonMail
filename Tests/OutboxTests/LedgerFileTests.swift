@@ -448,7 +448,8 @@ import Testing
         let agent = [UInt8](repeating: 0x61, count: 128)
         var checksum = LedgerText.Checksum()
         let permit = LedgerText.line(
-            .permit(.init(id: 1 << 56, time: 1 << 56, wall: 1 << 56, count: 500, digest: digest(1), agent: agent, account: agent)),
+            .permit(.init(id: 1 << 56, time: 1 << 56, wall: 1 << 56, count: 500, digest: digest(1), agent: agent, account: agent,
+                          operation: .init(id: digest(1).words, content: digest(1).words, submitted: 1 << 56))),
             after: &checksum)
         let end = LedgerText.line(.end(id: 1 << 56, time: 1 << 56, .notSent), after: &checksum)
         #expect(permit.count < LedgerText.lineLimit)

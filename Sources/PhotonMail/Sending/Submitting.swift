@@ -8,12 +8,15 @@ import Policy
 package struct SendingDesk: Sendable {
     let outbox: MessageOutbox
     let submissions: Submissions
+    /// The ledger's. `nil` if it couldn't be read when PhotonMail started. Then nothing is sent until it is started
+    /// again, because operation IDs of this run mean nothing to the ledger.
+    let secret: OperationSecret?
 }
 
 /// Taking messages for the outbox. For every one, in this order:
 ///
 /// 1. Find the agent's role, as it is now, and refuse what can be refused at once.
-/// 2. If the same command came before, answer with what became of that message.
+/// 2. If the same command came before, also in an earlier run, answer with what became of that message.
 /// 3. For a reply, look up the message that it answers, which the role must be able to read. Its thread and its
 ///    people come from there, never from the agent.
 /// 4. Hand it to the outbox, which decides, writes the audit record and keeps the message.
@@ -29,17 +32,25 @@ extension ReadingWorker {
             guard let role else { throw Refusal.otherAccount }
             guard role.actions.contains(.send) else { throw Refusal.actionNotGranted(.send) }
             guard let sending else { throw ReadingProblem.cannotSend }
+            guard let secret = sending.secret else { throw ReadingProblem.noSecret }
             let seconds = now()
-            switch sending.submissions.start(id, of: agent.id, in: account, request.fingerprint, at: seconds) {
+            let operation = secret.submitted(request, as: id, at: seconds)
+            switch sending.submissions.start(operation, of: agent.id, in: account) {
             case .new: break
             case .earlier(let report): return report
             case .otherMessage: throw ReadingProblem.keyReused
             }
             do {
                 let view = MessageView(role: role, account: account, now: seconds)
-                let submission = try await submission(request, id, agent, view, sending.submissions)
+                let submission = try await submission(request, operation, agent, view, sending.submissions)
                 let outboxID: OutboxID
-                do { outboxID = try await sending.outbox.submit(submission).id } catch { throw SubmissionRefusal(reason: error) }
+                do {
+                    outboxID = try await sending.outbox.submit(submission).id
+                } catch .ledger(.repeated(let outcome, let submitted)) {
+                    // The list above forgot it before the ledger did.
+                    sending.submissions.remove(id)
+                    return SubmissionReport(id: id, state: outcome == .sent ? .sent : .unknown, submitted: submitted)
+                } catch { throw SubmissionRefusal(reason: error) }
                 guard let report = sending.submissions.accept(id, as: outboxID) else { throw ReadingProblem.noRecord }
                 return report
             } catch {
@@ -61,8 +72,9 @@ extension ReadingWorker {
     }
 
     private func submission(
-        _ request: SubmissionRequest, _ id: OperationID, _ agent: Agent, _ view: MessageView, _ submissions: Submissions
+        _ request: SubmissionRequest, _ operation: SubmittedOperation, _ agent: Agent, _ view: MessageView, _ submissions: Submissions
     ) async throws -> Submission {
+        let id = OperationID(words: operation.id)
         var composition = Composition.new
         var subject = AuditRecord.Subject.account
         var thread: ReplyThread?
@@ -80,7 +92,7 @@ extension ReadingWorker {
         return Submission(
             submitter: Submitter(agent: try .init(agent.id.name), tokenID: agent.tokenID, account: account),
             message: request.message(from: sender, thread: thread), composition: composition, subject: subject,
-            stamp: try MessageStamp(for: id, at: view.now, from: sender)
+            stamp: try MessageStamp(for: id, at: view.now, from: sender), operation: operation
         ) { submissions.note($0, of: id) }
     }
 
@@ -110,7 +122,7 @@ extension ReadingWorker {
 
     /// The same for one that is another agent's.
     private static var noSuchSubmission: MailWorkError {
-        .refused("You have no such submission. PhotonMail forgets them after a while, and when it is started again.")
+        .refused("You have no such submission. PhotonMail forgets them after a while. When it is started again, it only knows those that were sent or may have been.")
     }
 }
 
@@ -120,15 +132,23 @@ private struct SubmissionRefusal: Error {
 
     /// The reason is for the owner. An agent only hears what its own role and message explain.
     func workError(for role: Role?) -> MailWorkError {
-        if case .role(let refusal) = reason { return ReadingProblem(refusal).changeError(for: role) }
-        return .refused("PhotonMail didn't accept this message, and it won't be sent. Don't try again now. Tell the user: the owner can see "
-            + "the reason in the audit log.")
+        switch reason {
+        case .role(let refusal): ReadingProblem(refusal).changeError(for: role)
+        // Only about the agent's own key.
+        case .ledger(.keyReused): ReadingProblem.keyReused.changeError(for: role)
+        default: .refused(Self.text)
+        }
     }
+
+    static let text = "PhotonMail didn't accept this message, and it won't be sent. Don't try again now. Tell the user: the owner can see "
+        + "the reason in the audit log."
 }
 
 extension ReadingProblem {
     fileprivate static let cannotSend = ReadingProblem(
         result: .failed(.mailServerUnavailable), answer: .notChanged("This account can't send mail."))
+    /// As the outbox says it if the ledger fails later.
+    fileprivate static let noSecret = ReadingProblem(result: .refused(.ledgerUnavailable), answer: .notChanged(SubmissionRefusal.text))
     fileprivate static let keyReused = ReadingProblem(
         result: .refused(.alreadyTried), answer: .notChanged("This key was used for another message."))
 }

@@ -42,13 +42,16 @@ package struct Submission: Sendable {
     /// Make it from the operation's ID, so that a repeated command gives the same bytes. The ledger then
     /// refuses to send them twice.
     package let stamp: MessageStamp
+    /// The command that it came with. The ledger lets each send once.
+    package let operation: SubmittedOperation
     /// Hears what becomes of the message, once the outbox has taken it. Called without a lock, by whichever task
     /// caused it, so it must return at once and must not call the outbox.
     package let report: @Sendable (Progress) -> Void
 
     package init(
         submitter: Submitter, message: OutgoingMessage, contents: [ByteBuffer] = [], composition: Composition = .new,
-        subject: AuditRecord.Subject = .account, stamp: MessageStamp, report: @escaping @Sendable (Progress) -> Void = { _ in }
+        subject: AuditRecord.Subject = .account, stamp: MessageStamp, operation: SubmittedOperation,
+        report: @escaping @Sendable (Progress) -> Void = { _ in }
     ) {
         self.submitter = submitter
         self.message = message
@@ -56,6 +59,7 @@ package struct Submission: Sendable {
         self.composition = composition
         self.subject = subject
         self.stamp = stamp
+        self.operation = operation
         self.report = report
     }
 }
@@ -126,7 +130,7 @@ package enum OutboxRefusal: Error, Sendable, Equatable {
     /// Our own reader doesn't find in the bytes what was asked for.
     case unreadable
     case tooManyWaiting
-    /// The same bytes for the same recipients are in the outbox.
+    /// The same bytes for the same recipients, or a message of the same command, are in the outbox.
     case alreadyWaiting
     /// A limit, the stop switch, or trouble with the ledger.
     case ledger(SendRefusal)
@@ -140,7 +144,7 @@ extension OutboxRefusal {
         switch self {
         case .notFound: .notFound
         case .notApproved, .approvalNowNeeded, .otherMessage: .notApproved
-        case .alreadyUsed, .alreadyWaiting, .ledger(.alreadyTried): .alreadyTried
+        case .alreadyUsed, .alreadyWaiting, .ledger(.alreadyTried), .ledger(.repeated), .ledger(.keyReused): .alreadyTried
         case .expired: .expired
         case .cancelled: .cancelled
         case .notAuthorized: .tokenRevoked

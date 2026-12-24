@@ -257,7 +257,7 @@ import Testing
         try await world.run { outbox, _ in
             var message = makeSubmission().message
             message.thread = ReplyThread(parent: try MessageID("<parent@example.com>"))
-            let error = await outbox.refusalOfSubmitting(Submission(submitter: try makeSubmitter(), message: message, stamp: try makeStamp(1)))
+            let error = await outbox.refusalOfSubmitting(Submission(submitter: try makeSubmitter(), message: message, stamp: try makeStamp(1), operation: makeOperation()))
             #expect(error == .threadWithoutReply)
         }
     }
@@ -614,7 +614,8 @@ import Testing
             for agent in ["support", "exempt"] {
                 let submission = Submission(
                     submitter: try makeSubmitter(agent),
-                    message: OutgoingMessage(from: try mailbox("ann@example.com"), bcc: many, subject: "Hi", text: "Hi"), stamp: try makeStamp(1))
+                    message: OutgoingMessage(from: try mailbox("ann@example.com"), bcc: many, subject: "Hi", text: "Hi"), stamp: try makeStamp(1),
+                    operation: makeOperation())
                 let error = await outbox.refusalOfSubmitting(submission)
                 #expect(error == .role(.tooManyRecipients(limit: 10)))
             }

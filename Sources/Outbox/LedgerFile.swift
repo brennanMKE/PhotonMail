@@ -110,8 +110,26 @@ struct LedgerFile: ~Copyable {
         let reading = clock.read()
         let empty = LedgerState(start: .init(
             ledger: RandomID.bytes(), generation: 0, nextID: 1, time: 0, boot: reading.boot, elapsed: max(0, reading.elapsed),
-            lineCount: 0))
+            lineCount: 0, secret: .random()))
         try writeNew(empty, ending: [])
+    }
+
+    /// What the run before left behind. For the start of the program, before anything else is asked for.
+    ///
+    /// It writes nothing, so it works with a full disk too. Only a file of the first version has to be written
+    /// anew, because it has no secret yet.
+    mutating func recall() throws(LedgerError) -> LedgerMemory {
+        if state == nil {
+            let (read, lineCount) = try readState()
+            if let secret = read.start.secret {
+                // So that no other ledger is taken later, because its secret would be another.
+                if written == nil { written = Position(ledger: read.start.ledger, generation: read.start.generation, lineCount: lineCount) }
+                return LedgerMemory(secret: secret, sends: read.sends)
+            }
+            try load()
+        }
+        guard let state, let secret = state.start.secret else { throw .missing }
+        return LedgerMemory(secret: secret, sends: state.sends)
     }
 
     /// Reads the ledger if that is needed, and writes down what is still waiting for it.
@@ -156,7 +174,7 @@ struct LedgerFile: ~Copyable {
         let id = state.nextID
         let permit = LedgerRecord.Permit(
             id: id, time: now, wall: max(0, reading.wall), count: Int64(request.recipients.count), digest: request.digest,
-            agent: Array(request.agent.text.utf8), account: Array(request.account.description.utf8))
+            agent: Array(request.agent.text.utf8), account: Array(request.account.description.utf8), operation: request.operation)
         do throws(LedgerError) {
             try add([.permit(permit)])
         } catch {
@@ -221,7 +239,8 @@ struct LedgerFile: ~Copyable {
 
     // MARK: Reading
 
-    private mutating func load() throws(LedgerError) {
+    /// The state and the number of lines of the file as it is now.
+    private mutating func readState() throws(LedgerError) -> (LedgerState, Int) {
         try openFolder()
         let bytes = try readFile()
         let state = try Self.read(bytes)
@@ -229,6 +248,11 @@ struct LedgerFile: ~Copyable {
             guard state.0.start.ledger == written.ledger,
                   (state.0.start.generation, state.1) >= (written.generation, written.lineCount) else { throw .olderCopy }
         }
+        return state
+    }
+
+    private mutating func load() throws(LedgerError) {
+        let state = try readState()
         // Whoever held the others is gone.
         let abandoned = state.0.entries.lazy.filter { $0.outcome == nil }.map(\.permit.id)
             .filter { [held, ends] in !held.contains($0) && ends[$0] == nil }
@@ -313,7 +337,9 @@ struct LedgerFile: ~Copyable {
     /// Until the rename the old file is untouched, and after it both have the same counts.
     private mutating func writeNew(_ old: LedgerState, ending: Set<Int64>) throws(LedgerError) {
         giveUp()
-        let (start, records) = old.snapshot(at: clock.read(), ending: ending)
+        var (start, records) = old.snapshot(at: clock.read(), ending: ending)
+        // Only for a file of the first version. Nobody has seen this secret until the file is on the disk.
+        start.secret = start.secret ?? .random()
         var next = LedgerState(start: start)
         var newChecksum = LedgerText.Checksum()
         var bytes = LedgerText.line(.start(start), after: &newChecksum)

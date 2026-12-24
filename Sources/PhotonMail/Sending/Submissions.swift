@@ -57,14 +57,16 @@ package struct SubmissionList: Sendable, Equatable {
     package let omitted: Int
 }
 
-/// What became of the messages that agents submitted. In memory, like the outbox.
+/// What became of the messages that agents submitted. In memory, like the outbox. A new one starts with what the
+/// ledger remembers: the messages that were sent, or may have been.
 ///
 /// It holds no part of a message. Each entry belongs to one agent and one account, and every function that
 /// answers an agent takes both.
 ///
 /// **What is kept:** a message that was sent, or may have been, for seven days. That is as long as the ledger
-/// refuses it, so a repeated command finds it here instead of making a message with another date. There are few,
-/// because the ledger allows 500 recipients in a day. Of the others, only the last 100 of each agent.
+/// refuses it, so a repeated command gets its first result here. There are few, because the ledger allows 500
+/// recipients in a day. Of the others, only the last 100 of each agent. Forgetting one never leads to a second
+/// message: the ledger decides that.
 final class Submissions: Sendable {
     static let lifetime = Duration.seconds(7 * 24 * 60 * 60)
     static let unsentPerAgent = 100
@@ -94,7 +96,8 @@ final class Submissions: Sendable {
     private struct Entry {
         let agent: AgentID
         let account: Policy.AccountName
-        let fingerprint: SIMD8<UInt32>
+        /// `content` of the ``SubmittedOperation``.
+        let content: SIMD8<UInt32>
         let submitted: Int64
         /// Counts up.
         let number: Int
@@ -122,21 +125,35 @@ final class Submissions: Sendable {
     /// Something has changed. One is enough for any number of changes.
     let changes = BoundedAsyncQueue<Void>(capacity: 1)
 
-    init(time: @escaping @Sendable () -> Duration) { self.time = time }
+    /// - Parameter sends: from the ledger.
+    init(remembering sends: [LedgerMemory.Send] = [], time: @escaping @Sendable () -> Duration) {
+        self.time = time
+        let now = time()
+        state.withLock { state in
+            for send in sends {
+                guard let account = try? Policy.AccountName(send.account) else { continue }
+                state.lastNumber += 1
+                state.entries[OperationID(words: send.operation.id)] = Entry(
+                    agent: AgentID(send.agent), account: account, content: send.operation.content, submitted: send.operation.submitted,
+                    number: state.lastNumber, state: send.isCertain ? .sent : .unknown, ended: now)
+            }
+        }
+    }
 
     // MARK: Called by an account's worker
 
     /// Call it before the outbox gets the message, and then ``accept(_:as:)`` or ``remove(_:)``.
-    func start(_ id: OperationID, of agent: AgentID, in account: Policy.AccountName, _ fingerprint: SIMD8<UInt32>, at seconds: Int64) -> Start {
+    func start(_ operation: SubmittedOperation, of agent: AgentID, in account: Policy.AccountName) -> Start {
         let now = time()
+        let id = OperationID(words: operation.id)
         return state.withLock { state in
             // As an ID is an HMAC of the agent and the account, it is never another agent's.
             state.entries = state.entries.filter { $0.value.ended.map { now - $0 < Self.lifetime } ?? true }
             if let entry = state.entries[id] {
-                return entry.fingerprint == fingerprint && entry.agent == agent && entry.account == account ? .earlier(entry.report(id)) : .otherMessage
+                return entry.content == operation.content && entry.agent == agent && entry.account == account ? .earlier(entry.report(id)) : .otherMessage
             }
             state.lastNumber += 1
-            state.entries[id] = Entry(agent: agent, account: account, fingerprint: fingerprint, submitted: seconds, number: state.lastNumber)
+            state.entries[id] = Entry(agent: agent, account: account, content: operation.content, submitted: operation.submitted, number: state.lastNumber)
             return .new
         }
     }

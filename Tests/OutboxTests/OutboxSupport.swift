@@ -166,14 +166,14 @@ func makeStamp(_ number: Int) throws -> MessageStamp {
 func makeSubmission(
     _ number: Int = 1, to: [String] = ["bob@example.com"], cc: [String] = [], bcc: [String] = [], text: String = "Hello",
     from agent: String = "support", composition: Composition = .new,
-    report: @escaping @Sendable (Progress) -> Void = { _ in }
+    operation: SubmittedOperation = makeOperation(), stamp: Int? = nil, report: @escaping @Sendable (Progress) -> Void = { _ in }
 ) -> Submission {
     Submission(
         submitter: try! makeSubmitter(agent),
         message: OutgoingMessage(
             from: try! mailbox("ann@example.com", name: "Ann"), to: to.map { try! mailbox($0) }, cc: cc.map { try! mailbox($0) },
             bcc: bcc.map { try! mailbox($0) }, subject: "Message \(number)", text: text),
-        composition: composition, stamp: try! makeStamp(number), report: report)
+        composition: composition, stamp: try! makeStamp(stamp ?? number), operation: operation, report: report)
 }
 
 /// An outbox with a real ledger on a test disk, and everything else in memory. The agent `support` has a

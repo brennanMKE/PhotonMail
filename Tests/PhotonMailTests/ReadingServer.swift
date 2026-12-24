@@ -75,7 +75,7 @@ struct ReadingServer: Sendable {
     let server: Server<InMemoryListener, MailServer.MiddlewareHandler>
 
     /// - Parameter sending: `nil` if the accounts can't send. The ledger must be there then.
-    private init(_ mailbox: FakeMailbox, _ role: Role?, _ logFolder: String, _ sending: SendingWorld?) throws {
+    private init(_ mailbox: FakeMailbox, _ role: Role?, _ logFolder: String, _ sending: SendingWorld?, now: Int64) async throws {
         (self.mailbox, self.logFolder) = (mailbox, logFolder)
         roles = ReadingFixture.Roles(role.map { [alice.id: $0] } ?? [:])
         authorization = try Self.issue(tokens, to: alice)
@@ -85,10 +85,10 @@ struct ReadingServer: Sendable {
                 mailbox: IMAP.Mailbox(connector: mailbox, clock: clock) { try Credentials(user: "ann@example.com", password: "secret") }, sender: sender,
                 sending: sending?.account)
         }
-        let (mail, service, background) = try PhotonMail.serving(
+        let (mail, service, background) = try await PhotonMail.serving(
             [try AccountName("work"): open(), try AccountName("home"): open()], log: AuditLog(folder: logFolder),
             ledger: sending.map { _ in SendLedger(folder: logFolder + "/ledger") }, tokens: tokens, clock: clock,
-            sending: sending?.settings ?? SendingSettings(), now: { testNow }
+            sending: sending?.settings ?? SendingSettings(), now: { now }
         ) { [roles] agent, account in roles[agent].flatMap { $0.account == account ? $0 : nil } }
         (self.service, self.background) = (service, background)
         server = Server(listeners: [listener], protocols: [HTTP1()], handler: MailServer.MiddlewareHandler(mail: mail))
@@ -101,20 +101,19 @@ struct ReadingServer: Sendable {
     }
     func issueToken(to agent: Agent) throws -> String { try Self.issue(tokens, to: agent) }
 
-    /// - Parameter stopping: called while the server shuts down.
+    /// - Parameters:
+    ///   - folder: used and left as it is, for a program that starts again. Without it, there is a new one, with a ledger.
+    ///   - stopping: called while the server shuts down.
     static func run(
-        _ folders: [String: [FakeMail]], role: Role?, sending: SendingWorld? = nil, stopping: (ReadingServer) async throws -> Void = { _ in },
+        _ folders: [String: [FakeMail]], role: Role?, sending: SendingWorld? = nil, in folder: String? = nil, now: Int64 = testNow,
+        stopping: (ReadingServer) async throws -> Void = { _ in },
         _ body: (ReadingServer) async throws -> Void
     ) async throws {
-        let path = FileManager.default.temporaryDirectory.path + "/http-\(UUID().uuidString)"
-        try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-        defer { try? FileManager.default.removeItem(atPath: path) }
+        let path = try folder ?? makeFolder()
+        defer { if folder == nil { try? FileManager.default.removeItem(atPath: path) } }
         let mailbox = FakeMailbox(folders)
-        if sending != nil {
-            try FileManager.default.createDirectory(atPath: path + "/ledger", withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-            try await SendLedger.create(folder: path + "/ledger")
-        }
-        let mail = try ReadingServer(mailbox, role, path, sending)
+        if sending != nil, folder == nil { try await makeLedger(in: path) }
+        let mail = try await ReadingServer(mailbox, role, path, sending, now: now)
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask { await mailbox.run() }
             if let sending { group.addTask { await sending.server.run() } }
@@ -133,6 +132,18 @@ struct ReadingServer: Sendable {
                 try await group.waitForAll()
             }
         }
+    }
+
+    static func makeFolder() throws -> String {
+        let path = FileManager.default.temporaryDirectory.path + "/http-\(UUID().uuidString)"
+        try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        return path
+    }
+
+    /// Plays the owner's setup.
+    static func makeLedger(in path: String) async throws {
+        try FileManager.default.createDirectory(atPath: path + "/ledger", withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        try await SendLedger.create(folder: path + "/ledger")
     }
 
     /// The audit log so far.

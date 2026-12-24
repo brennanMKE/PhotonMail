@@ -76,6 +76,7 @@ package final class MessageOutbox: Sendable {
     private struct Entry: Sendable {
         let submitter: Submitter
         let subject: AuditRecord.Subject
+        let operation: SubmittedOperation
         let request: SendRequest
         let message: FinalMessage
         let preview: MessagePreview
@@ -177,15 +178,17 @@ package final class MessageOutbox: Sendable {
             message, composition: submission.composition, hasHiddenCharacters: writer.textHasInvisibleCharacters)
 
         // So that the owner isn't asked about a message that can't go out. It is checked again at the end.
-        let permitRequest = try permitRequest(for: message, submission.submitter, authority)
+        let permitRequest = try permitRequest(for: message, submission.operation, submission.submitter, authority)
         if let refusal = await ledger.refusal(of: permitRequest) { throw .ledger(refusal) }
         try await record(.submit(to: message.recipients), .allowed, submission.submitter, submission.subject, message.digest)
 
         let entry = Entry(
-            submitter: submission.submitter, subject: submission.subject, request: request, message: message, preview: preview,
-            report: submission.report, status: approval == .never ? .ready : .waitingForApproval, since: now)
+            submitter: submission.submitter, subject: submission.subject, operation: submission.operation, request: request, message: message,
+            preview: preview, report: submission.report, status: approval == .never ? .ready : .waitingForApproval, since: now)
         let isNew = state.withLock { state in
-            guard !state.entries.values.contains(where: { $0.message.digest == message.digest }) else { return false }
+            guard !state.entries.values.contains(where: {
+                $0.message.digest == message.digest || $0.operation.id == submission.operation.id
+            }) else { return false }
             state.entries[id] = entry
             return true
         }
@@ -398,7 +401,7 @@ package final class MessageOutbox: Sendable {
         if let reason = reasonToHold(id, entry) { throw reason }
         let (authority, _) = try decide(entry.submitter, entry.request)
         try await record(action, .allowed, entry.submitter, entry.subject, entry.message.digest)
-        let permit = try await ledgerPermit(try permitRequest(for: entry.message, entry.submitter, authority))
+        let permit = try await ledgerPermit(try permitRequest(for: entry.message, entry.operation, entry.submitter, authority))
         // Both calls waited for the disk. What changed since then counts too.
         if let reason = reasonToHold(id, entry) {
             try? await permit.finish(.notSent)
@@ -437,12 +440,12 @@ package final class MessageOutbox: Sendable {
     }
 
     private func permitRequest(
-        for message: FinalMessage, _ submitter: Submitter, _ authority: SendAuthority
+        for message: FinalMessage, _ operation: SubmittedOperation, _ submitter: Submitter, _ authority: SendAuthority
     ) throws(OutboxRefusal) -> PermitRequest {
         guard let limits = authority.role.sending else { throw .role(.actionNotGranted(.send)) }
         return PermitRequest(
             agent: submitter.agent, account: submitter.account, digest: message.digest, recipients: message.recipients,
-            limits: limits, accountLimit: authority.accountLimit)
+            limits: limits, accountLimit: authority.accountLimit, operation: operation)
     }
 
     /// Milliseconds, 0 or less if it has expired. If the clock went back, nothing is certain, so it has.

@@ -34,8 +34,9 @@ enum MCPTool: Equatable, CaseIterable {
     /// REST has a header for this.
     private static let key = ReadingForm.Field(
         name: "idempotencyKey", kind: .key,
-        about: "A new text of your choice for each change. If you lose the connection before the result, call again with the same key and "
-            + "arguments: you get the first result, and nothing is changed twice. Works for up to 15 minutes, unless PhotonMail restarts.")
+        about: "A new text of your choice for each change. Always give one to submit a message. If you lose the connection before the "
+            + "result, call again with the same key and arguments: you get the first result, and nothing is changed twice. Works for up to 15 "
+            + "minutes, unless PhotonMail restarts. For a message that was sent, or may have been, it works for at least 7 days, also after a restart.")
 
     /// The arguments besides those of the command itself.
     private static func extraFields(for form: ReadingForm) -> [ReadingForm.Field] { form.hints.isReadOnly ? [account] : [account, key] }

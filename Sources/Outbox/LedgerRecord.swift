@@ -14,6 +14,8 @@ enum LedgerRecord: Sendable, Hashable {
         var elapsed: Int64
         /// How many lines after this one were written together with it.
         var lineCount: Int64
+        /// Made with the ledger and never changed. `nil` only in a file of the first version.
+        var secret: LedgerSecret?
     }
 
     struct Permit: Sendable, Hashable {
@@ -25,6 +27,8 @@ enum LedgerRecord: Sendable, Hashable {
         var digest: MessageDigest
         var agent: [UInt8]
         var account: [UInt8]
+        /// `nil` only for a permit from a file of the first version.
+        var operation: SubmittedOperation?
     }
 
     case start(Start)
@@ -49,7 +53,9 @@ enum LedgerText {
 
     /// Longer than any line can get.
     static let lineLimit = 1024
-    private static let version = "photonmail-ledger-1"
+    private static let version = "photonmail-ledger-2"
+    /// Had no secret and no operations. It can still be read, and the next file is one of the new version.
+    private static let firstVersion = "photonmail-ledger-1"
     private static let checksumLength = 64
     /// The length and the space after it.
     private static let prefixLength = 5
@@ -59,11 +65,12 @@ enum LedgerText {
     static func line(_ record: LedgerRecord, after checksum: inout Checksum) -> [UInt8] {
         let fields: [String] = switch record {
         case .start(let start):
-            [version, hex(start.ledger), "\(start.generation)", "\(start.nextID)", "\(start.time)", hex(start.boot),
-             "\(start.elapsed)", "\(start.lineCount)"]
+            [start.secret == nil ? firstVersion : version, hex(start.ledger), "\(start.generation)", "\(start.nextID)", "\(start.time)",
+             hex(start.boot), "\(start.elapsed)", "\(start.lineCount)"] + (start.secret.map { [SHA256.hex($0.reveal())] } ?? [])
         case .permit(let permit):
             ["permit", "\(permit.id)", "\(permit.time)", "\(max(0, permit.wall))", "\(permit.count)",
              SHA256.hex(permit.digest.words), hex(permit.agent), hex(permit.account)]
+                + (permit.operation.map { [SHA256.hex($0.id), SHA256.hex($0.content), "\(max(0, $0.submitted))"] } ?? [])
         case .end(let id, let time, let outcome): ["end", "\(id)", "\(time)", outcome.rawValue]
         case .hit(let time): ["hit", "\(time)"]
         case .stop(let time, let reason): ["stop", "\(time)", reason.rawValue]
@@ -123,18 +130,30 @@ enum LedgerText {
         }
         guard let name = fields.first.map({ String(decoding: $0, as: UTF8.self) }) else { return nil }
         switch (name, fields.count) {
-        case (version, 8):
+        case (firstVersion, 8), (version, 9):
             guard let ledger = bytes(hex: fields[1]), let generation = number(2), let nextID = number(3), let time = number(4),
                   let boot = bytes(hex: fields[5]), let elapsed = number(6), let lineCount = number(7) else { return nil }
+            var secret: LedgerSecret?
+            if name == version {
+                guard let words = SHA256.words(hex: fields[8]) else { return nil }
+                secret = LedgerSecret(words)
+            }
             return .start(.init(
                 ledger: ledger, generation: generation, nextID: nextID, time: time, boot: boot, elapsed: elapsed,
-                lineCount: lineCount))
-        case ("permit", 8):
+                lineCount: lineCount, secret: secret))
+        case ("permit", 8), ("permit", 11):
             guard let id = number(1), let time = number(2), let wall = number(3), let count = number(4),
                   let digest = SHA256.words(hex: fields[5]), let agent = bytes(hex: fields[6]),
                   let account = bytes(hex: fields[7]) else { return nil }
+            var operation: SubmittedOperation?
+            if fields.count > 8 {
+                guard let id = SHA256.words(hex: fields[8]), let content = SHA256.words(hex: fields[9]), let submitted = number(10)
+                else { return nil }
+                operation = SubmittedOperation(id: id, content: content, submitted: submitted)
+            }
             return .permit(.init(
-                id: id, time: time, wall: wall, count: count, digest: MessageDigest(digest), agent: agent, account: account))
+                id: id, time: time, wall: wall, count: count, digest: MessageDigest(digest), agent: agent, account: account,
+                operation: operation))
         case ("end", 4):
             guard let id = number(1), let time = number(2),
                   let outcome = SendOutcome(rawValue: String(decoding: fields[3], as: UTF8.self)) else { return nil }

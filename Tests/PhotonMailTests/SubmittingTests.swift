@@ -529,13 +529,12 @@ private func detail(_ outcome: Response) throws -> String { try #require(try out
     private let time = Time()
     private let submissions: Submissions
     private let account = try! AccountName("work")
-    private let print = SIMD8<UInt32>(repeating: 1)
 
     init() { submissions = Submissions { [time] in time.now.withLock { $0 } } }
 
     private func add(_ ending: Outbox.Progress.Ending?, of agent: AgentID = alice.id) -> OperationID {
         let id = OperationID.random()
-        #expect(submissions.start(id, of: agent, in: account, print, at: 0) == .new)
+        #expect(submissions.start(.init(id: id.words, content: .one, submitted: 0), of: agent, in: account) == .new)
         if let ending { submissions.note(.ended(ending), of: id) }
         return id
     }

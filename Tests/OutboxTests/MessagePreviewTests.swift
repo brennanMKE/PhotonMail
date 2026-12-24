@@ -169,7 +169,7 @@ import Testing
         try await world.run { outbox, _ in
             for contents in [[], [ByteBuffer(bytes: [1, 2])], [ByteBuffer(bytes: [1, 2, 3, 4])]] {
                 let error = await outbox.refusalOfSubmitting(
-                    Submission(submitter: try makeSubmitter(), message: message, contents: contents, stamp: try makeStamp(1)))
+                    Submission(submitter: try makeSubmitter(), message: message, contents: contents, stamp: try makeStamp(1), operation: makeOperation()))
                 #expect(error == .message(.attachmentSizeMismatch(index: 0)))
             }
         }

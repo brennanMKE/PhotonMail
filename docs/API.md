@@ -81,7 +81,7 @@ now if that is known, and sometimes a `note`.
 - **Use a key,** and repeating is safe if you lose the connection to PhotonMail: with the same key and arguments you get
   the first result, and nothing is changed twice. In REST it is the header `Idempotency-Key`, and in MCP the
   argument `idempotencyKey`. It is the same key in both. PhotonMail remembers it for up to 15 minutes, for your last 64
-  results in an account at most, and not after a restart.
+  results in an account at most, and not after a restart. Messages to send are remembered longer: see below.
   A change that was refused or not done is tried again.
 - **A change goes on when you leave.** Only reads are stopped.
 - **`set_flag`** sets the flag if `on` is true, and removes it if false. `flag` is `seen`, `flagged`, `answered` or a
@@ -118,15 +118,19 @@ now if that is known, and sometimes a `note`.
   `submission_status`.
 - **`submission`** is the ID of the operation that submitted it. Without it, `submission_status` gives your last 100 in the
   account, newest first, and `omitted` if there are more. Another agent's looks like one that doesn't exist.
-- **They are kept in memory.** After a restart, waiting messages are gone without being sent, and so are all states. Those
-  that were sent, or may have been, are kept for 7 days, and of the others your last 100.
+- **Messages that were sent, or may have been, are remembered for at least 7 days,** also after a restart. Of the others, your last
+  100 are kept, and none after a restart. Messages that were waiting are gone then, without being sent.
 - **`cancel_submission`** gives the state afterwards. While the message is `sending`, it is held back only if the mail server
   doesn't have it yet: ask again.
 - **The sender** is always the account's own address, so `from` is refused. Text is plain, without attachments.
 - **A reply** needs a message that you can read. PhotonMail takes the thread from it, and checks the role's rules for replies
   with it. It adds nobody: give every address. If the message has no proper `Message-ID`, the reply isn't part of its thread.
-- **Use a key here above all.** With the same key and arguments, a message is never submitted twice, for as long as its state is
-  kept. That doesn't hold after a restart: look in Sent, or ask the user, before you submit it again.
+- **Always send a key with `submit_message` and `submit_reply`.** If you hear nothing, repeat the command with the same key and
+  arguments. A message that was sent, or may have been, is never sent again that way for at least 7 days, even if PhotonMail
+  crashed or was restarted: you get its state, `sent` or `unknown`. After a restart, one that surely wasn't sent is submitted anew.
+  Without a restart you get the first result, also if it was `not_sent` or `expired`: use a new key to try again. The same key with another
+  message is refused.
+- **Without a key, every command is a new message.** Don't repeat one: ask `submission_status`, or the user.
 - **Refusals** say what your role doesn't allow. For everything else, such as a limit or the stop switch, you are only told that
   the message wasn't accepted. The reason is in the audit log, for the owner.
 

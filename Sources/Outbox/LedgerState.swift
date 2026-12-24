@@ -56,6 +56,7 @@ struct LedgerState: Sendable, Equatable {
         case .start: return false
         case .permit(let permit):
             guard isInOrder(permit.time), (1...Int64(SendLimits.ceiling)).contains(permit.count),
+                  start.secret != nil || permit.operation == nil,
                   isSnapshot ? permit.id < nextID && permit.id > entries.last?.permit.id ?? -1 : permit.id == nextID
             else { return false }
             entries.append(Entry(permit: permit, outcome: nil, time: permit.time))
@@ -120,6 +121,8 @@ struct LedgerState: Sendable, Equatable {
     // MARK: Decisions
 
     func refusal(of request: PermitRequest, at now: Int64) -> SendRefusal? {
+        // First, because it says what became of the message, whatever else holds now.
+        if let refusal = repetition(of: request.operation) { return refusal }
         if stop != nil { return .stopped }
         let count = request.recipients.count
         guard count > 0 else { return .noRecipients }
@@ -150,6 +153,24 @@ struct LedgerState: Sendable, Equatable {
         if agentDay > request.limits.recipientsPerDay { return .overLimit(.agentDay) }
         if agentHour > request.limits.recipientsPerHour { return .overLimit(.agentHour) }
         return nil
+    }
+
+    /// Why the same command may not send again. `nil` if it is new, or if it is certain that nobody got its message.
+    private func repetition(of operation: SubmittedOperation) -> SendRefusal? {
+        let earlier = entries.filter { $0.permit.operation?.id == operation.id }
+        guard earlier.allSatisfy({ $0.permit.operation?.content == operation.content }) else { return .keyReused }
+        guard let entry = earlier.last(where: { $0.outcome != .notSent }), let first = entry.permit.operation else { return nil }
+        return .repeated(entry.outcome, submitted: first.submitted)
+    }
+
+    /// For the next run of the program. An open permit is one that nobody holds any more.
+    var sends: [LedgerMemory.Send] {
+        entries.compactMap { entry in
+            guard let operation = entry.permit.operation, entry.outcome != .notSent else { return nil }
+            return .init(
+                operation: operation, agent: String(decoding: entry.permit.agent, as: UTF8.self),
+                account: String(decoding: entry.permit.account, as: UTF8.self), isCertain: entry.outcome == .sent)
+        }
     }
 
     /// Whether one more request over a limit turns the stop switch on.

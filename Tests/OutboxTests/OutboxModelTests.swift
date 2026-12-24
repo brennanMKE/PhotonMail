@@ -52,7 +52,7 @@ private final class OutboxModel {
     var submissions: [Submission] = []
     /// Proofs that the owner gave at some time, for messages of any run.
     var proofs: [(id: OutboxID, digest: MessageDigest)] = []
-    var wire: [(digest: MessageDigest, agent: String, count: Int, time: Int64)] = []
+    var wire: [(digest: MessageDigest, operation: SubmittedOperation, agent: String, count: Int, time: Int64)] = []
     /// By the owner, in this run or known to be on the disk.
     var isStopped = false
     var hasCrashed = false
@@ -110,7 +110,10 @@ private final class OutboxModel {
             expect(started - message.submitted < 15 * 60_000, "\(name) sent too late")
         }
         expect(!wire.contains { $0.digest == message.digest }, "\(name) sent twice")
-        wire.append((message.digest, message.agent, recipients.count, now))
+        // The same command, perhaps with another date or another message.
+        let operation = message.submission.operation
+        expect(!wire.contains { $0.operation.id == operation.id }, "the command of \(name) sent twice")
+        wire.append((message.digest, operation, message.agent, recipients.count, now))
         // The disk says it before the message goes out: an open permit for exactly this message.
         let (state, _) = try LedgerFile.read(try world.folder.bytes())
         expect(state.entries.contains { $0.permit.digest == message.digest && $0.outcome == nil && $0.permit.count == recipients.count }, "\(name) sent without a permit")
@@ -175,17 +178,32 @@ private final class OutboxModel {
         let agent = Self.agents.randomElement(using: &random)!
         let submission: Submission
         if chance(25), let old = submissions.randomElement(using: &random) {
-            submission = old
+            // Repeated as it was, as after a restart, when the date is another, or with its key for something else.
+            let message = old.message
+            let operation = old.operation
+            func again(_ operation: SubmittedOperation, _ stamp: Int) -> Submission {
+                makeSubmission(
+                    stamp, to: message.to.map(\.address.description), bcc: message.bcc.map(\.address.description),
+                    from: old.submitter.agent.text, operation: operation)
+            }
+            submissions.append(old)
+            submission = switch Int.random(in: 0..<3, using: &random) {
+            case 0: old
+            case 1: again(operation, 1_000_000 + submissions.count)
+            default: again(SubmittedOperation(id: operation.id, content: digest(-1).words, submitted: 0), 1_000_000 + submissions.count)
+            }
+            if wire.contains(where: { $0.operation.id == operation.id }) { note("repeated") }
         } else {
             let people = Self.people.shuffled(using: &random).prefix(Int.random(in: 1...3, using: &random))
             let (to, bcc) = (Array(people.prefix(1)), Array(people.dropFirst()))
-            submission = makeSubmission(submissions.count, to: to, bcc: bcc, from: agent)
+            submission = makeSubmission(submissions.count, to: to, bcc: bcc, from: agent, operation: makeOperation(submissions.count))
             submissions.append(submission)
         }
         let owner = submission.submitter.agent.text
         let reports = Reports()
         let reported = Submission(
-            submitter: submission.submitter, message: submission.message, composition: submission.composition, stamp: submission.stamp, report: reports.add)
+            submitter: submission.submitter, message: submission.message, composition: submission.composition, stamp: submission.stamp,
+            operation: submission.operation, report: reports.add)
         guard let (id, status) = try? await outbox.submit(reported), let item = outbox.items().first(where: { $0.id == id }) else { return }
         expect((status == .ready) == (kinds[owner] == .exempt), "wrong status")
         messageCount += 1
@@ -274,7 +292,7 @@ private final class OutboxModel {
         }
         // Otherwise the test shows nothing. One round alone may have few.
         guard Run.only == nil else { return }
-        for event in ["sent with approval", "sent without approval", "approved", "taken back", "stopped", "crash", "held back", "ending"] {
+        for event in ["sent with approval", "sent without approval", "approved", "taken back", "stopped", "crash", "held back", "ending", "repeated"] {
             #expect(seen[event, default: 0] > Run.rounds / 4, "\(event): \(seen)")
         }
     }

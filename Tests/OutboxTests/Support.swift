@@ -271,6 +271,10 @@ final class Program {
         do throws(SendRefusal) { return .success(try file.request(request)) } catch { return .failure(error) }
     }
 
+    func recall() -> Result<LedgerMemory, LedgerError> {
+        do throws(LedgerError) { return .success(try file.recall()) } catch { return .failure(error) }
+    }
+
     /// Recipients that count for the day.
     func counted() throws -> Int { try file.status().countedToday }
 }
@@ -297,19 +301,29 @@ struct Limits {
     var message = 10, hour = 20, day = 50, account = 100
 }
 
+/// An operation. Without a number it is a new one each time, like a command without a key.
+func makeOperation(_ number: Int? = nil, content: Int = 0) -> SubmittedOperation {
+    let id = number.map { SHA256.digest(Array("operation \($0)".utf8)) } ?? .random(in: 0 ... .max)
+    return SubmittedOperation(id: id, content: SHA256.digest(Array("content \(content)".utf8)), submitted: 1_798_000_000)
+}
+
 func makeRequest(
-    _ number: Int, recipients: [EmailAddress], agent: String = "support", account: String = "work", limits: Limits = Limits()
+    _ number: Int, recipients: [EmailAddress], agent: String = "support", account: String = "work", limits: Limits = Limits(),
+    operation: SubmittedOperation = makeOperation()
 ) throws -> PermitRequest {
     PermitRequest(
         agent: try .init(agent), account: try AccountName(account), digest: digest(number), recipients: recipients,
         limits: try SendLimits(
             recipients: .anyone, repliesOnly: false, approval: .always, recipientsPerMessage: limits.message,
             recipientsPerHour: limits.hour, recipientsPerDay: limits.day),
-        accountLimit: try #require(AccountLimit(recipientsPerDay: limits.account)))
+        accountLimit: try #require(AccountLimit(recipientsPerDay: limits.account)), operation: operation)
 }
 
-func makeRequest(_ number: Int, count: Int, agent: String = "support", account: String = "work", limits: Limits = Limits()) throws -> PermitRequest {
-    try makeRequest(number, recipients: try addresses(0..<count), agent: agent, account: account, limits: limits)
+func makeRequest(
+    _ number: Int, count: Int, agent: String = "support", account: String = "work", limits: Limits = Limits(),
+    operation: SubmittedOperation = makeOperation()
+) throws -> PermitRequest {
+    try makeRequest(number, recipients: try addresses(0..<count), agent: agent, account: account, limits: limits, operation: operation)
 }
 
 /// Repeats the same numbers for the same seed.

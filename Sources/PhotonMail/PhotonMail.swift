@@ -87,7 +87,8 @@ public struct PhotonMail: HTTPMiddleware, ServerComponent {
     /// nobody else may. **Run the server inside ``MailBackground/run(_:)``** of the returned background. It runs the log and the ledger.
     ///
     /// - Parameters:
-    ///   - ledger: without one, nothing is sent. Never make a new one here: see ``SendLedger/create(folder:)``.
+    ///   - ledger: without one, nothing is sent. Never make a new one here: see ``SendLedger/create(folder:)``. It is read
+    ///     here, before any request. If that fails, nothing is sent until PhotonMail is started again.
     ///   - tokens: Revoke one with ``MailService/revoke(_:)`` of the returned service.
     ///   - now: seconds since 1970.
     ///   - role: the agent's role for an account, or `nil` if it has none. Asked for every request and
@@ -98,9 +99,11 @@ public struct PhotonMail: HTTPMiddleware, ServerComponent {
         clock: C, configuration: Configuration = Configuration(), limits: ReadingLimits = ReadingLimits(),
         sending settings: SendingSettings = SendingSettings(), now: @escaping @Sendable () -> Int64,
         role: @escaping @Sendable (AgentID, Policy.AccountName) -> Role?
-    ) throws(ConfigurationError) -> (mail: PhotonMail, service: MailService<ReadingWorker<Connector, C>, C>, background: MailBackground) {
+    ) async throws(ConfigurationError) -> (mail: PhotonMail, service: MailService<ReadingWorker<Connector, C>, C>, background: MailBackground) {
         let sendingAccounts = accounts.compactMapValues(\.sending)
         let start = clock.now
+        let memory = try? await ledger?.recall()
+        let secret = memory.map { OperationSecret($0.secret) }
         let desk = ledger.map { ledger in
             SendingDesk(outbox: MessageOutbox(ledger: ledger, log: log, settings: settings.outbox) { submitter in
                 guard let account = sendingAccounts[submitter.account] else { return nil }
@@ -109,7 +112,7 @@ public struct PhotonMail: HTTPMiddleware, ServerComponent {
                 // Last, as below.
                 guard let found, tokens.isValid(agent) else { return nil }
                 return SendAuthority(role: found, accountLimit: account.limit)
-            }, submissions: Submissions { start.duration(to: clock.now) })
+            }, submissions: Submissions(remembering: memory?.sends ?? []) { start.duration(to: clock.now) }, secret: secret)
         }
         var workers: [AccountID: ReadingWorker<Connector, C>] = [:]
         for (name, account) in accounts {
@@ -124,7 +127,7 @@ public struct PhotonMail: HTTPMiddleware, ServerComponent {
         }
         // In a fixed order, so that agents get the same list every time.
         let names = accounts.keys.sorted { $0.description < $1.description }
-        let handOff = MailHandOff(workers: workers, secret: .random(), clock: clock, isTokenValid: { tokens.isValid($0) }) { agent, account in
+        let handOff = MailHandOff(workers: workers, secret: secret ?? .random(), clock: clock, isTokenValid: { tokens.isValid($0) }) { agent, account in
             names.contains { $0.description == account.name && role(agent, $0)?.account == $0 }
         }
         let service = MailService(handOff: handOff, tokens: tokens, clock: clock) { agent in
