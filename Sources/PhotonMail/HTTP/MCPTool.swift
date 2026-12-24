@@ -8,7 +8,7 @@ enum MCPTool: Equatable, CaseIterable {
     /// The rest: reading, changing and submitting.
     case command(ReadingForm)
 
-    static var allCases: [MCPTool] { [.listAccounts] + ReadingForm.allCases.map(MCPTool.command) }
+    static var allCases: [MCPTool] { [.listAccounts] + ReadingForm.allCases.filter { !$0.needsEventStream }.map(MCPTool.command) }
 
     static let server = MCPServer(
         name: "photonmail", version: PhotonMailVersion.current,

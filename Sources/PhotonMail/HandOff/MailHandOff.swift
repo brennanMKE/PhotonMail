@@ -154,6 +154,11 @@ package struct MailHandOff<Worker: MailWorker, C: Clock>: Sendable where C.Durat
         accounts[account]?.tell(news, to: agent)
     }
 
+    /// The same, but only to streams with the agent's token, and it waits for room instead of losing `news`.
+    package func tell(_ news: Reply, to agent: Agent, in account: AccountID) async {
+        await accounts[account]?.tell(news, to: agent)
+    }
+
     /// Does the mail work, until ``shutDown()`` or cancellation. Call it once, from
     /// `ServerComponent.run`: tasks started in a handler would run on its connection's event loop.
     ///

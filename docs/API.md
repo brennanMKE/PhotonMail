@@ -61,6 +61,7 @@ anyone who can create folders in the account.
 | `submit_reply` | the same, and `message` | `send` and `read` |
 | `submission_status` | `submission` if wanted | – |
 | `cancel_submission` | `submission` | – |
+| `watch_folders` (only REST) | `folders`, up to 3 names | `headers` |
 
 - `message` is a text such as `7.42.INBOX` from a search. Send it back unchanged. It stops working if the mail
   server rebuilds the folder: then search again.
@@ -171,11 +172,38 @@ data: {"operation":"93d1997e…","outcome":"done","result":{"notice":"…","mess
   `token_refused`, `account_refused` if you have no role for the account any more, or `too_many_streams`. An agent can have 4 streams for each account.
   When its last one ends, the reads it sent this way are stopped. Without any stream they aren't: fetch the
   outcome instead.
+- **`watch_folders`** adds four events: see below.
 - **`Idempotency-Key`** (at most 256 bytes) makes repeating safe: the same key and command give the same
   operation. A failed read and an uncertain change keep their result too. Use a new key to try a read again.
 - **Attachments** are never in the JSON. `content` gives them as a download, always as
   `application/octet-stream`, whatever the sender called them. The type and name in the outcome are untrusted.
 - Refusals have a body such as `{"error":"invalid_arguments","detail":"…"}`.
+
+### New mail
+
+`watch_folders` tells an agent's event streams about mail that arrives. [WATCHING.md](WATCHING.md) has the details.
+
+1. Open the event stream and wait for `opened`. Without a stream with the same token, the command is refused.
+2. Send `watch_folders` with `{"folders": ["INBOX"]}`. The list replaces the one before, and an empty one stops it.
+3. After the event `watching` for a folder, search it once, to miss nothing.
+
+```
+event: new_mail
+data: {"folder":"INBOX","messages":["7.43.INBOX","7.42.INBOX"]}
+```
+
+| Event | Meaning |
+|---|---|
+| `watching` | From now on, you hear about everything new in `folder` |
+| `new_mail` | New messages that your role can see, the newest first and at most 20. `omitted` counts more of them: search the folder. Use `read_headers` to see who wrote |
+| `search_again` | The mail server rebuilt the folder. Old references don't work any more, and what is new isn't known |
+| `watch_ended` | With the `reason` `not_allowed`, `not_found` or `unavailable` |
+
+- **You only hear about mail that your role can see.** Nothing says that there was other mail.
+- **It takes some seconds,** and several messages come together. Moved and saved messages count as new too.
+- **It ends with your last stream.** After opening a new one, watch again with a new `Idempotency-Key`, or none, and search once.
+- **Limits:** 3 folders for each agent and 5 for each account. If there is no room, search from time to time instead.
+- The accounts in the demo can't be watched.
 
 ## MCP
 
@@ -188,7 +216,7 @@ because many clients still start with `initialize`. Both are at the same address
 | Also | `tools/list`, `tools/call` | `ping`, `tools/list`, `tools/call` |
 | Each request | Version in the header and in `_meta`, `Mcp-Method`, and `Mcp-Name` for a call | `MCP-Protocol-Version` header |
 
-The tools are `list_accounts` and the commands above, with one more argument, `account`. Changes also take
+The tools are `list_accounts` and the commands above except `watch_folders`, with one more argument, `account`. Changes also take
 `idempotencyKey`.
 
 ```bash
@@ -217,6 +245,8 @@ curl -N -H "$auth" -H "Content-Type: application/json" -H "Accept: application/j
   the list tells about roles.
 - Not supported: batches, `GET` (405), resuming a stream, resources, prompts, and `subscriptions/listen`,
   because the list of tools never changes.
+- **New mail can't be told over MCP:** its subscriptions only say that a list or a resource changed. Use `watch_folders` and the
+  event stream of REST with the same token, or repeat `search_messages` from time to time.
 
 ### Authorization
 
@@ -231,6 +261,8 @@ that only knows OAuth gets a 401 without the metadata it looks for, and can't co
 - A change has two records: `allowed` before it, and then `done`, `failed` or `unknown`. If `allowed` has nothing after
   it, PhotonMail stopped or couldn't write, so treat it as `unknown`. A move's records name the folder it goes to. A
   flag's don't name the flag.
+- Watching has a record `watch` with `allowed` when it begins, and with `done`, `refused` or `failed` when it ends, and a record `notify` for each time that
+  the agent was told about new mail. They name the folder, not the messages.
 - Moving needs a mail server with `MOVE` that marks one folder as Trash. Otherwise PhotonMail can't tell whether
   a folder is Trash, and refuses to move anything.
 - An unknown account in REST and MCP tells nothing, but `list_accounts` names every account that the agent has a role for.

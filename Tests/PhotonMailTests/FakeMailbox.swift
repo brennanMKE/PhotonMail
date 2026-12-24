@@ -106,7 +106,13 @@ final class FakeMailbox: MailConnector {
         var drafts: [String] = []
         var uses = ["Sent": #"\Sent"#, "Trash": #"\Trash"#, "Spam": #"\Junk"#, "Drafts": #"\Drafts"#]
         var capabilities = "MOVE UIDPLUS"
+        var uidValidity = FakeMailbox.uidValidity
+        /// Connections in `IDLE`, with the folder that each waits for.
+        var idlers: [Int: (folder: String, signal: BoundedAsyncQueue<Signal>)] = [:]
+        var lastIdler = 0
     }
+
+    private enum Signal { case changed, drop }
 
     static let uidValidity: UInt32 = 7
     private let state: Mutex<State>
@@ -133,6 +139,19 @@ final class FakeMailbox: MailConnector {
     }
     func setFault(_ fault: @escaping @Sendable (String) -> Fault?) { state.withLock { $0.fault = fault } }
     func set(_ mail: [FakeMail], in folder: String) { state.withLock { $0.folders[folder] = mail } }
+    /// The folders that connections wait for with `IDLE` now.
+    var idling: [String] { state.withLock { $0.idlers.values.map(\.folder).sorted() } }
+    /// Adds a message, and tells who waits for the folder.
+    func deliver(_ mail: FakeMail..., in folder: String = "INBOX") { deliver(mail, in: folder) }
+    func deliver(_ mail: [FakeMail], in folder: String = "INBOX") {
+        state.withLock { state in
+            state.folders[folder, default: []] += mail
+            for idler in state.idlers.values where idler.folder == folder { _ = idler.signal.trySend(.changed) }
+        }
+    }
+    /// Breaks every connection that is in `IDLE`.
+    func dropIdlers() { state.withLock { for idler in $0.idlers.values { _ = idler.signal.trySend(.drop) } } }
+    func setUIDValidity(_ value: UInt32) { state.withLock { $0.uidValidity = value } }
     func release() { _ = gate.trySend(()) }
     func stop() { accepted.finish() }
 
@@ -220,7 +239,15 @@ final class FakeMailbox: MailConnector {
                 }
                 (open, openName) = (folder, name)
                 try await send("* \(open.count) EXISTS")
-                try await send("* OK [UIDVALIDITY \(Self.uidValidity)] \(serverWords)")
+                try await send("* OK [UIDVALIDITY \(state.withLock { $0.uidValidity })] \(serverWords)")
+            } else if command == "NOOP" {
+                let count = open.count
+                open = mail(in: openName)
+                if open.count != count { try await send("* \(open.count) EXISTS") }
+            } else if command == "IDLE" {
+                try await send("+ \(serverWords)")
+                try await idle(openName, open.count, &reader, transport)
+                open = mail(in: openName)
             } else if command.hasPrefix("UID SEARCH") {
                 let highest = command.firstRange(of: "UID 1:").flatMap { UInt32(command[$0.upperBound...].prefix { $0.isNumber }) } ?? .max
                 let found = open.map(\.uid).filter { $0 <= highest }
@@ -245,6 +272,35 @@ final class FakeMailbox: MailConnector {
             }
             try await send("* OK \(serverWords)")
             try await send("\(tag) OK \(serverWords)")
+        }
+    }
+
+    /// Waits for `DONE`, and says meanwhile when the folder changes.
+    private func idle(_ folder: String, _ count: Int, _ reader: inout WireReader, _ transport: InMemoryTransport) async throws {
+        let signal = BoundedAsyncQueue<Signal>(capacity: 100)
+        let number = state.withLock { state in
+            state.lastIdler += 1
+            state.idlers[state.lastIdler] = (folder, signal)
+            if state.folders[folder]?.count != count { _ = signal.trySend(.changed) }
+            return state.lastIdler
+        }
+        defer { state.withLock { $0.idlers[number] = nil } }
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask {
+                while let next = await signal.next() {
+                    if next == .drop { return await transport.close(.abort) }
+                    try await transport.send(ByteBuffer(bytes: Array("* \(self.mail(in: folder).count) EXISTS\r\n".utf8)), endOfStream: false)
+                }
+            }
+            defer { group.cancelAll() }
+            while true {
+                if let line = try reader.nextLine() {
+                    guard line.bytes.string(in: reader.buffer) == "DONE" else { throw CancellationError() }
+                    return
+                }
+                let count = try await reader.fill { buffer, room in try await transport.receive(into: &buffer, maxLength: room) }
+                if count == 0 { throw CancellationError() }
+            }
         }
     }
 

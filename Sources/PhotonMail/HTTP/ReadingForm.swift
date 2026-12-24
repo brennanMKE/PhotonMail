@@ -28,6 +28,10 @@ enum ReadingForm: String, CaseIterable, Sendable {
     case submitReply = "submit_reply"
     case submissionStatus = "submission_status"
     case cancelSubmission = "cancel_submission"
+    case watchFolders = "watch_folders"
+
+    /// Its results come as events, so it is only for REST. A tool of MCP has one result.
+    var needsEventStream: Bool { self == .watchFolders }
 
     struct Field: Sendable {
         let name: StaticString
@@ -38,7 +42,7 @@ enum ReadingForm: String, CaseIterable, Sendable {
 
     /// What a value must look like. Both the check and the schema follow from it.
     enum Kind: Sendable {
-        case folder, message, mark, attachment, text, day, flag
+        case folder, folders, message, mark, attachment, text, day, flag
         case number(ClosedRange<Int>)
         case key, mailFlag, addresses, subject, longText, submission
     }
@@ -54,7 +58,7 @@ enum ReadingForm: String, CaseIterable, Sendable {
 
     var hints: Hints {
         switch self {
-        case .listFolders, .searchMessages, .readHeaders, .readText, .listAttachments, .getAttachment, .submissionStatus: Hints()
+        case .listFolders, .searchMessages, .readHeaders, .readText, .listAttachments, .getAttachment, .submissionStatus, .watchFolders: Hints()
         // A moved message isn't where the arguments say any more, so moving it again does nothing.
         case .setFlag, .moveMessage, .trashMessage: Hints(isReadOnly: false, isDestructive: true)
         case .saveDraft: Hints(isReadOnly: false, isIdempotent: false)
@@ -80,6 +84,7 @@ enum ReadingForm: String, CaseIterable, Sendable {
         case .submitReply: "Submit a reply to be sent"
         case .submissionStatus: "See what became of submitted messages"
         case .cancelSubmission: "Cancel a submitted message"
+        case .watchFolders: "Hear about new mail in folders"
         }
     }
 
@@ -114,6 +119,9 @@ enum ReadingForm: String, CaseIterable, Sendable {
                 + "not_sent, unknown, expired or cancelled. Unknown means that it may have been sent: don't submit it again, and tell the user."
         case .cancelSubmission:
             "Takes back a message that you submitted, if it isn't out yet. The state in the result says whether that worked. " + Self.caution
+        case .watchFolders:
+            "Tells your open event streams about new mail in these folders, and in no others. An empty list stops it. It also stops when your last "
+                + "stream with this token ends."
         }
     }
 
@@ -193,6 +201,9 @@ enum ReadingForm: String, CaseIterable, Sendable {
         case .cancelSubmission: [
             Field(name: "submission", kind: .submission, isRequired: true, about: "The \"submission\" of the result when you submitted it."),
         ]
+        case .watchFolders: [
+            Field(name: "folders", kind: .folders, isRequired: true, about: "Full names of folders, such as INBOX."),
+        ]
         }
     }
 
@@ -231,6 +242,7 @@ enum ReadingForm: String, CaseIterable, Sendable {
         case .cancelSubmission:
             guard let id = try arguments.submission() else { throw ArgumentProblem(text: "\"submission\" is missing.") }
             return .cancelSubmission(id)
+        case .watchFolders: return .watch(try arguments.folders())
         }
     }
 
@@ -324,6 +336,12 @@ extension ReadingForm.Kind {
     fileprivate func schema(_ about: String) -> JSONOutput {
         let limits: [JSONOutput.Member] = switch self {
         case .folder: [.init("type", "string"), .init("minLength", .integer(1)), .init("maxLength", .integer(Int64(Policy.FolderName.limit)))]
+        case .folders:
+            [
+                .init("type", "array"),
+                .init("items", ["type": "string", "minLength": .integer(1), "maxLength": .integer(Int64(Policy.FolderName.limit))]),
+                .init("maxItems", .integer(Int64(WatchDesk.foldersPerAgent))),
+            ]
         case .message: [.init("type", "string"), .init("pattern", #"^[0-9]{1,10}\.[0-9]{1,10}\..+$"#)]
         case .mark: [.init("type", "string"), .init("pattern", #"^[0-9]{1,10}\.[0-9]{1,10}$"#)]
         case .attachment: [.init("type", "string"), .init("pattern", #"^[0-9]{1,9}(\.[0-9]{1,9})*$"#)]
@@ -409,6 +427,22 @@ struct Arguments {
             throw ArgumentProblem(text: "\"folder\" isn't the name of a folder.")
         }
         return folder
+    }
+
+    /// Each one once.
+    func folders() throws(ArgumentProblem) -> [Policy.FolderName] {
+        guard case .array(let elements) = content("folders") else { throw ArgumentProblem(text: "\"folders\" must be a list of names of folders.") }
+        guard elements.count <= WatchDesk.foldersPerAgent else {
+            throw ArgumentProblem(text: "\"folders\" can have at most \(WatchDesk.foldersPerAgent) names.")
+        }
+        var folders: [Policy.FolderName] = []
+        for element in elements {
+            guard case .string(let bytes) = element.content, let folder = try? Policy.FolderName(String(decoding: bytes, as: UTF8.self)) else {
+                throw ArgumentProblem(text: "\"folders\" has something that isn't the name of a folder.")
+            }
+            if !folders.contains(folder) { folders.append(folder) }
+        }
+        return folders
     }
 
     /// One of the few flags that agents may change. ``IMAP/Flag`` has the rules for labels.

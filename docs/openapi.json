@@ -1975,10 +1975,136 @@
         }
       }
     },
+    "/accounts/{account}/commands/watch_folders": {
+      "post": {
+        "summary": "Hear about new mail in folders",
+        "description": "Tells your open event streams about new mail in these folders, and in no others. An empty list stops it. It also stops when your last stream with this token ends. The result is Watching.",
+        "operationId": "watch_folders",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/account"
+          },
+          {
+            "$ref": "#/components/parameters/key"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "folders": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 1024
+                    },
+                    "maxItems": 3,
+                    "description": "Full names of folders, such as INBOX."
+                  }
+                },
+                "required": [
+                  "folders"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Accepted, not done yet. The outcome comes as an event, and can be fetched.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Accepted"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The JSON, an argument or the Idempotency-Key is wrong. detail says what.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid token. The same for every path.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not from this machine, or from a web page. No body."
+          },
+          "404": {
+            "description": "Not there, or not yours. The two look the same.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is over 64 KiB.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The Content-Type isn't application/json.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "You have too many commands waiting.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "PhotonMail can't take this now. Retry-After says when to try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/accounts/{account}/events": {
       "get": {
         "summary": "Events of your commands on one account",
-        "description": "Server-Sent Events: opened, finished (data is an Outcome), key_reused, submission (data is a Submission that has ended) and refused. Comments show that the connection is alive.",
+        "description": "Server-Sent Events: opened, finished (data is an Outcome), key_reused, submission (data is a Submission that has ended) and refused. After watch_folders also watching and search_again (data is a WatchedFolder), new_mail (data is NewMail) and watch_ended (data is a WatchEnd). Comments show that the connection is alive.",
         "operationId": "events",
         "parameters": [
           {
@@ -2726,6 +2852,86 @@
         ],
         "additionalProperties": false
       },
+      "Watching": {
+        "type": "object",
+        "properties": {
+          "watching": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The folders that you watch now."
+          },
+          "note": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "watching"
+        ],
+        "additionalProperties": false
+      },
+      "WatchedFolder": {
+        "type": "object",
+        "properties": {
+          "folder": {
+            "type": "string",
+            "description": "The folder's full name."
+          }
+        },
+        "required": [
+          "folder"
+        ],
+        "additionalProperties": false
+      },
+      "NewMail": {
+        "type": "object",
+        "properties": {
+          "folder": {
+            "type": "string",
+            "description": "The folder's full name."
+          },
+          "messages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MessageReference"
+            },
+            "description": "Newest first, 20 at most."
+          },
+          "omitted": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "How many more there are. Search the folder for them."
+          }
+        },
+        "required": [
+          "folder",
+          "messages"
+        ],
+        "additionalProperties": false
+      },
+      "WatchEnd": {
+        "type": "object",
+        "properties": {
+          "folder": {
+            "type": "string",
+            "description": "The folder's full name."
+          },
+          "reason": {
+            "enum": [
+              "not_allowed",
+              "not_found",
+              "unavailable"
+            ],
+            "description": "not_allowed: your role doesn't include the folder any more."
+          }
+        },
+        "required": [
+          "folder",
+          "reason"
+        ],
+        "additionalProperties": false
+      },
       "Outcome": {
         "oneOf": [
           {
@@ -2765,6 +2971,9 @@
                   },
                   {
                     "$ref": "#/components/schemas/Submissions"
+                  },
+                  {
+                    "$ref": "#/components/schemas/Watching"
                   }
                 ]
               }

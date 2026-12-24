@@ -138,6 +138,40 @@ package final class MailOutput<Transport: ByteStreamTransport, C: Clock> where C
         }
     }
 
+    /// Runs `body`, which reads, and writes `bytes` at `instant` if it still runs then. Returns also whether
+    /// they were written. `body` must not write.
+    ///
+    /// - Parameter body: can ask whether the writing has started.
+    package nonisolated(nonsending) func send<Result>(
+        _ bytes: ByteBuffer, at instant: C.Instant, timeout: Duration,
+        during body: nonisolated(nonsending) (_ hasStarted: () -> Bool) async throws -> Result
+    ) async throws -> (result: Result, isSent: Bool) {
+        // Whoever sets it first decides whether they are written.
+        let isDecided = Atomic(false), isStarted = Atomic(false)
+        return try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask { [transport, deadlines] in
+                guard (try? await deadlines.clock.sleep(until: instant, tolerance: nil)) != nil else { return }
+                guard isDecided.compareExchange(expected: false, desired: true, ordering: .relaxed).exchanged else { return }
+                isStarted.store(true, ordering: .sequentiallyConsistent)
+                do {
+                    try deadlines.start(.write, deadlines.clock.now.advanced(by: timeout))
+                    defer { deadlines.finish(.write) }
+                    try await transport.send(bytes, endOfStream: false)
+                } catch {
+                    // Part of it may be out. `body` finds out when it reads.
+                    deadlines.markLost()
+                    await transport.close(.abort)
+                }
+            }
+            defer { group.cancelAll() }
+            let result = try await body { isStarted.load(ordering: .sequentiallyConsistent) }
+            if isDecided.compareExchange(expected: false, desired: true, ordering: .relaxed).exchanged { return (result, false) }
+            // Stopping it halfway would break the connection.
+            try await group.waitForAll()
+            return (result, true)
+        }
+    }
+
     /// Closes the connection at once, so that nothing more can be sent, such as the end of a message
     /// that turned out to be wrong.
     package nonisolated(nonsending) func abort() async {
@@ -167,7 +201,7 @@ private final class Deadlines<C: Clock>: Sendable where C.Duration == Duration {
         }
     }
 
-    private let clock: C
+    let clock: C
     private let state = Mutex(State())
     /// Wakes the timer task when a deadline is earlier than the one it is waiting for.
     private let changed = BoundedAsyncQueue<Void>(capacity: 1)

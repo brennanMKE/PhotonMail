@@ -55,6 +55,8 @@ package struct ReadingWorker<Connector: MailConnector, C: Clock>: MailWorker whe
     let mailbox: IMAP.Mailbox<Connector, C>
     /// `nil` if the account can't send.
     let sending: SendingDesk?
+    /// `nil` if folders can't be watched.
+    let watching: WatchDesk?
     private let log: AuditLog
     private let limits: ReadingLimits
     let now: @Sendable () -> Int64
@@ -63,18 +65,20 @@ package struct ReadingWorker<Connector: MailConnector, C: Clock>: MailWorker whe
     /// - Parameters:
     ///   - sender: who drafts and messages are from. Agents can't choose it.
     ///   - sending: the same one for all accounts, or `nil` if this account can't send.
+    ///   - watching: for this account alone, and it must be running.
     ///   - now: seconds since 1970.
     ///   - role: the agent's role for this account, or `nil` if it has none or its token was revoked. Asked
     ///     for each command, so it may change.
     package init(
-        account: Policy.AccountName, sender: OutgoingMailbox, mailbox: IMAP.Mailbox<Connector, C>, sending: SendingDesk? = nil, log: AuditLog,
-        limits: ReadingLimits = ReadingLimits(), now: @escaping @Sendable () -> Int64, role: @escaping @Sendable (Agent) -> Role?
+        account: Policy.AccountName, sender: OutgoingMailbox, mailbox: IMAP.Mailbox<Connector, C>, sending: SendingDesk? = nil,
+        watching: WatchDesk? = nil, log: AuditLog, limits: ReadingLimits = ReadingLimits(), now: @escaping @Sendable () -> Int64, role: @escaping @Sendable (Agent) -> Role?
     ) {
         precondition(limits.examinedMessages > 0 && limits.examinedMessages <= Int(UInt32.max))
         self.account = account
         self.sender = sender
         self.mailbox = mailbox
         self.sending = sending
+        self.watching = watching
         self.log = log
         self.limits = limits
         self.now = now
@@ -87,6 +91,7 @@ package struct ReadingWorker<Connector: MailConnector, C: Clock>: MailWorker whe
         case .submit(let request): return .submission(try await submit(request, as: id, for: agent))
         case .submissions(let id): return .submissions(try submissions(id, of: agent))
         case .cancelSubmission(let id): return .submission(try await cancelSubmission(id, for: agent))
+        case .watch(let folders): return .watching(try await watch(folders, for: agent))
         case .folders, .search, .header, .text, .attachments, .attachment: break
         }
         let role = role(agent)
@@ -109,6 +114,9 @@ package struct ReadingWorker<Connector: MailConnector, C: Clock>: MailWorker whe
         }
     }
 
+    package func listening(_ isListening: Bool, _ agent: Agent) { watching?.listening(isListening, agent) }
+    package func accessChanged() { watching?.accessChanged() }
+
     private func record(_ command: ReadingCommand, _ outcome: Result<ReadingReply, ReadingProblem>, of agent: AgentID) async throws(AuditLogError) {
         let (action, subject): (AuditRecord.Action, AuditRecord.Subject) = switch command {
         case .folders: (.folders, .account)
@@ -118,7 +126,7 @@ package struct ReadingWorker<Connector: MailConnector, C: Clock>: MailWorker whe
         case .header(let reference): (.headers, try Self.subject(reference))
         case .text(let reference): (.read, try Self.subject(reference))
         case .attachments(let reference), .attachment(_, let reference): (.attachments, try Self.subject(reference))
-        case .change, .submit, .submissions, .cancelSubmission: preconditionFailure("only reads get here")
+        case .change, .submit, .submissions, .cancelSubmission, .watch: preconditionFailure("only reads get here")
         }
         let result: AuditRecord.Result = switch outcome {
         case .success: .allowed
@@ -144,7 +152,7 @@ package struct ReadingWorker<Connector: MailConnector, C: Clock>: MailWorker whe
     /// Throws a ``Refusal``, a ``ReadingProblem`` or an error of the mailbox.
     private func carryOut(_ command: ReadingCommand, _ view: MessageView) async throws -> ReadingReply {
         switch command {
-        case .change, .submit, .submissions, .cancelSubmission: preconditionFailure("only reads get here")
+        case .change, .submit, .submissions, .cancelSubmission, .watch: preconditionFailure("only reads get here")
         case .folders: return .folders(try await folders(view))
         case .search(let request): return .search(try await search(request, view))
         case .header(let reference):

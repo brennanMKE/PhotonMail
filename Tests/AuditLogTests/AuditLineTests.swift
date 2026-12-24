@@ -32,7 +32,7 @@ import Testing
         let line = try text(send)
         #expect(line.hasSuffix(#""reason":"recipientNotAllowed:1","recipients":["ann@example.com","\"a \\\" b\"@example.com"],"recipientCount":2}"# + "\n"))
         #expect(send.mustReachDisk)
-        for action: AuditRecord.Action in [.folders, .search, .headers, .read, .attachments, .label, .move(to: try .init("Boat")), .trash, .draft] {
+        for action: AuditRecord.Action in [.folders, .search, .headers, .read, .attachments, .label, .move(to: try .init("Boat")), .trash, .draft, .watch, .notify] {
             let record = try makeRecord(action: action)
             let line = try text(record)
             #expect(!line.contains("recipient"))

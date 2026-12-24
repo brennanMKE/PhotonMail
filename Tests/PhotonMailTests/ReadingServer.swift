@@ -170,6 +170,14 @@ struct ReadingServer: Sendable {
 
     // MARK: REST
 
+    /// An event stream that is open.
+    func openEvents(as authorization: String? = nil) async throws -> TestClient {
+        let client = await connect()
+        try await client.send("GET", "/mail/accounts/work/events", headers: [authorization ?? self.authorization])
+        _ = try await client.read { $0.contains("event: opened") }
+        return client
+    }
+
     /// Sends a command and asks for its outcome until it is there. Returns the ID and the last response.
     func command(
         _ name: String, _ arguments: String = "{}", headers: [String] = [], as authorization: String? = nil

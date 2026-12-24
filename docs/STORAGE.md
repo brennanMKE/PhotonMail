@@ -1,7 +1,7 @@
 # What is stored, and what IDLE is for
 
 Options for #0014, prepared 2026-12-23. **Decided by the owner on 2026-12-23: option 1,** and agents are told about
-new mail, with IDLE while one is listening ([PLAN.md](PLAN.md) section 10, #0053). The rest is the reasoning from before.
+new mail, with IDLE while one is listening ([WATCHING.md](WATCHING.md), #0053). The rest is the reasoning from before.
 
 **Question.** Does PhotonMail keep mail between requests, and does it hold a connection open to hear
 about new mail?

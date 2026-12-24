@@ -71,6 +71,61 @@ package final class Client<Transport: ByteStreamTransport, C: Clock> where C.Dur
         return result
     }
 
+    /// Waits with `IDLE` until the server says that the open folder has other messages, or `duration` passed.
+    ///
+    /// Two timers run meanwhile: one for ending it, and one for a server that doesn't answer then.
+    ///
+    /// - Parameter seen: ``Session/arrivals`` at the time that is compared with. It returns at once if there were
+    ///   more since then.
+    package nonisolated(nonsending) func idle(for duration: Duration, unlessAfter seen: Int) async throws -> CommandResult {
+        let end = clock.now.advanced(by: duration)
+        var action = session.handle(.command(.idle))
+        while !session.isIdling {
+            if let result = try await step(action) { return result }
+            action = session.handle(try await nextEvent(before: end.advanced(by: timeouts.silence), timeouts.silence) { _ in })
+        }
+        let (result, isEnded) = try await output.send(ByteBuffer("DONE\r\n"), at: end, timeout: timeouts.silence) { hasSent -> CommandResult? in
+            while session.arrivals == seen {
+                let event = try await nextEvent(before: end.advanced(by: timeouts.silence), duration + timeouts.silence) { _ in }
+                // The server's answer to that may be what came.
+                if hasSent(), session.isIdling { _ = session.handle(.endIdle) }
+                switch session.handle(event) {
+                case .finished(let result): return result
+                case .close(let error): throw error
+                default: break
+                }
+            }
+            return nil
+        }
+        if let result { return result }
+        action = .wait
+        if session.isIdling {
+            action = session.handle(.endIdle)
+            if isEnded { action = .wait }
+        }
+        while true {
+            if let result = try await step(action) { return result }
+            action = session.handle(try await nextEvent(before: clock.now.advanced(by: timeouts.command), timeouts.silence) { _ in })
+        }
+    }
+
+    /// Does what an action during ``idle(for:unlessAfter:)`` asks for, and returns the result if it is done.
+    private nonisolated(nonsending) func step(_ action: Session.Action) async throws -> CommandResult? {
+        switch action {
+        case .finished(let result): return result
+        case .refuse(let refusal): throw refusal
+        case .close(let error): throw error
+        case .send(let bytes):
+            do throws(MailSendError) {
+                try await output.send(bytes, deadline: clock.now.advanced(by: timeouts.silence))
+            } catch {
+                if case .close(let error) = session.handle(.sendFailed(error)) { throw error }
+            }
+            return nil
+        case .wait, .deliver, .ready, .sendContent: return nil
+        }
+    }
+
     // MARK: Changes
 
     /// How a ``ChangeCommand`` went.

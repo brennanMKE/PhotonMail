@@ -88,6 +88,10 @@ final class Account<Worker: MailWorker, C: Clock>: Sendable where C.Duration == 
 
     func tell(_ reply: Worker.Reply, to agent: AgentID) { _ = news.trySend(News(agent: agent, reply: reply)) }
 
+    func tell(_ reply: Worker.Reply, to agent: Agent) async {
+        try? await news.send(News(agent: agent.id, tokenID: agent.tokenID, reply: reply))
+    }
+
     func close() {
         store.close()
         queue.finish()
@@ -151,6 +155,8 @@ final class Account<Worker: MailWorker, C: Clock>: Sendable where C.Duration == 
 
 fileprivate struct News<Reply: MailReply>: Sendable {
     let agent: AgentID
+    /// Only for streams with this token, or `nil` for all of the agent's.
+    var tokenID: String?
     let reply: Reply
 }
 
@@ -230,6 +236,7 @@ private struct AccountState<Worker: MailWorker, C: Clock> where C.Duration == Du
                 endStream(number)
             } else {
                 if streams[number]?.isOpen == true { break }
+                if !isListening(subscriber.agent) { account.worker.listening(true, subscriber.agent) }
                 streams[number]?.isOpen = true
                 _ = subscriber.events.trySend(.opened)
             }
@@ -239,11 +246,12 @@ private struct AccountState<Worker: MailWorker, C: Clock> where C.Duration == Du
             guard change != nil else { break }
             // First, so that a change during these checks leads to new ones.
             waitForTokenChange(in: &tasks)
+            account.worker.accessChanged()
             for (number, stream) in streams { check(stream.subscriber, number, in: &tasks) }
         case .news(let news):
             guard let news else { break }
             waitForNews(in: &tasks)
-            send(.news(news.reply), to: news.agent)
+            send(.news(news.reply), to: news.agent, tokenID: news.tokenID)
         case .resultsExpired:
             isTimerSet = false
             hasResults = store.removeExpired(now: account.clock.now)
@@ -413,15 +421,23 @@ private struct AccountState<Worker: MailWorker, C: Clock> where C.Duration == Du
 
     /// Never waits for an agent: a stream with no room is ended, which its own task then reports
     /// as ``Step/streamEnded(_:)``.
-    private func send(_ event: Event, to agent: AgentID) {
-        for stream in streams.values where stream.isOpen && stream.operation == nil && stream.subscriber.agent.id == agent {
+    private func send(_ event: Event, to agent: AgentID, tokenID: String? = nil) {
+        for stream in streams.values where stream.isOpen && stream.operation == nil && stream.subscriber.agent.id == agent
+            && (tokenID == nil || stream.subscriber.agent.tokenID == tokenID) {
             if !stream.subscriber.events.trySend(event) { stream.subscriber.end() }
         }
+    }
+
+    private func isListening(_ agent: Agent) -> Bool {
+        streams.values.contains { $0.isOpen && $0.operation == nil && $0.subscriber.agent == agent }
     }
 
     private mutating func endStream(_ number: Int) {
         guard let stream = streams.removeValue(forKey: number) else { return }
         stream.subscriber.end()
+        if stream.isOpen, stream.operation == nil, !isListening(stream.subscriber.agent) {
+            account.worker.listening(false, stream.subscriber.agent)
+        }
         let agent = stream.subscriber.agent.id
         if let operation = stream.operation {
             stopReads(because: .nobodyWaiting) { $0.id == operation }
