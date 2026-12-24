@@ -1,4 +1,5 @@
 package import HTTPCore
+package import MailTransport
 
 /// The name of a folder, as the server writes it.
 ///
@@ -50,15 +51,13 @@ package struct FolderName: Sendable, Hashable {
     }
 }
 
-/// Base64 of bits, with the two alphabets that IMAP needs.
+/// The base64 of modified UTF-7.
 struct Base64Bits {
-    private static let standard = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".utf8)
-    /// Of modified UTF-7: `/` separates folders on many servers.
+    /// Has no `/`, which separates folders on many servers.
     private static let folder = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+,".utf8)
 
     /// Without padding.
-    static func encode(_ bytes: [UInt8], forFolder: Bool = false) -> [UInt8] {
-        let alphabet = forFolder ? folder : standard
+    static func encode(_ bytes: [UInt8]) -> [UInt8] {
         var output: [UInt8] = []
         var bits: UInt32 = 0
         var count = 0
@@ -67,10 +66,10 @@ struct Base64Bits {
             count += 8
             while count >= 6 {
                 count -= 6
-                output.append(alphabet[Int(bits >> UInt32(count)) & 63])
+                output.append(folder[Int(bits >> UInt32(count)) & 63])
             }
         }
-        if count > 0 { output.append(alphabet[Int(bits << UInt32(6 - count)) & 63]) }
+        if count > 0 { output.append(folder[Int(bits << UInt32(6 - count)) & 63]) }
         return output
     }
 
@@ -99,7 +98,7 @@ enum ModifiedUTF7 {
         var pending: [UInt8] = []
         func flush() {
             guard !pending.isEmpty else { return }
-            output += [0x26] + Base64Bits.encode(pending, forFolder: true) + [0x2D]
+            output += [0x26] + Base64Bits.encode(pending) + [0x2D]
             pending = []
         }
         for unit in text.utf16 {

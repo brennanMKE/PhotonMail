@@ -1,5 +1,5 @@
 package import HTTPCore
-import MailTransport
+package import MailTransport
 import Synchronization
 
 /// Opens connections to one account's server. The transport must use TLS and have checked that the

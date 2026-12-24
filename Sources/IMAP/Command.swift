@@ -1,4 +1,5 @@
 import HTTPCore
+package import MailTransport
 
 /// A command for an IMAP server.
 ///
@@ -25,38 +26,6 @@ package enum Command: Sendable, Equatable {
     /// Fetches from the open folder. The UIDs belong to its `uidValidity`: if the folder was rebuilt since,
     /// they may mean other messages, and the command is refused.
     case fetch(UIDSet, [FetchItem], uidValidity: UInt32)
-}
-
-/// Why a value can't be part of a command. Holds no text from the value.
-package enum CommandValueError: Error, Sendable, Equatable {
-    case empty
-    /// CR, LF or NUL.
-    case lineBreakOrNUL
-    case malformed
-    case tooLong(limit: Int)
-    case tooMany(limit: Int)
-    case tooDeep(limit: Int)
-}
-
-/// The name and password of a mail account. Printing it, also inside something else, shows neither.
-package struct Credentials: Sendable, Equatable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
-    package static let limit = 1000
-
-    let user: String
-    let password: String
-
-    package init(user: String, password: String) throws(CommandValueError) {
-        for text in [user, password] {
-            guard !text.isEmpty else { throw .empty }
-            try checkText(text, limit: Self.limit)
-        }
-        self.user = user
-        self.password = password
-    }
-
-    package var description: String { "Credentials(hidden)" }
-    package var debugDescription: String { description }
-    package var customMirror: Mirror { Mirror(self, children: [:]) }
 }
 
 /// UIDs of messages in one folder.
