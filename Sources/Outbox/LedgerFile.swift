@@ -129,18 +129,30 @@ struct LedgerFile: ~Copyable {
         ends = [:]
     }
 
-    /// Counts the recipients and returns the number of a new permit, which the caller now holds.
-    mutating func request(_ request: PermitRequest) throws(SendRefusal) -> Int64 {
+    /// Throws what ``request(_:)`` would throw now, and counts nothing. A request over a limit is noted as
+    /// one, so that an agent that keeps asking turns the stop switch on.
+    mutating func check(_ request: PermitRequest) throws(SendRefusal) {
         do throws(LedgerError) { try prepare() } catch { throw .ledger(error) }
         guard let state else { throw .ledger(.missing) }
-        let reading = clock.read()
-        let now = state.now(reading)
+        try refuse(request, state, at: state.now(clock.read()))
+    }
+
+    private mutating func refuse(_ request: PermitRequest, _ state: LedgerState, at now: Int64) throws(SendRefusal) {
         if let refusal = state.refusal(of: request, at: now) {
             if case .overLimit = refusal {
                 do throws(LedgerError) { try addHit(state, at: now) } catch { throw .ledger(error) }
             }
             throw refusal
         }
+    }
+
+    /// Counts the recipients and returns the number of a new permit, which the caller now holds.
+    mutating func request(_ request: PermitRequest) throws(SendRefusal) -> Int64 {
+        do throws(LedgerError) { try prepare() } catch { throw .ledger(error) }
+        guard let state else { throw .ledger(.missing) }
+        let reading = clock.read()
+        let now = state.now(reading)
+        try refuse(request, state, at: now)
         let id = state.nextID
         let permit = LedgerRecord.Permit(
             id: id, time: now, wall: max(0, reading.wall), count: Int64(request.recipients.count), digest: request.digest,

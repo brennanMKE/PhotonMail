@@ -260,6 +260,15 @@ search addresses, so mail that the role may see could go missing. Not done; the 
 
 A role may skip approval only if it also has a fixed list of allowed recipients.
 
+`MessageOutbox` in `Outbox` (#0042) does this, and [OUTBOX.md](OUTBOX.md) says how. In short:
+
+- Messages wait in memory for at most 24 hours. An approval is good for 15 minutes.
+- What the owner sees is read back from the final bytes.
+- The role, the token and the stop switch are asked again right before the final dot.
+- There is one attempt. A refused or failed one needs a new approval.
+- `SMTP` accepts only an `ApprovedMessage`, which only the outbox can make.
+- Nothing can approve yet: that needs #0010.
+
 ### Rate limits
 
 Limits count **recipients** (To, Cc and Bcc together), because one message can have thousands.

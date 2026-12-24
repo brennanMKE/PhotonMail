@@ -32,7 +32,7 @@ package enum SubmissionResult: Sendable, Equatable {
             switch reason {
             case .refused(_, let isTemporary): isTemporary
             case .interrupted(.connection(let error)): error != .notSecure
-            case .interrupted, .notSupported, .badMessage, .messageUnavailable: false
+            case .interrupted, .notSupported, .badMessage, .badEnvelope, .messageUnavailable, .heldBack: false
             }
         }
     }
@@ -48,8 +48,12 @@ package enum SubmissionResult: Sendable, Equatable {
         case refused(Step, isTemporary: Bool)
         case notSupported(Feature)
         case badMessage(BodyError)
+        /// An address can't be written into a command. Nothing was sent, not even the password.
+        case badEnvelope(EnvelopeError)
         /// The caller couldn't give the whole message.
         case messageUnavailable
+        /// `ApprovedMessage.maySend` was `false` right before the final dot.
+        case heldBack
         case interrupted(Interruption)
     }
 
@@ -61,6 +65,8 @@ package enum SubmissionResult: Sendable, Equatable {
         case unexpectedReply
         /// `submit` was called while it was already running.
         case stillRunning
+        /// The message was handed over before, perhaps to another connection.
+        case alreadyTaken
     }
 
     package enum Step: Sendable, Equatable {

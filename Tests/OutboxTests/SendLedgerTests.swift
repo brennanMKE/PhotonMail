@@ -79,6 +79,33 @@ import Testing
         }
     }
 
+    @Test func askingCountsOnlyHits() async throws {
+        try await withLedger { ledger in
+            let good = try makeRequest(1, count: 3), tooMany = try makeRequest(2, count: 11)
+            for _ in 0..<20 {
+                let refusal = await ledger.refusal(of: good)
+                #expect(refusal == nil)
+            }
+            var status = try await ledger.status()
+            #expect(status.countedToday == 0)
+            for number in 1...11 {
+                let refusal = await ledger.refusal(of: tooMany)
+                #expect(refusal == (number <= 10 ? .overLimit(.message) : .stopped))
+            }
+            let refusal = await ledger.refusal(of: good)
+            #expect(refusal == .stopped)
+            status = try await ledger.status()
+            #expect(status.stop == .limits)
+        }
+        let ended = makeLedger()
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { await ended.run() }
+            group.cancelAll()
+        }
+        let refusal = await ended.refusal(of: try makeRequest(1, count: 3))
+        #expect(refusal == .ledger(.notAccepted))
+    }
+
     @Test func aDroppedPermitIsUnknown() async throws {
         try await withLedger { ledger in
             do { _ = try await ledger.permit(for: try makeRequest(1, count: 3)) }

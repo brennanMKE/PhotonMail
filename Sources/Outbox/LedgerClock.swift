@@ -14,7 +14,8 @@ struct LedgerClock: Sendable {
         /// Milliseconds on a clock that nobody can set and that also runs while the machine sleeps. Only
         /// the difference between two readings with the same `boot` means something.
         var elapsed: Int64
-        /// Seconds since 1970. Only for showing: nothing is decided with it.
+        /// Seconds since 1970. The ledger only shows it. The outbox uses it for a role's limit on the age of
+        /// the message replied to, never for how long an approval holds.
         var wall: Int64
     }
 

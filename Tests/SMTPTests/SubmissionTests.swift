@@ -45,9 +45,9 @@ import Testing
         let result = try await MailConnection.run(over: connection.client, clock: clock) { input, output in
             let client = TestClient(input: input, output: output, clock: clock, credentials: credentials, envelope: envelope)
             var chunks = body[...]
-            let result = await client.submit { chunks.popFirst().map { ByteBuffer(bytes: $0.utf8) } }
+            let result = await client.submit(maySend: { true }) { chunks.popFirst().map { ByteBuffer(bytes: $0.utf8) } }
             if quits { await client.quit() }
-            let again = await client.submit { Issue.record("asked for the message again"); return nil }
+            let again = await client.submit(maySend: { true }) { Issue.record("asked for the message again"); return nil }
             #expect(again == result)
             return result
         }
@@ -97,7 +97,7 @@ import Testing
                 input: input, output: output, clock: clock, name: try ClientName("client.example.com"), credentials: CommandTests.credentials,
                 envelope: envelope)
             var index = 0
-            let result = await client.submit {
+            let result = await client.submit(maySend: { true }) {
                 guard index < bytes.count else { return nil }
                 defer { index += 7 }
                 return ByteBuffer(bytes: bytes[index..<min(index + 7, bytes.count)])
@@ -133,7 +133,7 @@ import Testing
         ], connection: connection, clock: clock) { input, output in
             var chunks = [ByteBuffer(), ByteBuffer(bytes: text.utf8), ByteBuffer()][...]
             return await TestClient(input: input, output: output, clock: clock, credentials: CommandTests.credentials, envelope: envelope)
-                .submit { chunks.popFirst() }
+                .submit(maySend: { true }) { chunks.popFirst() }
         }
         guard case .accepted = result else { Issue.record("\(result)"); return }
         // Five commands, seven pieces of at most 16 KB, and the dot.
@@ -277,9 +277,9 @@ import Testing
         let result = try await MailConnection.run(over: connection.client, clock: clock) { input, output in
             var chunks = [ByteBuffer(bytes: Self.body.utf8)][...]
             let client = TestClient(input: input, output: output, clock: clock, credentials: CommandTests.credentials, envelope: Self.envelope())
-            let result = await client.submit {
+            let result = await client.submit(maySend: { true }) {
                 // A second message inside the first gets nowhere.
-                let inner = await client.submit { nil }
+                let inner = await client.submit(maySend: { true }) { nil }
                 #expect(inner == .uncertain(.init(reason: .stillRunning, reply: nil)))
                 guard let chunk = chunks.popFirst() else { throw Lost() }
                 return chunk
@@ -363,12 +363,12 @@ import Testing
         for reply in Self.lines(upTo: replies) { try await connection.server.send(ByteBuffer(bytes: reply.utf8), endOfStream: false) }
         let clock = ManualClock()
         async let ended = MailConnection.run(over: connection.client, clock: clock) { input, output in
-            var timeouts = TestClient.Timeouts()
+            var timeouts = SubmissionTimeouts()
             (timeouts.reply, timeouts.data, timeouts.bodyPiece, timeouts.result) = (.seconds(100), .seconds(50), .seconds(100), .seconds(20))
             var chunks = [ByteBuffer(bytes: Self.body.utf8)][...]
             return await TestClient(
                 input: input, output: output, clock: clock, credentials: CommandTests.credentials, envelope: Self.envelope(), timeouts: timeouts
-            ).submit { chunks.popFirst() }
+            ).submit(maySend: { true }) { chunks.popFirst() }
         }
         await clock.waitForSleeper(within: .seconds(seconds))
         clock.advance(by: .seconds(seconds))
@@ -390,13 +390,13 @@ import Testing
         let clock = ManualClock()
         let text = String(repeating: "x\r\n", count: 100_000)
         async let ended = MailConnection.run(over: connection.client, clock: clock) { input, output in
-            var timeouts = TestClient.Timeouts()
+            var timeouts = SubmissionTimeouts()
             timeouts.bodyPiece = .seconds(10)
             var chunks = [ByteBuffer(bytes: text.utf8)][...]
             return await TestClient(
                 input: input, output: output, clock: clock, credentials: CommandTests.credentials, envelope: Self.envelope(size: text.utf8.count),
                 timeouts: timeouts
-            ).submit { chunks.popFirst() }
+            ).submit(maySend: { true }) { chunks.popFirst() }
         }
         await clock.waitForSleeper(within: .seconds(10))
         clock.advance(by: .seconds(10))
@@ -423,7 +423,7 @@ import Testing
                         var chunks = [ByteBuffer(bytes: Self.body.utf8)][...]
                         return await TestClient(
                             input: input, output: output, clock: clock, credentials: CommandTests.credentials, envelope: Self.envelope()
-                        ).submit { chunks.popFirst() }
+                        ).submit(maySend: { true }) { chunks.popFirst() }
                     }
                 }
                 await clock.waitForSleeper(within: .seconds(1))
@@ -443,7 +443,7 @@ import Testing
         let clock = ManualClock()
         async let ended = MailConnection.run(over: connection.client, clock: clock) { input, output in
             var chunks = [ByteBuffer(bytes: Self.body.utf8)][...]
-            return await TestClient(input: input, output: output, clock: clock, credentials: CommandTests.credentials, envelope: Self.envelope()).submit {
+            return await TestClient(input: input, output: output, clock: clock, credentials: CommandTests.credentials, envelope: Self.envelope()).submit(maySend: { true }) {
                 if chunks.isEmpty { withUnsafeCurrentTask { $0?.cancel() } }
                 return chunks.popFirst()
             }

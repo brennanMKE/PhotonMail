@@ -1,0 +1,92 @@
+# The outbox
+
+`MessageOutbox` in `Outbox` (#0042) holds an agent's message until the owner approved exactly that message,
+then sends it once. [PLAN.md](PLAN.md) section 5 has the rules, and [SEND-LEDGER.md](SEND-LEDGER.md) the
+limits and the stop switch. Nothing calls it yet.
+
+## The way of a message
+
+| Step | What happens | If it fails |
+|---|---|---|
+| 1. `submit` | `Policy` checks the role as it is now. The message is written out in full, hashed, and read again for the owner's preview. The ledger says whether it could go out now. Audit record | Refused, and nothing is kept |
+| 2. Waiting | At most 24 hours, in memory. Skipped if the role needs no approval | Dropped |
+| 3. `approve` | Needs an `OwnerProof` for this message and this hash. Audit record | It goes on waiting |
+| 4. `send` | Within 15 minutes. The approval is used up first. Then: role, audit record, permit from the ledger, role again | Dropped |
+| 5. Before the final dot | `maySend`: stop switch, ledger, role, token and cancellation | Dropped, and the server doesn't get the message |
+| 6. After it | The ledger gets *sent*, *not sent* or *unknown*, then the audit log | The message counts as unknown after a crash |
+
+- **One attempt.** After step 4 begins, the message is gone from the outbox, whatever happened. A refused
+  one never waits for a better moment.
+- **An unknown one is never sent again automatically.** The ledger refuses the same bytes for 7 days.
+- **A role without approval** needs its list of recipients. It must need none at both ends: if the role
+  needs one by the time of sending, the message is dropped. If it stops needing one, a waiting message
+  still waits.
+- **A restart drops every message** and sends none.
+
+## Who may approve
+
+`OwnerProof` can only be made in the `Outbox` module, and **nothing in PhotonMail makes one** until #0010 is
+decided. So a message that needs an approval can't be sent yet. Only code that has just made sure that the
+owner saw the preview and agreed may ever make one: never an agent, a request with an agent's token, a timer
+or a setting. The same goes for `SendLedger.resume()`.
+
+`items()` and `reject()` are for the owner too. They can't send anything, but show what other agents wrote.
+
+## The hash
+
+SHA-256 over the sender, the number of recipients, each recipient in order, and the message's bytes. Each
+part has its length in front, so two different messages can't give the same input. `FinalMessage` always
+computes it from its own bytes. The approval, the ledger and the audit log use the same one.
+
+## What the owner sees
+
+`MessagePreview` is read back from the final bytes with PhotonMail's own parser, not taken from what the
+agent submitted. Bcc is what the envelope has and To and Cc don't. If anything is doubtful, or doesn't fit
+the envelope, the message is refused.
+
+| Warning | Meaning |
+|---|---|
+| `answersGoTo` | Answers to this message go to another address than the sender's |
+| `replyGoesTo` | This reply goes to somebody only because the other message's `Reply-To` says so, or who wasn't part of it |
+| `replyIsUncertain` | The addresses of the message it answers can't be read |
+| `hiddenCharacters` | The text has characters that can't be seen or change its order |
+
+The text and names come from an agent. Whoever shows them must make hidden characters visible.
+
+## Only this way into `SMTP`
+
+`MessageDelivery` in `SMTP` is the only thing that other modules can use to send. It takes an
+`ApprovedMessage`, which only the outbox can make, after all checks and with a permit. Its content can be
+taken once, so a second connection can't send it again.
+
+`SMTP` imports `Outbox`, never the reverse. The outbox knows only the protocol `MessageSender`.
+
+## Limits in memory
+
+| | All agents | One agent |
+|---|---:|---:|
+| Messages | 50 | 10 |
+| Finished bytes | 100 MB | 30 MB |
+
+A place is taken before the message is written out and freed when it is gone. Previews need about the same
+memory again. Times are measured with the ledger's clock, which nobody can set.
+
+## For whoever calls it
+
+- Never call it from an HTTP handler, because it waits for the disk.
+- `authorize` must say what the token may do **now**, and answer at once. It is asked at each step.
+- The sender's address (`From`) must come from the account's configuration. The outbox doesn't check it.
+- Make the `MessageStamp` from the operation's ID, so that a repeated request gives the same bytes and is
+  recognized.
+- Open the connection first, then call `send`. Otherwise an unreachable server uses up the approval.
+- Call `removeExpired()` now and then, and tell the agents.
+- A request over a limit counts towards the stop switch when it is submitted too.
+
+## Tests
+
+```bash
+swift test -j 2 --filter OutboxTests
+swift test -j 2 --filter MessageDeliveryTests                        # together with SMTP
+OUTBOX_ROUNDS=3000 swift test -j 2 --filter OutboxModelTests         # longer run, about a minute
+OUTBOX_SEED=42 OUTBOX_ROUND=7 swift test --filter OutboxModelTests   # repeats one round
+```

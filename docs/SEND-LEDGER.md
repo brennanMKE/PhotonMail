@@ -1,8 +1,8 @@
 # The send ledger
 
 `SendLedger` in `Outbox` (#0038) counts recipients on disk before anything is sent, holds the limits of
-[PLAN.md](PLAN.md) section 5, and has the stop switch. Nothing calls it yet. How the owner approves a
-message isn't part of it (#0010).
+[PLAN.md](PLAN.md) section 5, and has the stop switch. Only the outbox asks it for permits:
+[OUTBOX.md](OUTBOX.md).
 
 **If it can't be read, written or understood, nothing is sent.**
 
@@ -19,6 +19,9 @@ message isn't part of it (#0010).
 A `SendPermit` can't be copied, and only this module can make one. If it goes out of use without a
 result, or the program ends, the message is *unknown*. The same message gets no second permit while the
 first is open, or after it ended as *sent* or *unknown*, for 7 days of the ledger's time.
+
+`refusal(of:)` says whether a message would get a permit now. The outbox asks it before it bothers the owner.
+It counts no recipients, but a request over a limit still counts towards the stop switch.
 
 HTTP handlers must never call the ledger, because it waits for the disk.
 
@@ -119,12 +122,7 @@ one. **That gives the whole budget again,** so the owner should look at the audi
 
 ## What comes later
 
-- **Approvals and drafts (#0010).** An approval belongs to the same hash of message and recipients. Once it
-  is checked and used up, the caller asks for the permit.
-- **`SMTP`.** Its `Envelope` will be made from a `SendPermit`, which has the recipients that were counted.
-  Its final dot will need `maySend`. Then nothing can be sent without having been counted.
-- **`PhotonMail`** makes the hash, writes the audit log, turns `SubmissionResult` into the outcome, and runs
-  `run()` in its component.
+- **`PhotonMail`** runs `run()` in its component.
 - **The configuration** needs the ledger's folder and the account's limit.
 
 ## Tests

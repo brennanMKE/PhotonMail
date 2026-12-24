@@ -40,6 +40,23 @@ import Testing
         }
     }
 
+    @Test func theStepsOfSendingHaveRecipientsAndTheHash() throws {
+        let people = [try address("ann@example.com")]
+        let steps: [(AuditRecord.Action, String, Bool)] = [
+            (.submit(to: people), "submit", false), (.approve(to: people), "approve", true), (.reject(to: people), "reject", false),
+            (.cancel(to: people), "cancel", false), (.expire(to: people), "expire", false), (.send(to: people), "send", true),
+        ]
+        let digest = SHA256.digest(Array("abc".utf8))
+        for (action, name, mustReachDisk) in steps {
+            let record = AuditRecord(
+                time: 0, agent: try .init("a"), account: try .init("b"), action: action, subject: .account, result: .failed(.expired), digest: digest)
+            let line = try text(record)
+            #expect(line.contains(#""action":"\#(name)","folder":null"#))
+            #expect(line.hasSuffix(#""reason":"expired","recipients":["ann@example.com"],"recipientCount":1,"digest":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}"# + "\n"))
+            #expect(record.mustReachDisk == mustReachDisk)
+        }
+    }
+
     @Test(arguments: [
         ("a\nb\r", #"a\u000ab\u000d"#), ("\u{1B}[2J\u{7F}", #"\u001b[2J\u007f"#), ("a\u{9B}1m", #"a\u009b1m"#),
         ("\"},\\", #"\"},\\"#), ("a\u{2028}b\u{2029}\u{85}", #"a\u2028b\u2029\u0085"#),

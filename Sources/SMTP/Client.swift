@@ -1,48 +1,43 @@
-package import HTTPCore
-package import MailTransport
+import HTTPCore
+import MailTransport
+
+/// How long to wait for one reply, or for one piece of the message to go out. The defaults are the
+/// shortest that RFC 5321 section 4.5.3.2 recommends. Giving up early on the last one is what makes
+/// a delivered message uncertain.
+package struct SubmissionTimeouts: Sendable {
+    package var reply: Duration = .seconds(5 * 60)
+    /// For the reply to `DATA`.
+    package var data: Duration = .seconds(2 * 60)
+    package var bodyPiece: Duration = .seconds(3 * 60)
+    /// For the reply after the final dot.
+    package var result: Duration = .seconds(10 * 60)
+    /// For `QUIT`, when the result is already known.
+    package var quit: Duration = .seconds(10)
+
+    package init() {}
+}
 
 /// Hands one message to a submission server: a ``Session`` with the reading and writing around it.
 ///
-/// Use it inside `MailConnection.run`, which allows only TLS. One client sends one message, once.
-///
-/// ```swift
-/// let result = await client.submit { try nextChunk() }
-/// // Write the result to disk here, before anything else can go wrong.
-/// await client.quit()
-/// ```
+/// Use it inside `MailConnection.run`, which allows only TLS. One client sends one message, once. Only
+/// ``MessageDelivery`` uses it, because outside this module nothing may be sent but approved messages.
 ///
 /// It isn't `Sendable`, so one task uses it at a time.
-package final class Client<Transport: ByteStreamTransport, C: Clock> where C.Duration == Duration {
-    /// How long to wait for one reply, or for one piece of the message to go out. The defaults are the
-    /// shortest that RFC 5321 section 4.5.3.2 recommends. Giving up early on the last one is what makes
-    /// a delivered message uncertain.
-    package struct Timeouts: Sendable {
-        package var reply: Duration = .seconds(5 * 60)
-        /// For the reply to `DATA`.
-        package var data: Duration = .seconds(2 * 60)
-        package var bodyPiece: Duration = .seconds(3 * 60)
-        /// For the reply after the final dot.
-        package var result: Duration = .seconds(10 * 60)
-        /// For `QUIT`, when the result is already known.
-        package var quit: Duration = .seconds(10)
-
-        package init() {}
-    }
-
+final class Client<Transport: ByteStreamTransport, C: Clock> where C.Duration == Duration {
     /// Most bytes of the message in one write, before dots are added.
-    package static var pieceSize: Int { 16 * 1024 }
+    static var pieceSize: Int { 16 * 1024 }
 
     private let input: MailInput<Transport, C>
     private let output: MailOutput<Transport, C>
     private let clock: C
-    private let timeouts: Timeouts
+    private let timeouts: SubmissionTimeouts
     private var reader = ReplyReader()
     private var session: Session
     private var hasStarted = false
 
-    package init(
+    init(
         input: MailInput<Transport, C>, output: MailOutput<Transport, C>, clock: C,
-        name: ClientName = .anonymous, credentials: Credentials, envelope: Envelope, timeouts: Timeouts = Timeouts()
+        name: ClientName = .anonymous, credentials: Credentials, envelope: Envelope, timeouts: SubmissionTimeouts = SubmissionTimeouts()
     ) {
         self.input = input
         self.output = output
@@ -56,12 +51,15 @@ package final class Client<Transport: ByteStreamTransport, C: Clock> where C.Dur
     /// It doesn't throw, so that no result gets lost: a cancelled task gets a result too. It sends
     /// nothing when called again, and returns the first result.
     ///
-    /// - Parameter nextChunk: gives the message's bytes in order, in chunks of any size, and `nil` after
-    ///   the last. It is first called when the server is ready for the message. If it throws, or if the
-    ///   bytes aren't right, the connection is closed without the final dot and nothing is sent. The
-    ///   timeouts don't cover the time it takes.
-    package nonisolated(nonsending) func submit(
-        _ nextChunk: nonisolated(nonsending) () async throws -> ByteBuffer?
+    /// - Parameters:
+    ///   - maySend: asked once, right before the final dot. If it is `false`, the connection is closed
+    ///     without the dot, so the server discards the message.
+    ///   - nextChunk: gives the message's bytes in order, in chunks of any size, and `nil` after
+    ///     the last. It is first called when the server is ready for the message. If it throws, or if the
+    ///     bytes aren't right, the connection is closed without the final dot and nothing is sent. The
+    ///     timeouts don't cover the time it takes.
+    nonisolated(nonsending) func submit(
+        maySend: () -> Bool, _ nextChunk: nonisolated(nonsending) () async throws -> ByteBuffer?
     ) async -> SubmissionResult {
         guard !hasStarted else { return session.result ?? .uncertain(.init(reason: .stillRunning, reply: nil)) }
         hasStarted = true
@@ -72,12 +70,12 @@ package final class Client<Transport: ByteStreamTransport, C: Clock> where C.Dur
             case .send(let bytes):
                 if let failure = await send(bytes, within: timeouts.reply) { action = failure } else { action = await receive() }
             case .readBody:
-                action = await readBody(&chunk, nextChunk)
+                action = await readBody(&chunk, maySend, nextChunk)
             case .sendBody(let bytes):
                 if let failure = await send(bytes, within: timeouts.bodyPiece) {
                     action = failure
                 } else {
-                    action = await readBody(&chunk, nextChunk)
+                    action = await readBody(&chunk, maySend, nextChunk)
                 }
             case .finished(let result):
                 if !session.canQuit { await output.abort() }
@@ -90,7 +88,7 @@ package final class Client<Transport: ByteStreamTransport, C: Clock> where C.Dur
     }
 
     /// Says goodbye, if the connection still works. The result doesn't depend on it, so record that first.
-    package nonisolated(nonsending) func quit() async {
+    nonisolated(nonsending) func quit() async {
         guard session.result != nil, !reader.hasUnreadBytes, case .send(let bytes) = session.handle(.quit) else { return }
         let deadline = clock.now.advanced(by: timeouts.quit)
         do {
@@ -112,11 +110,11 @@ package final class Client<Transport: ByteStreamTransport, C: Clock> where C.Dur
     }
 
     private nonisolated(nonsending) func readBody(
-        _ chunk: inout ByteBuffer, _ nextChunk: nonisolated(nonsending) () async throws -> ByteBuffer?
+        _ chunk: inout ByteBuffer, _ maySend: () -> Bool, _ nextChunk: nonisolated(nonsending) () async throws -> ByteBuffer?
     ) async -> Session.Action {
         while chunk.isEmpty {
             do {
-                guard let next = try await nextChunk() else { return session.handle(.bodyEnded) }
+                guard let next = try await nextChunk() else { return session.handle(.bodyEnded(maySend: maySend())) }
                 chunk = next
             } catch {
                 return session.handle(.bodyUnavailable)

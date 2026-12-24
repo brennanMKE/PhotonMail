@@ -1,5 +1,5 @@
-package import HTTPCore
-package import MailTransport
+import HTTPCore
+import MailTransport
 
 /// The rules for handing one message to a submission server (RFC 6409), without the connection.
 ///
@@ -8,8 +8,8 @@ package import MailTransport
 /// command waits for the reply to the one before it, so `PIPELINING` isn't used.
 ///
 /// ``SubmissionResult`` says when the result is certain.
-package struct Session: Sendable {
-    package enum Event: Sendable {
+struct Session: Sendable {
+    enum Event: Sendable {
         case reply(Reply)
         /// More bytes came after a reply, before anything was sent that they could answer.
         case unexpectedBytes
@@ -21,14 +21,15 @@ package struct Session: Sendable {
         case sendFailed(MailSendError)
         /// The next piece of the message.
         case body(ByteView, in: ByteBuffer)
-        case bodyEnded
+        /// Only the final dot is left. `maySend` says whether the message may still go out, asked just now.
+        case bodyEnded(maySend: Bool)
         /// The rest of the message can't be had.
         case bodyUnavailable
         /// Say goodbye, once there is a result.
         case quit
     }
 
-    package enum Action: Sendable {
+    enum Action: Sendable {
         /// Send these bytes, then wait for a reply. They can hold a password.
         case send(ByteBuffer)
         /// Get the next piece of the message.
@@ -58,28 +59,28 @@ package struct Session: Sendable {
     private var offersSize = false
 
     /// - Parameter isSecure: the connection uses TLS. Without it nothing is sent at all.
-    package init(isSecure: Bool, name: ClientName, credentials: Credentials, envelope: Envelope) {
+    init(isSecure: Bool, name: ClientName, credentials: Credentials, envelope: Envelope) {
         self.isSecure = isSecure
         self.name = name
         self.credentials = credentials
         self.envelope = envelope
     }
 
-    package var result: SubmissionResult? {
+    var result: SubmissionResult? {
         if case .finished(let result, _) = state { result } else { nil }
     }
 
     /// There is a result, and the server is waiting for a command.
-    package var canQuit: Bool {
+    var canQuit: Bool {
         if case .finished(_, true) = state { true } else { false }
     }
 
     /// The step whose reply is awaited.
-    package var step: SubmissionResult.Step? {
+    var step: SubmissionResult.Step? {
         if case .waiting(let step) = state { step } else { nil }
     }
 
-    package mutating func handle(_ event: Event) -> Action {
+    mutating func handle(_ event: Event) -> Action {
         if case .finished(let result, let canQuit) = state {
             guard case .quit = event else { return .finished(result) }
             state = .finished(result, canQuit: false)
@@ -105,9 +106,10 @@ package struct Session: Sendable {
             } catch { return refuse(.badMessage(error), canQuit: false) }
             state = .sendingBody(encoder)
             return .sendBody(output)
-        case .bodyEnded:
+        case .bodyEnded(let maySend):
             guard case .sendingBody(let encoder) = state else { return interrupt(.unexpectedReply) }
             do throws(BodyError) { try encoder.finish() } catch { return refuse(.badMessage(error), canQuit: false) }
+            guard maySend else { return refuse(.heldBack, canQuit: false) }
             state = .waiting(.message)
             return .send(ByteBuffer(".\r\n"))
         case .bodyUnavailable:
