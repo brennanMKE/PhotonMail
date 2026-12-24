@@ -20,7 +20,7 @@ folders afterwards: together they take 650 MB.
 **Why the static build has no TLS.** PhotonHTTP has TLS on Linux only with its trait `OpenSSL`, which needs the
 system's library. PhotonMail passes on its own trait of that name, on by default, and the script turns it off.
 `serve` and `check` then refuse a configuration with a certificate, and other machines can't be answered without
-one. The SDK does contain BoringSSL, for curl. Whether PhotonHTTP could use that is a question for PhotonHTTP.
+one. The SDK does contain BoringSSL, for curl. Whether PhotonHTTP can use that is its issue 0301.
 
 **Why its tests can't be built.** The SDK has neither the module `Testing` nor `XCTest`, and its libraries can't be linked
 into a test bundle, which is a shared object.
@@ -36,7 +36,7 @@ into a test bundle, which is a shared object.
 | The ledger's clock | `CLOCK_BOOTTIME`: nobody can set it, and it runs during sleep. macOS: `CLOCK_MONOTONIC_RAW` | Stands still, so limits last longer |
 | Boot ID | `/proc/sys/kernel/random/boot_id` | Counts as a new start: time before it doesn't count, so limits last longer |
 | Random numbers | `getrandom`, which waits until the system has enough randomness, or `/dev/urandom` on old systems. Seen in the built program | The program ends |
-| Trusted certificates | Nothing connects to a mail server yet. PhotonHTTP has no TLS client for Linux ([TLS-CLIENT.md](TLS-CLIENT.md), request 3), and `MailConnection` refuses a connection without TLS | No mailbox can be connected |
+| Trusted certificates | Nothing connects to a mail server yet. PhotonHTTP has no TLS client for Linux ([TLS-CLIENT.md](TLS-CLIENT.md), request 3; its issue 0300), and `MailConnection` refuses a connection without TLS | No mailbox can be connected |
 | HTTPS certificate | Native build: the same checks, then OpenSSL. Static build: none | Refused |
 | Character sets | musl's `iconv` knows fewer names, see below | The text is marked as guessed |
 | Who uses the Unix socket | `SO_PEERCRED` instead of `getpeereid`, in PhotonHTTP | Refused |
@@ -71,6 +71,8 @@ into a test bundle, which is a shared object.
    `allowLocalEndpointReuse` says. A program of the **same user** that also sets it can probably listen there too and
    get some of the connections. Other users can't. PhotonHTTP would need a way to listen without it. Until then, run
    PhotonMail as a user of its own.
+   PhotonHTTP confirmed it on Linux on 2026-12-23 (its issue 0299): a second process of the same user got 37 of 200
+   connections. **Run PhotonMail as a user of its own there:** processes of other users can't join.
 3. **User IDs in containers.** Users that a container doesn't know all appear as 65534 (`nobody`). Don't run
    PhotonMail as that user.
 4. **Time namespaces** can shift the ledger's clock ([SEND-LEDGER.md](SEND-LEDGER.md)).
