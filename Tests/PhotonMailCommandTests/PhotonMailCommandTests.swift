@@ -34,6 +34,8 @@ extension ChildProcess {
     (["--version"], PhotonMailCommand.Command.version), (["serve", "--port", "0"], .serve(port: 0)),
     (["serve", "--port", "65535"], .serve(port: 65535)), (["serve", "--port", "65536"], nil), (["serve", "--port", "x"], nil),
     (["serve", "--socket", "/a/b"], .serveSocket(path: "/a/b")), (["serve", "--socket", ""], nil),
+    (["check"], .check(path: "photonmail.json")), (["check", "/a/b.json"], .check(path: "/a/b.json")),
+    (["check", "--help"], nil), (["check", ""], nil), (["check", "a", "b"], nil),
     (["serve"], nil), ([], nil), (["--nope"], nil), (["--version", "extra"], nil),
 ] as [([String], PhotonMailCommand.Command?)])
 func readsArguments(arguments: [String], command: PhotonMailCommand.Command?) {
