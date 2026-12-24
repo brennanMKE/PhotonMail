@@ -4,6 +4,11 @@
 
 import PackageDescription
 
+// Programs built with Swift 6.4.0 crash (issue #0056).
+#if compiler(<6.4.2)
+#error("PhotonMail needs Swift 6.4.2 or later, such as in Xcode 27.2: programs built with an older one crash")
+#endif
+
 let swiftSettings: [SwiftSetting] = [
     .enableUpcomingFeature("InternalImportsByDefault"),
     .enableUpcomingFeature("ExistentialAny"),

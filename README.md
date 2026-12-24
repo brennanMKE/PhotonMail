@@ -63,7 +63,7 @@ stores the password of a mail account: see [docs/PASSWORDS.md](docs/PASSWORDS.md
 
 ## Platforms
 
-macOS 15 or later. It also builds for Linux, but has never run there: see [docs/LINUX.md](docs/LINUX.md).
+macOS 15 or later. Building needs Swift 6.4.2 or later, such as in Xcode 27.2. It also builds for Linux, but has never run there: see [docs/LINUX.md](docs/LINUX.md).
 
 ## Releasing
 
