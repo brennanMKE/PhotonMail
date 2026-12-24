@@ -65,3 +65,7 @@ macOS 15 or later. It also builds for Linux, but has never run there: see [docs/
 ## Releasing
 
 Nothing is released yet. The steps are in [docs/RELEASING.md](docs/RELEASING.md).
+
+## License
+
+MIT. See [LICENSE](LICENSE).

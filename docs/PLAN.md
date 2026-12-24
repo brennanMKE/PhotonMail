@@ -296,7 +296,7 @@ A role may skip approval only if it also has a fixed list of allowed recipients.
 - The role, the token and the stop switch are asked again right before the final dot.
 - There is one attempt. A refused or failed one needs a new approval.
 - `SMTP` accepts only an `ApprovedMessage`, which only the outbox can make.
-- Nothing can approve yet: that needs #0010.
+- Nothing can approve yet: that is #0055.
 
 ### Rate limits
 
@@ -352,11 +352,9 @@ people it reaches. The approval screen and recipient allowlists are the protecti
 
 **The hardest one:** an agent with a shell, running as the same user as PhotonMail, can reach
 whatever that user can. A token doesn't stop it from reading PhotonMail's files or running the
-approve command. Approval therefore needs proof that a person is there (Touch ID on macOS), or
-the service must run as a different user from the agents. Proof at approval is not enough by
-itself: if that agent can read the stored credential, it can log in to the provider directly and
-needs no approval. So this starts with the first stored credential, in M2, and has to be settled
-before then (#0010; section 10, decisions 1, 2, 6 and 8).
+approve command. So the service runs as a different user from the agents, and a person proves that they
+are there by signing in again for each approval (section 10). What remains: an agent that controls the
+person's browser or screen could still trick them, and whoever controls the identity provider can approve.
 
 ## 7. Efficiency
 
@@ -475,6 +473,18 @@ Sending comes last on purpose: roles, audit and drafts are proven before anythin
   well with Tailscale, which provides certificates.
 - **iCloud is not a target.** PhotonMail connects to IMAP and SMTP servers.
 - **Locks inside PhotonMail are allowed** if they never block a request or its response.
+- **PhotonMail runs as its own system user,** and mailbox passwords are in a file that only this user can
+  read. An administrator sets it up once ([TRUST.md](TRUST.md), option B; #0010, #0030, #0052).
+- **No received mail is stored on disk** ([STORAGE.md](STORAGE.md), option 1; #0014).
+- **Agents are told about new mail** in the folders that their role can see (#0053). A connection waits with
+  IDLE while there is an agent to tell.
+- **A person approves a message with a fresh sign-in** at an identity provider that the owner of the server
+  runs: they see the exact message, then sign in again, for example with a passkey (#0055). Portiko is the
+  first provider. This replaces `sudo` and Touch ID as the proof.
+- **Several people use one server,** invited by its owner. Each has their own mailboxes and agents, and approves
+  only their own messages. The server's owner can't approve for them (#0054).
+- **The first real mailbox is at Gmail,** with an app password. The first host is a Mac.
+- **License: MIT,** as PhotonHTTP. Publishing still needs the owner's approval each time.
 
 This replaces the earlier suggestion of a Unix socket with nothing on the network. Until agents have
 tokens (M3), the server keeps refusing other machines unless it is configured otherwise (#0015).
@@ -483,27 +493,17 @@ configuration (#0025).
 
 ### Open
 
-1. **How approval proves a person is there** (before M2, with decision 2; #0010). Suggested: Touch
-   ID on macOS, with MailBroker's matching code and the message's recipients in the prompt. Linux
-   needs its own answer, such as a separate service user.
-   Options: [TRUST.md](TRUST.md). It assumes agents on the same machine. On a separate machine,
-   agents can't reach PhotonMail's files, so what remains is how the owner approves over the network
-   without an agent being able to. Waiting for the owner.
-2. **Where credentials live** (before M2; #0010). Suggested: a file only the service user can read
-   at first, then the Keychain once releases are signed with a stable identity: it ties access to
-   the code signature, so unsigned rebuilds cause prompts. Options: [TRUST.md](TRUST.md).
+1. **How approval proves a person is there.** Decided 2026-12-23: a fresh sign-in, see above.
+2. **Where credentials live.** Decided 2026-12-23: a file of PhotonMail's own user, see above.
 3. **STARTTLS** (before M5; #0013). Facts and a recommendation are in
    [TLS-CLIENT.md](TLS-CLIENT.md). Port 993 for IMAP and 465 for SMTP use TLS from the start, which
    is simpler. iCloud and Microsoft document SMTP only on 587 with STARTTLS. It works on macOS, but
    PhotonHTTP would have to add it.
 4. **OAuth** (after M5). App passwords cover personal Gmail, iCloud and Fastmail. Microsoft
    accounts need OAuth.
-5. **Local mail storage** (before M2, because it decides whether M2 needs IDLE and sync; #0014).
-   Suggested: store no message bodies, only the ledger, drafts and audit log. A cache would be
-   faster and allow reply tracking, but must be encrypted, as MailBroker's is.
-   Options: [STORAGE.md](STORAGE.md). Waiting for the owner.
+5. **Local mail storage.** Decided 2026-12-23: none, see above.
 6. **How agents connect.** Decided 2026-12-23: over HTTPS, see above.
-7. **License.** PhotonHTTP uses MIT.
+7. **License.** Decided 2026-12-23: MIT.
 8. **Which program hosts it.** Decided 2026-12-23: `photonmail`, see above. Mail and public sites
    should not share a process by default (section 6).
 9. **Sharing a mail connection.** Decided 2026-12-23: requests don't share it. They send events

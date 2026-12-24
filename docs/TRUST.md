@@ -1,7 +1,8 @@
 # Trust between agents and the service
 
-Options for #0010, prepared 2026-12-23. **Nothing here is decided.** The answer covers decisions 1, 2, 6
-and 8 in [PLAN.md](PLAN.md) section 10.
+Options for #0010, prepared 2026-12-23. **Decided by the owner on 2026-12-23: option B,** a system user of its own,
+but people approve with a fresh sign-in at an identity provider instead of `sudo` ([PLAN.md](PLAN.md) section 10).
+The rest of this paper is the reasoning from before.
 
 **Changed on 2026-12-23.** The owner decided that agents connect over HTTPS, from a company network or
 homelab ([PLAN.md](PLAN.md) section 10). This paper assumed agents on the same machine and a Unix
