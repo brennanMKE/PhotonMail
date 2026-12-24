@@ -28,7 +28,7 @@ extension ReadingReply {
         var members: [JSONOutput.Member] = []
         switch self {
         // They have no text from mail.
-        case .folders, .changed, .submission, .submissions: break
+        case .folders, .changed, .submission, .submissions, .watching, .watch: break
         case .search, .header, .text, .attachments, .attachment: members.append(.init("notice", .string(ReadingForm.notice)))
         }
         switch self {
@@ -57,8 +57,37 @@ extension ReadingReply {
         case .submissions(let list):
             members.add("submissions", .array(list.submissions.map { .object($0.members) }))
             members.add("omitted", list.omitted > 0 ? .integer(Int64(list.omitted)) : nil)
+        case .watching(let folders):
+            members.add("watching", .array(folders.map { .string($0.description) }))
+            members.add("note", folders.isEmpty ? nil : .string(
+                "The event watching says for each folder when it begins. Search the folder after that, to miss nothing."))
+        case .watch(let news): return news.json
         }
         return .object(members)
+    }
+}
+
+extension WatchNews {
+    var name: StaticString {
+        switch self {
+        case .started: "watching"
+        case .newMail: "new_mail"
+        case .searchAgain: "search_again"
+        case .ended: "watch_ended"
+        }
+    }
+
+    var json: JSONOutput {
+        switch self {
+        case .started(let folder), .searchAgain(let folder): return ["folder": .string(folder.description)]
+        case .ended(let folder, let reason): return ["folder": .string(folder.description), "reason": .string(reason.rawValue)]
+        case .newMail(let folder, let messages, let omitted):
+            var members: [JSONOutput.Member] = [
+                .init("folder", .string(folder.description)), .init("messages", .array(messages.map { .string($0.text) })),
+            ]
+            members.add("omitted", omitted > 0 ? .integer(Int64(omitted)) : nil)
+            return .object(members)
+        }
     }
 }
 

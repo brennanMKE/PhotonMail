@@ -121,10 +121,12 @@ package enum ReadingCommand: MailCommand {
     /// What became of the agent's own submissions: one, or `nil` for all.
     case submissions(OperationID?)
     case cancelSubmission(OperationID)
+    /// Tells the agent's event streams about new mail in these folders, and in no others. See ``WatchDesk``.
+    case watch([Policy.FolderName])
 
     package var isRead: Bool {
         switch self {
-        case .folders, .search, .header, .text, .attachments, .attachment, .submissions: true
+        case .folders, .search, .header, .text, .attachments, .attachment, .submissions, .watch: true
         case .change, .submit, .cancelSubmission: false
         }
     }
@@ -138,6 +140,7 @@ package enum ReadingCommand: MailCommand {
         case .change(let request): request.byteCount
         case .submit(let request): request.byteCount
         case .submissions, .cancelSubmission: 32
+        case .watch(let folders): folders.reduce(0) { $0 + $1.description.utf8.count }
         }
     }
 }

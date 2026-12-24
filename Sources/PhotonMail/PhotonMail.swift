@@ -98,7 +98,8 @@ public struct PhotonMail: HTTPMiddleware, ServerComponent {
     package static func serving<Connector: MailConnector, C: Clock>(
         _ accounts: [Policy.AccountName: MailAccount<Connector, C>], log: AuditLog, ledger: SendLedger? = nil, tokens: TokenRegistry,
         clock: C, configuration: Configuration = Configuration(), limits: ReadingLimits = ReadingLimits(),
-        sending settings: SendingSettings = SendingSettings(), now: @escaping @Sendable () -> Int64,
+        sending settings: SendingSettings = SendingSettings(), watching: WatchSettings = WatchSettings(),
+        now: @escaping @Sendable () -> Int64,
         role: @escaping @Sendable (AgentID, Policy.AccountName) -> Role?
     ) async throws(ConfigurationError) -> (mail: PhotonMail, service: MailService<ReadingWorker<Connector, C>, C>, background: MailBackground) {
         let sendingAccounts = accounts.compactMapValues(\.sending)
@@ -118,15 +119,19 @@ public struct PhotonMail: HTTPMiddleware, ServerComponent {
             }, submissions: Submissions(remembering: memory?.sends ?? []) { start.duration(to: clock.now) }, secret: secret)
         }
         var workers: [AccountID: ReadingWorker<Connector, C>] = [:]
+        var watches: [Policy.AccountName: WatchDesk] = [:]
         for (name, account) in accounts {
-            workers[AccountID(name.description)] = ReadingWorker(
-                account: name, sender: account.sender, mailbox: account.mailbox, sending: account.sending == nil ? nil : desk, log: log, limits: limits, now: now
-            ) { agent in
+            let ownRole: @Sendable (Agent) -> Role? = { agent in
                 let found = role(agent.id, name)
                 // Last, because roles change after old tokens are revoked. The hand-off's check came before
                 // the role was looked up.
                 return tokens.isValid(agent) ? found : nil
             }
+            let watch = WatchDesk(account: name, log: log, now: now, isValid: { tokens.isValid($0) }, role: ownRole)
+            watches[name] = watch
+            workers[AccountID(name.description)] = ReadingWorker(
+                account: name, sender: account.sender, mailbox: account.mailbox, sending: account.sending == nil ? nil : desk, watching: watch,
+                log: log, limits: limits, now: now, role: ownRole)
         }
         // In a fixed order, so that agents get the same list every time.
         let names = accounts.keys.sorted { $0.description < $1.description }
@@ -141,9 +146,17 @@ public struct PhotonMail: HTTPMiddleware, ServerComponent {
                 handOff.tell(.submission(news.report), to: news.agent, in: AccountID(news.account.description))
             }
         }
-        let mail = try PhotonMail(configuration: configuration, service: service) { server, serve in
+        let mail = try PhotonMail(configuration: configuration, service: service) { [watches] server, serve in
             await withTaskGroup(of: Void.self) { group in
                 for account in accounts.values { group.addTask { await account.mailbox.run() } }
+                for (name, desk) in watches {
+                    guard let mailbox = accounts[name]?.mailbox else { continue }
+                    group.addTask {
+                        await desk.run(mailbox, settings: watching) { news, agent in
+                            await handOff.tell(.watch(news), to: agent, in: AccountID(name.description))
+                        }
+                    }
+                }
                 group.addTask {
                     await server.draining.wait()
                     sender?.stop()

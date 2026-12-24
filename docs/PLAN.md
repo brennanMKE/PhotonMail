@@ -107,6 +107,8 @@ request ──> check ──> bounded queue ──> mail system (tasks) ──> 
 - **Shutdown.** When the server drains, new commands get 503, streams end, commands that haven't
   started are reported as not done, and a send in progress is recorded before the task ends. For that, the
   sender, the ledger and the audit log run around the server, not in its component ([OUTBOX.md](OUTBOX.md)).
+- **New mail** (#0053). One more task for each account owns the connections that wait for new mail, one for each folder that
+  somebody watches ([WATCHING.md](WATCHING.md)). Its news goes to the agents' event streams through the account's task.
 - **Accounts from the configuration** (#0049). `ConfiguredMail.connected` makes them. Passwords come from one `PasswordSource`, asked for
   each connection. They are in a file ([PASSWORDS.md](PASSWORDS.md), #0030). The audit log is in `dataFolder`, the ledger in a
   folder of its own in there.
@@ -257,6 +259,12 @@ the record `allowed`, and make the change; write the outcome; answer.
 - **What the server says stays here.** Agents get PhotonMail's own words for each reason.
 - **Drafts** are plain text from the account's address, with at least one recipient and no Bcc.
 
+### Telling about new mail
+
+[WATCHING.md](WATCHING.md) describes it (#0053). Each new message is checked with the rules of a search, against the role as it is
+when the agent would be told. If the role sees none of them, nothing happens: no event and no record. News comes at fixed times,
+so that it doesn't tell when hidden mail came.
+
 ### REST and MCP
 
 [API.md](API.md) describes both (#0034). They share one translation to `ReadingCommand` and one from its reply to
@@ -274,6 +282,7 @@ a folder that it can see:
 | That about 1,000 hidden messages or more match a search, and roughly where | The page isn't full and has a mark | The mark is a round number |
 | Whether, and about how many, hidden messages match a search | It takes longer, because their headers are fetched and checked | Mail too old for the role is left out of the server's search |
 | About how much mail arrives in the folder | UIDs of its own messages have gaps | Nothing |
+| That very much hidden mail came within seconds, while it watches the folder | News comes later than usual | At most 200 messages are looked at every 10 seconds, so fewer don't show |
 
 The second one matters most: a role that may search text could test for words in hidden mail by timing.
 Adding the role's people to the server's search would nearly end it, but servers differ in how they
@@ -366,7 +375,7 @@ a mail server, so the costs that matter are **idle work, round trips, bytes fetc
 per message**.
 
 - **Sleep when idle.** Use IMAP IDLE where the server has it, instead of polling. IDLE watches
-  one folder per connection and is only worth holding open if something uses the news (#0014).
+  one folder per connection and is only held open while an agent listens (#0014, #0053).
 - **Few round trips.** Reuse connections and pipeline IMAP commands where that is safe.
 - **Fetch only what is needed.** Headers and structure first, then single body parts. Never
   download an attachment to show a subject line.
@@ -479,7 +488,7 @@ Sending comes last on purpose: roles, audit and drafts are proven before anythin
   read. An administrator sets it up once ([TRUST.md](TRUST.md), option B; #0010, #0030, #0052).
 - **No received mail is stored on disk** ([STORAGE.md](STORAGE.md), option 1; #0014).
 - **Agents are told about new mail** in the folders that their role can see (#0053). A connection waits with
-  IDLE while there is an agent to tell.
+  IDLE while there is an agent to tell ([WATCHING.md](WATCHING.md)).
 - **A person approves a message with a fresh sign-in** at an identity provider that the owner of the server
   runs: they see the exact message, then sign in again, for example with a passkey (#0055). Portiko is the
   first provider. This replaces `sudo` and Touch ID as the proof.

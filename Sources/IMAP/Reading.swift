@@ -291,7 +291,7 @@ extension Client {
     // MARK: Steps
 
     /// Opens the folder for reading, unless it is open like that already.
-    private nonisolated(nonsending) func open(_ name: FolderName) async throws -> Session.Folder {
+    nonisolated(nonsending) func open(_ name: FolderName) async throws -> Session.Folder {
         if case .open(let folder) = session.state, folder.name == name, !folder.isForChanging { return folder }
         try await run(.examine(name)) { _ in }
         guard case .open(let folder) = session.state else { throw ReadingError.refused(nil) }
@@ -299,7 +299,7 @@ extension Client {
     }
 
     /// Runs a command that has to succeed.
-    private nonisolated(nonsending) func run(
+    nonisolated(nonsending) func run(
         _ command: Command, _ receive: nonisolated(nonsending) (Delivery) async throws -> Void
     ) async throws {
         let result: CommandResult

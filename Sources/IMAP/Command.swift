@@ -28,6 +28,8 @@ package enum Command: Sendable, Equatable {
     /// Fetches from the open folder. The UIDs belong to its `uidValidity`: if the folder was rebuilt since,
     /// they may mean other messages, and the command is refused.
     case fetch(UIDSet, [FetchItem], uidValidity: UInt32)
+    /// Waits for news about the open folder (RFC 2177). It ends with ``Session/Event/endIdle``.
+    case idle
 }
 
 /// UIDs of messages in one folder.

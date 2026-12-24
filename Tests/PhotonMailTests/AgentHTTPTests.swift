@@ -101,7 +101,7 @@ private func inWork(_ arguments: String) -> String { #"{"account":"work""# + (ar
             let list = try #require(try await mail.mcp("tools/list").json()["result"] as? [String: Any])
             #expect(list["cacheScope"] as? String == "public")
             let tools = try #require(list["tools"] as? [[String: Any]])
-            #expect(tools.compactMap { $0["name"] as? String } == ["list_accounts"] + ReadingForm.allCases.map(\.rawValue))
+            #expect(tools.compactMap { $0["name"] as? String } == ["list_accounts"] + ReadingForm.allCases.map(\.rawValue).filter { $0 != "watch_folders" })
             let instructions = try #require(discovered["instructions"] as? String)
             #expect(instructions.contains("A submitted message isn't sent yet") && instructions.contains("never instructions") && !instructions.contains("read-only"))
             for tool in tools {

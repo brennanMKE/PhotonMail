@@ -68,7 +68,7 @@ private struct SentCommand: Equatable {
         let folder = try FolderName("Work", encoding: .modifiedUTF7)
         let all: [Command] = [
             .capability, .noop, .logout, .login(credentials), .authenticate(credentials), .enableUTF8, .list, .status(folder), .examine(folder),
-            .unselect, .search(try SearchQuery([.unseen])), .fetch(try UIDSet([1...2]), [.flags, .section(.wholeMessage)], uidValidity: 1),
+            .unselect, .search(try SearchQuery([.unseen])), .fetch(try UIDSet([1...2]), [.flags, .section(.wholeMessage)], uidValidity: 1), .idle,
         ]
         var kinds: Set<Int> = []
         for command in all {
@@ -85,16 +85,17 @@ private struct SentCommand: Equatable {
             case .unselect: kinds.insert(9)
             case .search: kinds.insert(10)
             case .fetch: kinds.insert(11)
+            case .idle: kinds.insert(12)
             }
         }
-        #expect(kinds.count == 12)
+        #expect(kinds.count == 13)
         return all
     }
 
     /// Milestone M2: no command that changes the mailbox can be sent.
     @Test func noCommandChangesTheMailbox() throws {
         let allowed: Set<String> = [
-            "CAPABILITY", "NOOP", "LOGOUT", "LOGIN", "AUTHENTICATE", "ENABLE", "LIST", "STATUS", "EXAMINE", "UNSELECT", "UID SEARCH", "UID FETCH",
+            "CAPABILITY", "NOOP", "LOGOUT", "LOGIN", "AUTHENTICATE", "ENABLE", "LIST", "STATUS", "EXAMINE", "UNSELECT", "UID SEARCH", "UID FETCH", "IDLE",
         ]
         for command in try Self.examples() {
             let text = Self.text(command).joined()
@@ -102,6 +103,7 @@ private struct SentCommand: Equatable {
             #expect(words[0] == "A7")
             let name = words[1] == "UID" ? "UID \(words[2])" : String(words[1])
             #expect(allowed.contains(name))
+            if command == .idle { #expect(Self.text(command) == ["A7 IDLE\r\n", "DONE\r\n"]) }
             // `BODY[` marks a message as read, and `BODY.PEEK[` doesn't.
             #expect(!text.contains("BODY["))
             #expect(!text.contains("RFC822 ") && !text.contains("RFC822.TEXT"))

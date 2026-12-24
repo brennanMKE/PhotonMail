@@ -46,6 +46,18 @@ package protocol MailWorker: Sendable {
     /// The task is cancelled when nobody wants a read any more, and for any command when the
     /// server stops without waiting. End soon then, but record a change first.
     func perform(_ command: Command, as id: OperationID, for agent: Agent) async throws(MailWorkError) -> Reply
+
+    /// Whether this agent, with this token, has an open event stream now. Told when the first one opens and when the
+    /// last one ends, but not at shutdown. It must return at once.
+    func listening(_ isListening: Bool, _ agent: Agent)
+
+    /// A token was revoked, or roles have changed. It must return at once.
+    func accessChanged()
+}
+
+extension MailWorker {
+    package func listening(_ isListening: Bool, _ agent: Agent) {}
+    package func accessChanged() {}
 }
 
 /// How a command ended.

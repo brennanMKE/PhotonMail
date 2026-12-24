@@ -195,6 +195,10 @@ package enum ReadingReply: MailReply, Equatable {
     /// A message that was submitted or cancelled.
     case submission(SubmissionReport)
     case submissions(SubmissionList)
+    /// The folders that are watched for the agent now.
+    case watching([Policy.FolderName])
+    /// Only as an event.
+    case watch(WatchNews)
 
     package var byteCount: Int {
         switch self {
@@ -207,6 +211,8 @@ package enum ReadingReply: MailReply, Equatable {
         case .changed(let report): report.byteCount
         case .submission: SubmissionReport.byteCount
         case .submissions(let list): (list.submissions.count + 1) * SubmissionReport.byteCount
+        case .watching(let folders): folders.reduce(16) { $0 + $1.description.utf8.count }
+        case .watch(let news): news.byteCount
         }
     }
 }

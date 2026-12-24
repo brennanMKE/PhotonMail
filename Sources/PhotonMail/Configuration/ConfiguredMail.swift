@@ -184,7 +184,8 @@ package struct ConfiguredMail: Sendable {
                 try await PasswordRequest.credentials(for: account, from: passwords, clock: clock)
             }
             let mailbox = IMAP.Mailbox(
-                connector: connector(account.imap), clock: clock, report: { reports.note($0, of: .imap, for: account) }, credentials: credentials)
+                connector: connector(account.imap), clock: clock, report: { reports.note($0, of: .imap, for: account) },
+                reportWatching: { reports.note($0, of: .watching, for: account) }, credentials: credentials)
             // The reader has made sure that there is a limit if any role may send.
             let sending = account.limit.map { limit in
                 SendingAccount(

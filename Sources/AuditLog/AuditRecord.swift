@@ -43,6 +43,10 @@ package struct AuditRecord: Sendable, Hashable {
 
     package enum Action: Sendable, Hashable {
         case folders, search, headers, read, attachments, label, trash, draft
+        /// Watching a folder for new mail: ``Result/allowed`` when it begins, and another result when it ends.
+        case watch
+        /// The agent is told about new messages in a folder. One record for all that it is told of at once.
+        case notify
         case move(to: FolderName)
         /// All recipients: To, Cc and Bcc. Only this action and the ones below have addresses.
         case send(to: [EmailAddress])
@@ -61,7 +65,7 @@ package struct AuditRecord: Sendable, Hashable {
             switch self {
             case .send(let people), .submit(let people), .approve(let people), .reject(let people), .cancel(let people),
                  .expire(let people): people
-            case .folders, .search, .headers, .read, .attachments, .label, .move, .trash, .draft: nil
+            case .folders, .search, .headers, .read, .attachments, .label, .move, .trash, .draft, .watch, .notify: nil
             }
         }
 
@@ -76,6 +80,8 @@ package struct AuditRecord: Sendable, Hashable {
             case .move: "move"
             case .trash: "trash"
             case .draft: "draft"
+            case .watch: "watch"
+            case .notify: "notify"
             case .send: "send"
             case .submit: "submit"
             case .approve: "approve"
@@ -136,6 +142,8 @@ package struct AuditRecord: Sendable, Hashable {
         case alreadyTried
         /// The agent, or all agents together, have too many messages in the outbox.
         case tooManyWaiting
+        /// The agent, or all agents together, watch too many folders.
+        case tooManyFolders
         case ledgerUnavailable
         /// No connection, or the login failed.
         case mailServerUnavailable
@@ -172,6 +180,7 @@ package struct AuditRecord: Sendable, Hashable {
             case .expired: "expired"
             case .alreadyTried: "alreadyTried"
             case .tooManyWaiting: "tooManyWaiting"
+            case .tooManyFolders: "tooManyFolders"
             case .ledgerUnavailable: "ledgerUnavailable"
             case .mailServerUnavailable: "mailServerUnavailable"
             case .mailServerRefused: "mailServerRefused"

@@ -48,6 +48,7 @@ struct DemoWorker: MailWorker {
         switch command {
         case .change: throw .refused("The demo mailbox can't be changed.")
         case .submit, .submissions, .cancelSubmission: throw .refused("The demo account can't send mail.")
+        case .watch: throw .refused("The demo mailbox gets no new mail.")
         case .folders:
             return .folders(FolderList(folders: [FolderEntry(name: inbox, use: .inbox)], omitted: 0))
         case .search(let request):

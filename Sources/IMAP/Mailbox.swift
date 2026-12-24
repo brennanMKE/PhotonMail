@@ -25,8 +25,10 @@ package enum MailboxError: Error, Sendable, Equatable {
 
 /// One account's connection: opened when it is needed, kept for a while, and then closed.
 ///
-/// There is at most one connection. ``run()`` owns it, and ``use(canRepeat:_:)`` gives it work, one
+/// There is at most one connection for commands. ``run()`` owns it, and ``use(canRepeat:_:)`` gives it work, one
 /// piece at a time.
+///
+/// ``watch(_:settings:receive:)`` has a connection of its own for each folder.
 package final class Mailbox<Connector: MailConnector, C: Clock>: Sendable where C.Duration == Duration {
     package typealias MailClient = Client<Connector.Transport, C>
 
@@ -82,18 +84,22 @@ package final class Mailbox<Connector: MailConnector, C: Clock>: Sendable where 
     }
 
     private let connector: Connector
-    private let credentials: @Sendable () async throws -> Credentials
-    private let clock: C
+    let credentials: @Sendable () async throws -> Credentials
+    let clock: C
     private let settings: Settings
     private let report: @Sendable (ConnectionProblem?) -> Void
+    let reportWatching: @Sendable (ConnectionProblem?) -> Void
+    let watchGate = WatchGate<C.Instant>()
     private let messages: BoundedAsyncQueue<Message>
 
     /// - Parameters:
     ///   - credentials: called for each new connection. The result isn't kept. It must have a time limit.
     ///   - report: told for each connection why it failed, or `nil` once it is logged in. For the owner. It must
     ///     return at once.
+    ///   - reportWatching: the same for the connections of ``watch(_:settings:receive:)``.
     package init(
         connector: Connector, clock: C, settings: Settings = Settings(), report: @escaping @Sendable (ConnectionProblem?) -> Void = { _ in },
+        reportWatching: @escaping @Sendable (ConnectionProblem?) -> Void = { _ in },
         credentials: @escaping @Sendable () async throws -> Credentials
     ) {
         self.connector = connector
@@ -101,6 +107,7 @@ package final class Mailbox<Connector: MailConnector, C: Clock>: Sendable where 
         self.clock = clock
         self.settings = settings
         self.report = report
+        self.reportWatching = reportWatching
         messages = BoundedAsyncQueue(capacity: settings.waitingLimit)
     }
 
@@ -224,7 +231,7 @@ package final class Mailbox<Connector: MailConnector, C: Clock>: Sendable where 
         }
     }
 
-    private static func problem(_ error: any Error) -> ConnectionProblem {
+    static func problem(_ error: any Error) -> ConnectionProblem {
         switch error {
         case MailboxError.loginFailed: .loginRefused
         // Only the time limit in `connect()` gives this.
@@ -296,7 +303,7 @@ package final class Mailbox<Connector: MailConnector, C: Clock>: Sendable where 
         }
     }
 
-    private func connect() async throws -> Connector.Transport {
+    func connect() async throws -> Connector.Transport {
         try await withThrowingTaskGroup(of: Connector.Transport?.self) { group in
             group.addTask { [connector] in try await connector.connect() }
             group.addTask { [clock, settings] in

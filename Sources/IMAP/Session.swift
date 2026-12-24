@@ -16,6 +16,8 @@ package struct Session: Sendable {
         case sendFailed(MailSendError)
         /// The draft's content was sent, except for these last bytes.
         case contentEnds(ByteBuffer)
+        /// Ends ``Command/idle``. Only while ``Session/isIdling``.
+        case endIdle
     }
 
     /// Why there will be no more responses.
@@ -88,6 +90,12 @@ package struct Session: Sendable {
     /// A command is running, or stopped in the middle of its answer.
     package var isBusy: Bool { current != nil }
 
+    /// The server has agreed to ``Command/idle``, and wasn't told to stop yet.
+    package private(set) var isIdling = false
+    /// How often the server said how many messages are in the open folder, not counting when it was opened. It
+    /// says so when one arrives.
+    package private(set) var arrivals = 0
+
     /// From the last ``ChangeCommand``.
     private(set) var evidence = Evidence()
     /// The end of the last change was handed to the transport, so the server may have done it. Before that
@@ -138,6 +146,7 @@ package struct Session: Sendable {
         case .failed(let failure): Action.close(Self.error(for: failure))
         case .sendFailed(let error): sendFailed(error)
         case .contentEnds(let bytes): endContent(with: bytes)
+        case .endIdle: endIdle()
         }
         if case .close = action { end() }
         return action
@@ -146,6 +155,7 @@ package struct Session: Sendable {
     private mutating func end() {
         state = .closed
         current = nil
+        isIdling = false
         capabilities = nil
         foundUID = nil
     }
@@ -245,6 +255,12 @@ package struct Session: Sendable {
         return .send(bytes)
     }
 
+    private mutating func endIdle() -> Action {
+        guard isIdling, let piece = current?.pieces.popFirst() else { return .close(.protocolViolation) }
+        isIdling = false
+        return .send(piece)
+    }
+
     private func refusal(of command: Command) -> CommandRefusal? {
         guard current == nil else { return .busy }
         guard state != .waitingForGreeting else { return .wrongState }
@@ -274,8 +290,14 @@ package struct Session: Sendable {
         case .fetch(_, _, let uidValidity):
             guard case .open(let folder) = state, !folder.isForChanging else { return .wrongState }
             return folder.uidValidity == uidValidity ? nil : .folderRebuilt
+        case .idle:
+            guard case .open(let folder) = state, !folder.isForChanging else { return .wrongState }
+            return canIdle ? nil : .notSupported
         }
     }
+
+    /// The server has `IDLE` (RFC 2177).
+    package var canIdle: Bool { capabilities?.has("IDLE") == true || capabilities?.has("IMAP4rev2") == true }
 
     // MARK: Responses
 
@@ -288,7 +310,11 @@ package struct Session: Sendable {
             }
             return finish(running, status, in: response)
         case .continuation:
-            guard let running = current, !isComplete(running) else { return .close(.protocolViolation) }
+            guard let running = current, !isComplete(running), !isIdling else { return .close(.protocolViolation) }
+            if case .idle = running.command {
+                isIdling = true
+                return .wait
+            }
             guard let piece = current?.pieces.popFirst() else { return .sendContent }
             if let current, let change = current.change { isHandedOver = change.changesMail && isComplete(current) }
             return .send(piece)
@@ -301,7 +327,12 @@ package struct Session: Sendable {
                 encoder.isUTF8 = true
             }
         case .exists(let count):
-            if current?.opensFolder == true { current?.messageCount = count } else { updateFolder { $0.messageCount = count } }
+            if current?.opensFolder == true {
+                current?.messageCount = count
+            } else {
+                arrivals += 1
+                updateFolder { $0.messageCount = count }
+            }
         case .expunge:
             evidence.hasExpunged = true
             updateFolder { if $0.messageCount > 0 { $0.messageCount -= 1 } }
@@ -401,6 +432,7 @@ package struct Session: Sendable {
 
     private mutating func finish(_ running: Running, _ status: Status, in response: Response) -> Action {
         current = nil
+        isIdling = false
         let isOK = status.condition == .ok
         var result = CommandResult(
             condition: isOK ? .ok : status.condition == .no ? .no : .bad, reason: status.code?.reason, serverText: response.text(status.text),
@@ -422,7 +454,7 @@ package struct Session: Sendable {
             if isOK { state = .authenticated }
         case .logout:
             end()
-        case .capability, .noop, .enableUTF8, .list, .status, .search, .fetch:
+        case .capability, .noop, .enableUTF8, .list, .status, .search, .fetch, .idle:
             break
         case nil:
             guard isOK, case .select(let name)? = running.change else { break }

@@ -38,6 +38,11 @@ package struct CommandEncoder: Sendable, Equatable {
         output.add(Self.tag(number) + " ")
         switch command {
         case .capability: output.add("CAPABILITY")
+        case .idle:
+            // The second piece ends it.
+            output.add("IDLE\r\n")
+            output.pieces.append(ByteBuffer())
+            output.add("DONE")
         case .noop: output.add("NOOP")
         case .logout: output.add("LOGOUT")
         case .unselect: output.add("UNSELECT")

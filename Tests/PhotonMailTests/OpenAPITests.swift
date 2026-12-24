@@ -121,7 +121,7 @@ private struct Schemas {
                 #expect(result.text.contains(#""outcome":"done""#))
                 try check(result, "get", outcome)
             }
-            let examples = AgentHTTPTests.results.map { ($0.name, $0.arguments) } + SubmittingTests.examples
+            let examples = AgentHTTPTests.results.map { ($0.name, $0.arguments) } + SubmittingTests.examples + [WatchingTests.example]
             for (name, arguments) in examples + examples.map({ ($0.0, $0.1.replacing("7.5.", with: "7.6.")) }) {
                 let path = "/mail/accounts/work/commands/\(name)"
                 let accepted = try await mail.request("POST", path, headers: [MailServer.json], body: arguments)
@@ -136,6 +136,11 @@ private struct Schemas {
                 try check(try await mail.request("POST", path, body: "{}", as: "X: y"), "post", command + name)
                 try check(try await mail.request("POST", path.replacing("work", with: "x"), body: "{}"), "post", command + name)
             }
+            let events = try await mail.openEvents()
+            let (_, watching) = try await mail.command("watch_folders", WatchingTests.example.1)
+            #expect(watching.text.contains(#""watching":["INBOX"]"#))
+            try check(watching, "get", outcome)
+            await events.transport.close(.abort)
             let (_, refused) = try await mail.command("read_text", #"{"message":"7.9.INBOX"}"#)
             try check(refused, "get", outcome)
             let (_, failed) = try await mail.command("read_text", #"{"message":"8.9.INBOX"}"#)
@@ -159,7 +164,7 @@ private struct Schemas {
             let events = "/accounts/{account}/events"
             func post(_ name: String) async throws -> Response {
                 let path = "/mail/accounts/work/commands/\(name)"
-                let arguments = (AgentHTTPTests.results.map { ($0.name, $0.arguments) } + SubmittingTests.examples).first { $0.0 == name }!.1
+                let arguments = (AgentHTTPTests.results.map { ($0.name, $0.arguments) } + SubmittingTests.examples + [WatchingTests.example]).first { $0.0 == name }!.1
                 return try Response(Array(try await mail.request("POST", path, headers: [MailServer.json], body: arguments).utf8))
             }
             func get(_ path: String) async throws -> Response { try Response(Array(try await mail.request("GET", "/mail" + path).utf8)) }
@@ -196,6 +201,22 @@ private struct Schemas {
         }
         let states = ((schemas.all["Submission"]?["properties"] as? [String: [String: Any]])?["state"])?["enum"] as? [String]
         #expect(states == SubmissionState.allCases.map(\.rawValue))
+    }
+
+    @Test func everyWatchEventIsDocumented() throws {
+        let news: [(WatchNews, String)] = [
+            (.started(folder("a\"b")), "WatchedFolder"), (.searchAgain(folder("INBOX")), "WatchedFolder"),
+            (.newMail(folder("INBOX"), [reference(5)], omitted: 0), "NewMail"), (.newMail(folder("INBOX"), [reference(5)], omitted: 2), "NewMail"),
+            (.ended(folder("INBOX"), .notAllowed), "WatchEnd"), (.ended(folder("INBOX"), .notFound), "WatchEnd"),
+            (.ended(folder("INBOX"), .unavailable), "WatchEnd"),
+        ]
+        let about = paths["/accounts/{account}/events"]?["get"]?["description"] as? String
+        for (news, schema) in news {
+            let bytes = news.json.bytes
+            let value = try JSONSerialization.jsonObject(with: Data(bytes.readableView.string(in: bytes).utf8))
+            #expect(schemas.problems(value, ["$ref": "#/components/schemas/\(schema)"]).isEmpty)
+            #expect(about?.contains(news.name.description) == true && about?.contains(schema) == true)
+        }
     }
 
     /// Outcomes that take a special moment, and every word that the code has for them.

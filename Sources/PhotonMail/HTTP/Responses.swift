@@ -102,7 +102,8 @@ extension HTTPResponse {
             case .refused(.tooManyStreams): try await writer.write(event: "refused", ["reason": "too_many_streams"])
             case .finished(let id, let outcome): try await writer.write(event: "finished", outcome.json(for: id))
             case .keyReused(let id): try await writer.write(event: "key_reused", ["operation": .string(id.description)])
-            // The only news there is.
+            case .news(.watch(let news)): try await writer.write(event: news.name, news.json)
+            // The only other news there is.
             case .news(let reply): try await writer.write(event: "submission", reply.json)
             }
             return true
