@@ -171,6 +171,19 @@ Rules:
   Otherwise search answers questions about mail the role can't see.
 - `photonmail check` validates the config and explains in words what each role allows.
 
+### Audit log
+
+`AuditLog` (#0033) writes one line of JSON for each request and decision to `audit.jsonl`, in a folder
+of its own.
+
+- **No record, no action.** The mail system records first and refuses the action if that fails. HTTP
+  handlers never record, because it waits for the disk.
+- **No free text.** Reasons are a fixed list. The module can't import `Policy`, so `PhotonMail`
+  translates its refusals. Only sending records addresses.
+- **Power cuts.** A record about sending is forced onto the disk before the action goes on. The others
+  survive a crash of PhotonMail, but a power cut may lose the last ones.
+- **Limits.** A file is replaced at 10 MB and 10 old ones are kept. There is no limit on their age.
+
 ## 5. Sending
 
 ### Approval
