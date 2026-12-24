@@ -94,6 +94,9 @@ extension Client {
     package static var folderLimit: Int { 5000 }
     /// Most messages in one page or one list of overviews.
     package static var pageLimit: Int { 200 }
+    /// Most messages that one search command covers. Even if each of them matches and none are neighbors, the
+    /// answer is shorter than ``ResponseLimits/lineLength``.
+    static var searchPart: UInt32 { 10_000 }
     /// Longest header read for an overview.
     package static var headerLimit: Int { 64 * 1024 }
     /// How much of a message is searched for its text.
@@ -131,6 +134,8 @@ extension Client {
 
     /// The newest messages that match, at most `limit` of them.
     ///
+    /// A large folder is searched in parts, from the newest message on, until there are enough.
+    ///
     /// - Parameter before: only messages with a lower UID, for the next page.
     package nonisolated(nonsending) func search(
         _ keys: [SearchQuery.Key], in folder: FolderName, limit: Int, before: UInt32? = nil
@@ -143,13 +148,25 @@ extension Client {
             keys.append(.uids(try UIDSet([1...(before - 1)])))
         }
         var newest = NewestUIDs(limit: limit + 1, before: before ?? .max)
-        try await run(.search(try SearchQuery(keys))) { delivery in
-            guard case .response(let response) = delivery else { return }
-            switch response.content {
-            case .search(let uids): newest.add(uids.lazy.filter { $0 > 0 }.map { $0...$0 })
-            case .extendedSearch(let result): newest.add(result.all)
-            default: break
+        var first = open.messageCount > Self.searchPart ? open.messageCount - Self.searchPart + 1 : 1
+        // With the messages that came since the server gave the number.
+        var last: UInt32?
+        while true {
+            let positions = first == 1 && last == nil ? nil : SearchQuery.Positions(first: first, last: last)
+            try await run(.search(try SearchQuery(keys, at: positions))) { delivery in
+                guard case .response(let response) = delivery else { return }
+                switch response.content {
+                case .search(let uids): newest.add(uids.lazy.filter { $0 > 0 }.map { $0...$0 })
+                case .extendedSearch(let result): newest.add(result.all)
+                default: break
+                }
             }
+            guard first > 1, newest.uids.count <= limit, case .open(let now) = session.state else { break }
+            // When messages are deleted meanwhile, later ones move down, so some are seen twice but none is missed.
+            let next = min(first - 1, now.messageCount)
+            guard next > 0 else { break }
+            last = next
+            first = next > Self.searchPart ? next - Self.searchPart + 1 : 1
         }
         return SearchPage(uidValidity: open.uidValidity, uids: Array(newest.uids.prefix(limit)), hasMore: newest.uids.count > limit)
     }
