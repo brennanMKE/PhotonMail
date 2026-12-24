@@ -482,7 +482,9 @@ Sending comes last on purpose: roles, audit and drafts are proven before anythin
   runs: they see the exact message, then sign in again, for example with a passkey (#0055). Portiko is the
   first provider. This replaces `sudo` and Touch ID as the proof.
 - **Several people use one server,** invited by its owner. Each has their own mailboxes and agents, and approves
-  only their own messages. The server's owner can't approve for them (#0054).
+  only their own messages. The server's owner can't approve for them (#0054). **At first there is one person:** the
+  owner uses PhotonMail on their own Mac and refines it before more people come. So the rules between people are
+  built in from the start, but invitations wait.
 - **The first real mailbox is at Gmail,** with an app password. The first host is a Mac.
 - **License: MIT,** as PhotonHTTP. Publishing still needs the owner's approval each time.
 
@@ -510,6 +512,13 @@ configuration (#0025).
    into the mail system and never wait for it (section 3; #0011). The two
    short locks at the hand-off are approved, and others inside PhotonMail too, if they never block a
    request.
+
+### Later, not planned yet
+
+- **Companies.** A company could run PhotonMail for every employee in its directory, such as LDAP, with IMAP and
+  SMTP access granted automatically. Out of scope until the owner has used and refined PhotonMail. Until then,
+  don't build for it, but don't tie a person to one mailbox password or to a line in the configuration in a way
+  that would rule it out.
 
 ## 11. Standards
 
