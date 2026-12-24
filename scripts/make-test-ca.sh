@@ -54,7 +54,19 @@ extendedKeyUsage = serverAuth
 subjectAltName = DNS:$host
 END
   printf '[req]\ndistinguished_name = name\nprompt = no\n[name]\nCN = %s\n' "$host" >leaf.cnf
-  "$OPENSSL" ecparam -name prime256v1 -genkey -noout -out leaf.key
+  # LibreSSL drops the zero byte that 1 key in 256 starts with, and macOS then finds no identity in
+  # the .p12 (#0024). A key of full length has 121 bytes.
+  tries=0
+  length=0
+  until [ "$length" -eq 121 ]; do
+    tries=$((tries + 1))
+    if [ "$tries" -gt 10 ]; then
+      echo "make-test-ca: no usable key after 10 tries" >&2
+      exit 1
+    fi
+    "$OPENSSL" ecparam -name prime256v1 -genkey -noout -out leaf.key
+    length=$(($("$OPENSSL" ec -in leaf.key -outform der 2>/dev/null | wc -c)))
+  done
   "$OPENSSL" req -new -sha256 -key leaf.key -config leaf.cnf -out leaf.csr
   "$OPENSSL" x509 -req -sha256 -in leaf.csr -CA ca.pem -CAkey ca.key -set_serial "$serial" \
     -days 364 -extfile leaf.ext -out leaf.pem 2>/dev/null

@@ -29,7 +29,12 @@ import Testing
 
     /// Runs `body` with the port of a TLS listener that presents the certificate for `host`.
     static func withServer(presenting host: String, _ body: (UInt16) async throws -> Void) async throws {
-        let identity = try TLSIdentity(pkcs12: await file("\(host).p12"), password: "photonmail-test")
+        let bytes = try await file("\(host).p12")
+        let identity: TLSIdentity
+        do { identity = try TLSIdentity(pkcs12: bytes, password: "photonmail-test") } catch {
+            Issue.record("can't import .test-identity/mail/\(host).p12: \(error)")
+            throw error
+        }
         let listener = try TCPListener(tls: TLSConfiguration(identity: identity))
         let port = try await listener.start()
         do { try await body(port) } catch {
