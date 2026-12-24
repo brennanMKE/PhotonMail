@@ -102,24 +102,28 @@ request ──> check ──> bounded queue ──> mail system (tasks) ──> 
 - **Shutdown.** When the server drains, new commands get 503, streams end, commands that haven't
   started are reported as not done, and a send in progress is recorded before the task ends.
 
-Requests still share two things, each behind a short lock that is never held while waiting, nor
-together with the other:
+Requests still share three things, each behind a short lock that is never held while waiting, nor
+together with another:
 
 | Shared, for each account | What a request does with it |
 |---|---|
 | The queue | Adds a command or a new stream |
 | The result store | Fetches a finished result. Before adding to the queue, takes one of the agent's places, which are counted here so that the limit per agent needs no third lock |
 
+| Shared, for the whole service | What a request does with it |
+|---|---|
+| The token registry (#0032) | Copies a reference to the list of token hashes, then compares outside the lock |
+
 A request also reads the map of accounts, which never changes, and its own stream, which it shares
 only with the account's task. Opening a stream is a command too, so it needs no shared table.
-Requests for paths that aren't PhotonMail's touch none of this. **The owner approved these two locks on 2026-12-23,** on PhotonMail's own paths only. Others
+Requests for paths that aren't PhotonMail's touch none of this. **The owner approved the first two locks on 2026-12-23,** on PhotonMail's own paths only. Others
 inside PhotonMail are allowed if they never block a request or its response. #0012 benchmarks them under contention.
 
 Proposed targets:
 
 | Target | Job |
 |---|---|
-| `MailCore` | Bounded line and literal reading, addresses, message and MIME parsing and writing |
+| `MailCore` | Bounded line and literal reading, addresses, message and MIME parsing and writing. Also SHA-256, which `AgentInterface` and `PhotonMail` share |
 | `IMAP` | IMAP client state machine |
 | `SMTP` | SMTP submission state machine |
 | `MailTransport` | Mail connections over PhotonHTTP's transports: deadlines, TLS rules, send certainty |
@@ -162,7 +166,15 @@ A role grants **actions** within **limits**. Everything not granted is refused.
 ```
 
 Rules:
-- One token per agent, stored only as a hash, revocable without affecting other agents.
+- Each agent has its own token, stored only as a hash, revocable without affecting other agents.
+  It may have two for a while, so that one can be replaced.
+- A token is `pmail_` and 64 hexadecimal digits (256 random bits), accepted only as
+  `Authorization: Bearer`. The stored form is the agent, the token's ID and its SHA-256. A token's ID
+  is never used again.
+- Checks run in this order: the connection, `Host`, `Origin` and proxy rules (403), then the token
+  (401), then the path. Each refusal is the same for every path, so it doesn't tell what exists.
+- Revoking a token refuses its new requests and waiting commands, and ends its open streams. A change
+  that is already running is finished.
 - Mail outside a role looks the same as mail that doesn't exist. The error lists what the role
   *can* see and tells the agent to say so, so it doesn't answer with the wrong folder's mail.
 - Agents can't read or change roles, limits or approvals.

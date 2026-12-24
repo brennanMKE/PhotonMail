@@ -60,7 +60,7 @@ let package = Package(
         // Benchmarks, for development only: not a product. See docs/benchmarks/README.md.
         .executableTarget(
             name: "MailBench",
-            dependencies: ["MailCore", "PhotonMail", photon("HTTPCore"), photon("HTTP1"), photon("HTTPServer"), photon("NetworkTransport")],
+            dependencies: ["MailCore", "AgentInterface", "PhotonMail", photon("HTTPCore"), photon("HTTP1"), photon("HTTPServer"), photon("NetworkTransport")],
             swiftSettings: swiftSettings),
         library("MailTestSupport", ["MailCore", "MailTransport", photon("HTTPCore"), photon("HTTPTestSupport")]),
 
@@ -71,8 +71,8 @@ let package = Package(
         tests("AuditLog"),
         tests("Outbox"),
         tests("SMTP", ["MailTestSupport"]),
-        tests("AgentInterface"),
-        tests("PhotonMail", ["MailTestSupport", photon("HTTP1"), photon("HTTPServer"), photon("HTTPTestSupport")]),
+        tests("AgentInterface", [photon("HTTPCore")]),
+        tests("PhotonMail", ["AgentInterface", "MailCore", "MailTestSupport", photon("HTTP1"), photon("HTTPServer"), photon("HTTPTestSupport")]),
         tests("PhotonMailCommand", [photon("HTTPTestSupport"), photon("NetworkTransport")]),
         tests("MailTestSupport", [photon("HTTPTestSupport")]),
     ],

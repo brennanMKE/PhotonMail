@@ -20,6 +20,14 @@ extension HTTPResponse {
         return response
     }
 
+    /// Without a valid token. The same for every request, so it doesn't tell a missing token from a
+    /// wrong or revoked one, nor whether the path exists.
+    static var unauthorized: HTTPResponse {
+        var response = mail(HTTPStatus(code: 401), #"{"error":"unauthorized"}"#)
+        response.headers.append(.wwwAuthenticate, "Bearer")
+        return response
+    }
+
     static func refusal(_ refusal: HandOffRefusal) -> HTTPResponse {
         switch refusal {
         case .full, .closed:

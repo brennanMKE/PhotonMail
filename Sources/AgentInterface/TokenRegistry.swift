@@ -1,0 +1,89 @@
+package import HTTPCore
+import Synchronization
+
+/// The tokens that are accepted. An agent may have several, so that one can be replaced: add the
+/// new one, give it to the agent, then revoke the old one.
+///
+/// Every request for PhotonMail's paths reads it. The lock is held only to copy a reference or to
+/// change the list, never while hashing, comparing or waiting.
+package final class TokenRegistry: Sendable {
+    package enum Problem: Error, Hashable, Sendable {
+        /// A token with this ID exists or was revoked. IDs aren't used twice, because commands and
+        /// streams of the old token are known only by its ID.
+        case idInUse(String)
+        /// The token with this ID has the hash of another one.
+        case sameToken(String)
+        case tooManyTokens
+    }
+
+    /// Revoked tokens count too, until a restart.
+    package static let capacity = 1024
+
+    private struct Entry {
+        let token: StoredToken
+        var isRevoked = false
+    }
+
+    private let entries = Mutex<[Entry]>([])
+
+    /// Accepts no token until one is added.
+    package init() {}
+
+    package func add(_ token: StoredToken) throws(Problem) {
+        let problem: Problem? = entries.withLock { entries in
+            let id = token.agent.tokenID
+            guard entries.count < Self.capacity else { return .tooManyTokens }
+            if entries.contains(where: { $0.token.agent.tokenID == id }) { return .idInUse(id) }
+            if entries.contains(where: { $0.token.hash == token.hash }) { return .sameToken(id) }
+            entries.append(Entry(token: token))
+            return nil
+        }
+        if let problem { throw problem }
+    }
+
+    /// Refuses the token from now on. Returns `false` if it isn't a valid token's ID.
+    ///
+    /// This alone doesn't end the agent's open streams. `MailService.revoke` does both.
+    package func revoke(_ tokenID: String) -> Bool {
+        entries.withLock { entries in
+            guard let index = entries.firstIndex(where: { $0.token.agent.tokenID == tokenID && !$0.isRevoked }) else {
+                return false
+            }
+            entries[index].isRevoked = true
+            return true
+        }
+    }
+
+    /// Whether the token that `agent` came with is still valid.
+    package func isValid(_ agent: Agent) -> Bool {
+        entries.withLock { $0 }.contains { $0.token.agent == agent && !$0.isRevoked }
+    }
+
+    /// The agent that sent `request`, or `nil` without exactly one `Authorization` header that has a
+    /// valid token. The rest of the request, such as its URL, is never searched for one.
+    package func agent(for request: HTTPRequest) -> Agent? {
+        var values = request.headers.values(for: .authorization).makeIterator()
+        guard let value = values.next(), values.next() == nil,
+            let token = request.withSpan(of: value, { AgentToken(authorization: $0) })
+        else { return nil }
+        return agent(for: token)
+    }
+
+    /// Compares with every entry, whole, and without stopping at a match. So the time depends on
+    /// the number of tokens, not on the one that was sent.
+    ///
+    /// The compiler doesn't promise that, but the hash makes a leak harmless: the time could only
+    /// tell something about the hash of a guess, which doesn't help to find a token.
+    func agent(for token: AgentToken) -> Agent? {
+        let hash = token.hash.words
+        let entries = entries.withLock { $0 }
+        var match = 0  // The entry's position plus one.
+        for index in entries.indices {
+            let words = entries[index].token.hash.words ^ hash
+            let difference = words.indices.reduce(0) { $0 | words[$1] }
+            match |= (difference == 0 ? 1 : 0) * (index + 1)
+        }
+        guard match > 0, !entries[match - 1].isRevoked else { return nil }
+        return entries[match - 1].token.agent
+    }
+}
