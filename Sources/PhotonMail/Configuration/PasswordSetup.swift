@@ -64,7 +64,7 @@ package struct PasswordSetup: Sendable {
 
     private init(_ path: String, _ calls: some PasswordFileCalls) throws(Problem) {
         let isRoot = calls.user == 0
-        let (bytes, configurationOwner) = isRoot ? try Self.loadAsRoot(path, calls) : (try Self.load(path), calls.user)
+        let (bytes, configurationOwner) = isRoot ? try Self.loadAsRoot(path, calls) : (try Self.load(path, calls), calls.user)
         let check = ConfigurationFile.check(bytes)
         guard let configuration = check.configuration else { throw .configuration(path: path, report: CheckReport(check).text) }
         guard let folder = configuration.dataFolder else { throw .noDataFolder(path: path) }
@@ -75,8 +75,8 @@ package struct PasswordSetup: Sendable {
         guard !isRoot || configurationOwner == 0 || configurationOwner == owner else { throw .otherOwner(path: path) }
     }
 
-    private static func load(_ path: String) throws(Problem) -> [UInt8] {
-        do throws(ConfigurationFile.Problem) { return try ConfigurationFile.load(path) } catch { throw .file(path: path, error) }
+    private static func load(_ path: String, _ calls: some PasswordFileCalls) throws(Problem) -> [UInt8] {
+        do throws(ConfigurationFile.Problem) { return try ConfigurationFile.load(path, calls: calls) } catch { throw .file(path: path, error) }
     }
 
     /// The bytes of the file, and whose it is.

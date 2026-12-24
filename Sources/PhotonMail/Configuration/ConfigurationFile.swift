@@ -36,7 +36,7 @@ package enum ConfigurationFile {
             case .cannotRead(let code): "can't read it: \(String(cString: strerror(code)))"
             case .isLink: "this is a symbolic link; give the path of the file itself"
             case .notAFile: "this isn't an ordinary file"
-            case .otherOwner: "the file must belong to the user that runs PhotonMail"
+            case .otherOwner: "the file must belong to the user that runs PhotonMail, or to root"
             case .writableByOthers: "other users may write to the file; try chmod go-w, and chmod -N on macOS"
             case .readableByOthers: "other users may read the file, but it is secret; try chmod 600, and chmod -N on macOS"
             case .folderOfOtherOwner: "its folder must belong to the user that runs PhotonMail, or to root"
@@ -67,18 +67,24 @@ package enum ConfigurationFile {
     /// Everything is checked on what is open, so it can't be exchanged in between. Only the folder
     /// that holds the file is checked, not those above it.
     ///
+    /// The file and its folder may belong to this user or to root. Root can write everywhere anyway, and if both are
+    /// root's, PhotonMail can't change its own configuration.
+    ///
     /// - Parameter isSecret: Nobody else may read the file either, not even its group.
     package static func load(_ path: String, isSecret: Bool = false) throws(Problem) -> [UInt8] {
+        try load(path, isSecret: isSecret, calls: SystemFileCalls())
+    }
+
+    static func load(_ path: String, isSecret: Bool = false, calls: some PasswordFileCalls) throws(Problem) -> [UInt8] {
         guard let (folder, name) = parts(of: path) else { throw .notAFile }
         let folderFile = open(folder, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         guard folderFile >= 0 else { throw .cannotOpenFolder(code: errno) }
         defer { close(folderFile) }
         let folderStatus = try status(of: folderFile)
-        // Root can write everywhere anyway.
-        guard folderStatus.st_uid == geteuid() || folderStatus.st_uid == 0 else { throw .folderOfOtherOwner }
+        guard [calls.user, 0].contains(calls.owner(of: folderStatus)) else { throw .folderOfOtherOwner }
         guard folderStatus.st_mode & 0o022 == 0, !AccessList.opens(folderFile) else { throw .folderWritableByOthers }
 
-        return try load(name, in: folderFile, isSecret: isSecret) { $0.st_uid == geteuid() }
+        return try load(name, in: folderFile, isSecret: isSecret) { [calls.user, 0].contains(calls.owner(of: $0)) }
     }
 
     /// The folder and the name of the file. `nil` if the path can't be one of a file.

@@ -61,6 +61,11 @@ your agents and, for other machines, over HTTPS. `photonmail token` makes a toke
 stores the password of a mail account: see [docs/PASSWORDS.md](docs/PASSWORDS.md). The configuration is described in
 [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 
+## Installing it
+
+[docs/INSTALL-MACOS.md](docs/INSTALL-MACOS.md) sets PhotonMail up on a Mac as a service with a system user of its own, so that agents can't
+read the passwords. Nobody has done that on a real Mac yet.
+
 ## Platforms
 
 macOS 15 or later. It also builds for Linux, but has never run there: see [docs/LINUX.md](docs/LINUX.md).

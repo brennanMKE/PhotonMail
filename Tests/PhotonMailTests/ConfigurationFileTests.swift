@@ -121,8 +121,34 @@ private func folderProblem(_ path: String) async -> DataFolder.Problem? {
         #expect(problem("") == .notAFile)
         #expect(problem(folder.path + "/missing") == .cannotOpen(code: ENOENT))
         #expect(problem(folder.path + "/missing/c.json") == .cannotOpenFolder(code: ENOENT))
-        // Belongs to root.
-        if geteuid() != 0 { #expect(problem("/etc/hosts") == .otherOwner) }
+    }
+
+    /// So that PhotonMail can't change its own configuration, the file and the folder may be root's.
+    @Test func theOwner() throws {
+        let folder = try TestFolder()
+        let user: uid_t = 4242, person: uid_t = 501
+        for (folderOwner, fileOwner, expected) in [
+            (user, user, nil), (0, 0, nil), (0, user, nil), (user, 0, nil), (0, person, .otherOwner), (user, person, .otherOwner),
+            (person, 0, .folderOfOtherOwner), (person, user, .folderOfOtherOwner), (person, person, .folderOfOtherOwner),
+        ] as [(uid_t, uid_t, ConfigurationFile.Problem?)] {
+            let calls = FakeRoot(user: user)
+            try calls.give(folder.path, to: folderOwner)
+            try calls.give(folder.file, to: fileOwner)
+            for (folderMode, mode) in [(0o750, 0o640), (0o755, 0o644)] {
+                try folder.setMode(folderMode, of: folder.path)
+                try folder.setMode(mode, of: folder.file)
+                var found: ConfigurationFile.Problem?
+                do throws(ConfigurationFile.Problem) { _ = try ConfigurationFile.load(folder.file, calls: calls) } catch { found = error }
+                #expect(found == expected, "\(folderOwner) \(fileOwner)")
+            }
+            // Root's file isn't trusted more than another if others can change it, and a key of root's isn't shown to a group.
+            try folder.setMode(0o660, of: folder.file)
+            #expect(throws: ConfigurationFile.Problem.self) { try ConfigurationFile.load(folder.file, calls: calls) }
+            try folder.setMode(0o640, of: folder.file)
+            #expect(throws: ConfigurationFile.Problem.self) { try ConfigurationFile.load(folder.file, isSecret: true, calls: calls) }
+        }
+        // A real file of root's.
+        #expect(problem("/etc/hosts") == nil)
     }
 
     @Test func sizeLimit() async throws {
