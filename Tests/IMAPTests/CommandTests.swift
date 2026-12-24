@@ -67,7 +67,7 @@ private struct SentCommand: Equatable {
         let folder = try FolderName("Work", encoding: .modifiedUTF7)
         let all: [Command] = [
             .capability, .noop, .logout, .login(credentials), .authenticate(credentials), .enableUTF8, .list, .status(folder), .examine(folder),
-            .unselect, .search(try SearchQuery([.unseen])), .fetch(try UIDSet([1...2]), [.flags, .section(.wholeMessage)]),
+            .unselect, .search(try SearchQuery([.unseen])), .fetch(try UIDSet([1...2]), [.flags, .section(.wholeMessage)], uidValidity: 1),
         ]
         var kinds: Set<Int> = []
         for command in all {
@@ -175,7 +175,7 @@ private struct SentCommand: Equatable {
             .flags, .internalDate, .size, .envelope, .structure, .section(try .part([2, 1]), range: 100..<300), .section(try .partHeader([2])),
             .section(.header), .section(try .fields(["From", "List-Id"])), .section(try .attachedHeader([3])), .section(.body, range: 5..<5),
         ]
-        #expect(Self.text(.fetch(try UIDSet([UInt32(7), 5, 6, 6, 20]), items)) == [
+        #expect(Self.text(.fetch(try UIDSet([UInt32(7), 5, 6, 6, 20]), items, uidValidity: 1)) == [
             "A7 UID FETCH 5:7,20 (UID FLAGS INTERNALDATE RFC822.SIZE ENVELOPE BODYSTRUCTURE BODY.PEEK[2.1]<100.200> BODY.PEEK[2.MIME] "
                 + "BODY.PEEK[HEADER] BODY.PEEK[HEADER.FIELDS (From List-Id)] BODY.PEEK[3.HEADER] BODY.PEEK[TEXT]<5.1>)\r\n"
         ])

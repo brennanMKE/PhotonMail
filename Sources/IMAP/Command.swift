@@ -22,7 +22,9 @@ package enum Command: Sendable, Equatable {
     case examine(FolderName)
     case unselect
     case search(SearchQuery)
-    case fetch(UIDSet, [FetchItem])
+    /// Fetches from the open folder. The UIDs belong to its `uidValidity`: if the folder was rebuilt since,
+    /// they may mean other messages, and the command is refused.
+    case fetch(UIDSet, [FetchItem], uidValidity: UInt32)
 }
 
 /// Why a value can't be part of a command. Holds no text from the value.

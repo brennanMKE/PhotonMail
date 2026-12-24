@@ -76,7 +76,7 @@ package struct CommandEncoder: Sendable, Equatable {
                 output.add(" ")
                 add(key, to: &output)
             }
-        case .fetch(let uids, let items):
+        case .fetch(let uids, let items, _):
             output.add("UID FETCH \(Self.text(uids)) (UID")
             for item in items { output.add(" " + Self.text(item)) }
             output.add(")")
