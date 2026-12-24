@@ -43,7 +43,7 @@ private func decides(_ ability: RoleExplanation.Ability, _ role: Role) throws ->
         #expect(!sees || role.decideSearch(of: [.from, .subject, .date], in: support, account: workAccount) == .allowed)
         return sees
     case .searchText:
-        return isAllowed(.headers) && role.decideSearch(of: [.messageText], in: support, account: workAccount) == .allowed
+        return isAllowed(.headers) && role.decideSearch(of: [.wholeBody], in: support, account: workAccount) == .allowed
     case .read: return isAllowed(.read)
     case .attachments: return isAllowed(.attachments)
     case .label: return isAllowed(.label)
@@ -108,7 +108,8 @@ private func decides(_ ability: RoleExplanation.Ability, _ role: Role) throws ->
         #expect(try risks([.headers], age: .any) == [.seesAllMail])
         #expect(try risks([.headers], folders: .only([support]), age: .any) == [])
         #expect(try risks([.headers], people: group(.domain("example.com")), age: .any) == [])
-        #expect(try risks([.headers, .read]) == [.searchesText])
+        #expect(try risks([.headers, .read]) == [])
+        #expect(try risks([.headers, .read, .attachments]) == [.searchesText])
         #expect(try risks([.send]) == [.sendsToAnyone(repliesOnly: false)])
         #expect(try risks([.send], sending: limits(repliesOnly: true)) == [.sendsToAnyone(repliesOnly: true)])
         #expect(try risks([.send], sending: limits(.only([.address(ann)]))) == [])
@@ -136,11 +137,11 @@ private func decides(_ ability: RoleExplanation.Ability, _ role: Role) throws ->
             Role "support" for the account "work"
               Can:
                 - list and search mail, and see who it is from and to, its subject and its date
-                - search the text of mail
                 - read the text of mail
                 - save drafts
                 - send mail
               Can't:
+                - search the text of mail
                 - see or open attachments
                 - change flags or labels
                 - move mail to another folder
@@ -155,7 +156,7 @@ private func decides(_ ability: RoleExplanation.Ability, _ role: Role) throws ->
               Has the role "notifier" for the account "work".
               Can't use the account "private".
             """))
-        #expect(report.text.hasSuffix("\n0 errors, 3 warnings.\n"))
+        #expect(report.text.hasSuffix("\n0 errors, 2 warnings.\n"))
     }
 
     /// Attachments with one role and sending with another give the same risk as one role with both.

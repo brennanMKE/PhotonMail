@@ -33,7 +33,7 @@ private final class Marker {}
 
         // It has warnings, which don't count.
         let good = try await check(example)
-        #expect(good.status == 0 && good.stdout.hasSuffix("0 errors, 3 warnings.\n") && good.stderr.isEmpty)
+        #expect(good.status == 0 && good.stdout.hasSuffix("0 errors, 2 warnings.\n") && good.stderr.isEmpty)
         let broken = try await check(example.dropLast(10))
         #expect(broken.status == 1 && broken.stdout.contains("the file ends too early"))
 

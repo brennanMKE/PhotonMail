@@ -14,7 +14,7 @@ package struct RoleExplanation: Sendable, Equatable {
                 isAllowed
                     ? "list and search mail, and see who it is from and to, its subject and its date"
                     : "list or search mail, or see who it is from and to, its subject or its date"
-            case .searchText: "search the text of mail"
+            case .searchText: isAllowed ? "search the text of mail and its attachments" : "search the text of mail"
             case .read: "read the text of mail"
             case .attachments: isAllowed ? "see and open attachments" : "see or open attachments"
             case .label: isAllowed ? "change flags and labels" : "change flags or labels"
@@ -88,8 +88,8 @@ package struct RoleExplanation: Sendable, Equatable {
         func allows(_ ability: Ability) -> Bool {
             switch ability {
             case .headers: has(.headers)
-            // What Policy says a search of the text needs.
-            case .searchText: has(.headers) && SearchField.messageText.needs.allSatisfy(has)
+            // A mail server can't search the text alone, so this needs attachments too.
+            case .searchText: has(.headers) && SearchField.wholeBody.needs.allSatisfy(has)
             case .read: has(.read)
             case .attachments: has(.attachments)
             case .label: has(.label)
@@ -239,7 +239,7 @@ extension RoleExplanation.Risk {
         case .publicProvider(let domain):
             "Anybody can get an address at \(ShownText.quoted(domain)), so this allows strangers."
         case .seesAllMail: "It can use all mail in the account: every folder, anyone, any age."
-        case .searchesText: "It can search the text of mail, which quickly finds passwords, codes and private matters."
+        case .searchesText: "It can search the text of mail and its attachments, which quickly finds passwords, codes and private matters."
         case .attachmentsAndSending: "It can open attachments and send mail, so it can pass on what is in them."
         case .seesNoMail: "It can't see any mail, because its folders or its people are empty."
         case .sendsToNobody: "It can't send, because its list of recipients is empty."

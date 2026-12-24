@@ -84,7 +84,7 @@ which means every address there. With `true` it includes the domains below it.
 ## Warnings
 
 `check` warns about roles that send without approval, to anyone or to a whole domain; that see all mail;
-that can search the text of mail; and that can open attachments and send, also when an agent gets
+that can search the text of mail, which needs `headers`, `read` and `attachments`; and that can open attachments and send, also when an agent gets
 these from two roles. It points out domains where anybody can get an address, such as `gmail.com`, and
 shared endings such as `co.uk`. It knows only common ones.
 
