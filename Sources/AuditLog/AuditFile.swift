@@ -68,16 +68,15 @@ struct AuditFile: Sendable {
     // MARK: Opening
 
     private func openFolder() throws(AuditLogError) -> Descriptor {
-        let raw = open(folder, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-        guard raw >= 0 else {
-            // A link gives one or the other.
-            let code = errno
-            throw code == ELOOP || code == ENOTDIR ? .folderNotPrivate : .system(.openFolder, code: code)
+        do {
+            return try Descriptor(privateFolder: folder, forbidden: 0o022)
+        } catch {
+            switch error {
+            case .notPrivate: throw .folderNotPrivate
+            case .cannotOpen(let code): throw .system(.openFolder, code: code)
+            case .cannotInspect(let code): throw .system(.inspect, code: code)
+            }
         }
-        let folder = Descriptor(raw: raw)
-        let status = try status(of: folder)
-        guard status.st_uid == geteuid(), status.st_mode & 0o022 == 0 else { throw .folderNotPrivate }
-        return folder
     }
 
     /// Opens the file, replaced if `count` more bytes don't fit, and locked against other processes.
@@ -96,11 +95,8 @@ struct AuditFile: Sendable {
                 throw code == EWOULDBLOCK ? .inUse : .system(.openFile, code: code)
             }
             let status = try status(of: file)
-            guard status.st_mode & S_IFMT == S_IFREG, status.st_uid == geteuid(), status.st_mode & 0o077 == 0,
-                  status.st_nlink <= 1
-            else { throw .fileNotPrivate }
-            guard let current = try self.status(of: Self.name, in: folder),
-                  current.st_dev == status.st_dev, current.st_ino == status.st_ino
+            guard status.isPrivateFile else { throw .fileNotPrivate }
+            guard let current = try self.status(of: Self.name, in: folder), current.isSameFile(as: status)
             else { continue }
 
             var size = Int64(status.st_size)
@@ -140,17 +136,12 @@ struct AuditFile: Sendable {
     // MARK: Looking
 
     private func status(of file: borrowing Descriptor) throws(AuditLogError) -> stat {
-        var status = stat()
-        guard fstat(file.raw, &status) == 0 else { throw .system(.inspect, code: errno) }
-        return status
+        do { return try file.status() } catch { throw .system(.inspect, code: error.code) }
     }
 
     /// `nil` if there is no such file.
     private func status(of name: String, in folder: borrowing Descriptor) throws(AuditLogError) -> stat? {
-        var status = stat()
-        if fstatat(folder.raw, name, &status, AT_SYMLINK_NOFOLLOW) == 0 { return status }
-        guard errno == ENOENT else { throw .system(.inspect, code: errno) }
-        return nil
+        do { return try folder.status(of: name) } catch { throw .system(.inspect, code: error.code) }
     }
 
     private func endsLine(_ file: borrowing Descriptor, size: Int64) throws(AuditLogError) -> Bool {

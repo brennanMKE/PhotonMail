@@ -284,6 +284,15 @@ Limits count **recipients** (To, Cc and Bcc together), because one message can h
 - **A stop switch** halts all sending at once. Repeated limit hits trip it automatically, and
   only the owner can turn sending back on.
 
+`SendLedger` in `Outbox` (#0038) does the counting and has the switch. [SEND-LEDGER.md](SEND-LEDGER.md)
+says how, and has the rule for time. In short:
+
+- An hour and a day are measured with a clock that nobody can set. Time while the machine is off doesn't
+  count, so limits can last longer but never shorter.
+- A message that wasn't sent still counts.
+- 10 requests over a limit within an hour turn the stop switch on.
+- A missing ledger stops sending. Only the owner's setup makes one.
+
 One gap can't be closed here: a mailing-list address counts as one recipient, however many
 people it reaches. The approval screen and recipient allowlists are the protection.
 
