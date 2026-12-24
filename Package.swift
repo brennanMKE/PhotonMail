@@ -83,7 +83,7 @@ let package = Package(
         tests("SMTP", ["MailTestSupport", "Outbox", "AuditLog", "Policy"]),
         tests("AgentInterface", [photon("HTTPCore")]),
         tests("PhotonMail", ["AgentInterface", "MailCore", "MailTestSupport", "Outbox", photon("HTTP1"), photon("HTTPServer"), photon("HTTPTestSupport")]),
-        tests("PhotonMailCommand", ["AgentInterface", "MailTestSupport", photon("HTTP1"), photon("HTTPServer"), photon("HTTPTestSupport"), photon("NetworkTransport")]),
+        tests("PhotonMailCommand", ["AgentInterface", "IMAP", "MailTransport", "MailTestSupport", photon("HTTP1"), photon("HTTPServer"), photon("HTTPTestSupport"), photon("NetworkTransport")]),
         tests("MailTestSupport", [photon("HTTPTestSupport")]),
     ],
     swiftLanguageModes: [.v6]

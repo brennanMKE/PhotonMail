@@ -49,8 +49,12 @@ package struct CheckReport: Sendable, Equatable {
             explain(configuration.listening)
             if let folder = configuration.dataFolder {
                 line("PhotonMail's own files")
-                line("  Belong in the folder \(quoted(folder)), such as the count of recipients. This check only looks at the folder.")
+                line("  Belong in the folder \(quoted(folder)), such as the audit log and the count of recipients. This check only looks at the folder.")
                 if let folderProblem { line("  error: \(folderProblem)") }
+                line()
+            } else if !configuration.accounts.isEmpty {
+                line("PhotonMail's own files")
+                line("  The file has no \"dataFolder\". PhotonMail needs one before it can connect accounts, for the audit log.")
                 line()
             }
             if configuration.roles.contains(where: { $0.sending != nil }) { explainSending() }

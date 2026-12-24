@@ -14,16 +14,21 @@ package struct SendingAccount: Sendable {
     /// Recipients in a day, for all agents together.
     let limit: AccountLimit
     let name: ClientName
+    let report: @Sendable (ConnectionProblem?) -> Void
     let credentials: @Sendable () async throws -> Credentials
 
-    /// - Parameter credentials: called for each connection. The result isn't kept.
+    /// - Parameters:
+    ///   - report: told for each connection why it failed, or `nil` if the server works. For the owner. It must
+    ///     return at once.
+    ///   - credentials: called for each connection. The result isn't kept.
     package init(
         connector: any MailConnector, limit: AccountLimit = .standard, name: ClientName = .anonymous,
-        credentials: @escaping @Sendable () async throws -> Credentials
+        report: @escaping @Sendable (ConnectionProblem?) -> Void = { _ in }, credentials: @escaping @Sendable () async throws -> Credentials
     ) {
         self.connector = connector
         self.limit = limit
         self.name = name
+        self.report = report
         self.credentials = credentials
     }
 }
@@ -169,6 +174,12 @@ final class Sender<C: Clock>: Sendable where C.Duration == Duration {
 
     // MARK: One attempt
 
+    private enum Opening<Transport: Sendable>: Sendable {
+        case opened(Transport, Credentials)
+        case failed(ConnectionProblem)
+        case unwanted
+    }
+
     /// Returns whether there was a connection. What became of the message comes from the outbox.
     private func send<Connector: MailConnector>(
         _ message: Submissions.Ready, _ account: SendingAccount, over connector: Connector, unless giveUp: BoundedAsyncQueue<Void>
@@ -181,10 +192,12 @@ final class Sender<C: Clock>: Sendable where C.Duration == Duration {
                 let delivery = MessageDelivery(input: input, output: output, clock: clock, name: account.name, credentials: credentials)
                 // The outbox reports the result, also if it refuses.
                 _ = try? await desk.outbox.send(message.outboxID, through: delivery)
+                delivery.result?.tell(account.report)
                 return true
             }
         } catch {
             // Not a TLS connection.
+            account.report(ConnectionProblem(error))
             return false
         }
     }
@@ -193,24 +206,31 @@ final class Sender<C: Clock>: Sendable where C.Duration == Duration {
     private func connect<Connector: MailConnector>(
         _ account: SendingAccount, _ connector: Connector, unless giveUp: BoundedAsyncQueue<Void>
     ) async -> (Connector.Transport, Credentials)? {
-        await withTaskGroup(of: (Connector.Transport, Credentials)?.self) { group in
+        await withTaskGroup(of: Opening<Connector.Transport>.self) { group in
             group.addTask {
-                guard let credentials = try? await account.credentials(), let transport = try? await connector.connect() else { return nil }
-                return (transport, credentials)
+                do {
+                    let credentials = try await account.credentials()
+                    return .opened(try await connector.connect(), credentials)
+                } catch {
+                    return .failed(ConnectionProblem(error))
+                }
             }
             group.addTask { [clock, settings] in
                 try? await clock.sleep(until: clock.now.advanced(by: settings.connectTime), tolerance: nil)
-                return nil
+                return .failed(.timedOut)
             }
             group.addTask {
                 _ = await giveUp.next()
-                return nil
+                return .unwanted
             }
-            let first = await group.next() ?? nil
+            let first = await group.next()
+            // Cancelling makes the others fail too, which isn't a problem of the server.
+            if case .failed(let problem) = first, !Task.isCancelled, !hasStopped { account.report(problem) }
             group.cancelAll()
             // One that opened too late.
-            while let late = await group.next() { await late?.0.close(.abort) }
-            return first
+            while let late = await group.next() { if case .opened(let transport, _) = late { await transport.close(.abort) } }
+            guard case .opened(let transport, let credentials) = first else { return nil }
+            return (transport, credentials)
         }
     }
 }
@@ -224,6 +244,8 @@ final class Sender<C: Clock>: Sendable where C.Duration == Duration {
 package struct MailBackground: Sendable {
     let log: AuditLog
     let ledger: SendLedger?
+    /// Why nothing can be sent until PhotonMail is started again: the ledger couldn't be read at the start.
+    package var ledgerProblem: LedgerError? = nil
     let sender: (any BackgroundSender)?
 
     /// Runs `serve`, which must run the server until it has stopped, and everything else around it.

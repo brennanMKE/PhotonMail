@@ -13,6 +13,7 @@ import Synchronization
 final class FakeSubmissionServer: MailConnector {
     enum Connecting: Sendable { case works, fails, hangs }
     enum Fault: Sendable {
+        case refusesLogin
         case refusesRecipients
         /// Waits for ``release()`` before it asks for the message.
         case holdsData
@@ -31,6 +32,7 @@ final class FakeSubmissionServer: MailConnector {
         var fault: Fault?
         var attempts = 0
         var sent: [Sent] = []
+        var logins: [String] = []
         var isHolding = false
     }
 
@@ -41,6 +43,8 @@ final class FakeSubmissionServer: MailConnector {
     var attempts: Int { state.withLock { $0.attempts } }
     /// Every message that got here with its final dot.
     var sent: [Sent] { state.withLock { $0.sent } }
+    /// Each login, in base64 as it came.
+    var logins: [String] { state.withLock { $0.logins } }
     func set(_ connecting: Connecting) { state.withLock { $0.connecting = connecting } }
     func set(_ fault: Fault?) { state.withLock { $0.fault = fault } }
     func release() { _ = gate.trySend(()) }
@@ -100,7 +104,10 @@ final class FakeSubmissionServer: MailConnector {
         while let command = try await line() {
             switch command.prefix(4).uppercased() {
             case "EHLO": try await say("250-\(serverWords)\r\n250 AUTH PLAIN")
-            case "AUTH": try await say("235 in")
+            case "AUTH":
+                state.withLock { $0.logins.append(String(command.split(separator: " ").last ?? "")) }
+                // It says the password again, as some server might.
+                try await say(fault == .refusesLogin ? "535 \(serverWords) \(command)" : "235 in")
             case "RCPT":
                 if fault == .refusesRecipients {
                     try await say("550 \(serverWords)")

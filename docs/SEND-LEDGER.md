@@ -168,18 +168,19 @@ with the longest names, and a file over 8 MB is refused.
 ### A missing ledger
 
 A missing file is an error, never an empty ledger. Only `SendLedger.create(folder:)` makes one, and it
-refuses if there is a file already. It is for the owner's setup. The program must not call it when it finds
-none, because deleting the file would then reset all limits.
+refuses if there is a file already, also a damaged one. **Only the owner's command `photonmail create-ledger` calls it,** and
+`scripts/check.sh` fails if anything else does. `serve` must not call it when it finds none, because deleting the file would then
+reset all limits. It reports the problem when it starts, and sends nothing until it is started again.
 
-After damage or a deleted file, the owner stops PhotonMail, moves the damaged file away, and creates a new
-one. **That gives the whole budget again, and forgets which commands were sent,** so the owner should look at the audit log first.
+The ledger is in the folder `ledger` in the `dataFolder` of the configuration, because it needs one of its own. `photonmail check`
+looks at `dataFolder` only, never at a ledger.
+
+After damage or a deleted file, the owner stops PhotonMail, moves the damaged file away, and runs `create-ledger`. **That gives the whole budget again, and forgets which commands were sent,** so the owner should look at the audit log first.
 
 ## What comes later
 
-- **Connecting real accounts** (#0030). `MailBackground` runs the ledger that `PhotonMail.serving` was given, but
-  `photonmail serve` doesn't give it one yet.
-- **The folder** will be `ledger` in the `dataFolder` of the configuration (#0047), because the ledger needs one of its
-  own. `photonmail check` looks at `dataFolder` only, never at a ledger.
+- **Passwords** (#0010, #0030). `photonmail serve` uses the ledger once an account can be connected (#0049). Until then it only
+  opens it when it starts, to report a problem.
 
 ## Tests
 

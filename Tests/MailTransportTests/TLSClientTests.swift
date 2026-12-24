@@ -95,10 +95,15 @@ import Testing
 
     /// The first message `tls` makes a client send, read by a listener that doesn't use TLS.
     static func clientHello(_ tls: TLSClientConfiguration) async throws -> ClientHello {
+        try await clientHello { _ = try? await TCPTransport.connect(host: "127.0.0.1", port: $0, tls: tls) }
+    }
+
+    /// The same for a client that `connect` runs.
+    static func clientHello(_ connect: @escaping @Sendable (UInt16) async -> Void) async throws -> ClientHello {
         let listener = try TCPListener()
         let port = try await listener.start()
         return try await withThrowingTaskGroup(of: Void.self) { group in
-            group.addTask { _ = try? await TCPTransport.connect(host: "127.0.0.1", port: port, tls: tls) }
+            group.addTask { await connect(port) }
             var connections = listener.connections.makeAsyncIterator()
             let server = try #require(try await connections.next())
             var buffer = ByteBuffer()
@@ -117,6 +122,7 @@ import Testing
 
 /// The extensions of a TLS ClientHello (RFC 8446 section 4.1.2).
 struct ClientHello {
+    static let serverName = 0
     static let alpn = 16
     static let supportedVersions = 43
 

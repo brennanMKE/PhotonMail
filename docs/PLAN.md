@@ -107,6 +107,9 @@ request ──> check ──> bounded queue ──> mail system (tasks) ──> 
 - **Shutdown.** When the server drains, new commands get 503, streams end, commands that haven't
   started are reported as not done, and a send in progress is recorded before the task ends. For that, the
   sender, the ledger and the audit log run around the server, not in its component ([OUTBOX.md](OUTBOX.md)).
+- **Accounts from the configuration** (#0049). `ConfiguredMail.connected` makes them. Passwords come from one `PasswordSource`, asked for
+  each connection. There is none yet (#0010, #0030), so `serve` connects nothing. The audit log is in `dataFolder`, the ledger in a
+  folder of its own in there.
 
 Requests still share three things, each behind a short lock that is never held while waiting, nor
 together with another:
@@ -326,7 +329,7 @@ says how, and has the rule for time. In short:
   count, so limits can last longer but never shorter.
 - A message that wasn't sent still counts.
 - 10 requests over a limit within an hour turn the stop switch on.
-- A missing ledger stops sending. Only the owner's setup makes one.
+- A missing ledger stops sending. Only the owner's command `photonmail create-ledger` makes one.
 - It knows which commands were sent, so a repeated one never sends twice.
 
 One gap can't be closed here: a mailing-list address counts as one recipient, however many

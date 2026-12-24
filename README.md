@@ -55,7 +55,7 @@ REST, as here, or MCP: see [docs/API.md](docs/API.md). Tried out like this, Phot
 look local.
 
 `photonmail check` explains a configuration in words, and `photonmail serve --config` uses it: with the tokens of
-your agents and, for other machines, over HTTPS. `photonmail token` makes a token. Changed tokens and roles are used without a restart. Mailboxes can't be connected yet. See
+your agents and, for other machines, over HTTPS. `photonmail token` makes a token, and `photonmail create-ledger` the count that limits sending. Changed tokens and roles are used without a restart. Mailboxes can't be connected yet. See
 [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 
 ## Platforms

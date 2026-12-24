@@ -22,6 +22,7 @@ struct ConfiguredServer: Sendable {
         case certificate(CertificateFiles.Problem)
         case noTLS
         case dataFolder(path: String, DataFolder.Problem)
+        case accounts(path: String, ConfiguredMail.StartProblem)
         case portInUse(address: String, port: UInt16)
         /// `ConfigurationReader` refuses such a file, so this is a mistake in PhotonMail.
         case unsafe
@@ -35,6 +36,7 @@ struct ConfiguredServer: Sendable {
             case .certificate(let problem): problem.description
             case .noTLS: TLSSupport.missing
             case .dataFolder(let path, let problem): "\"dataFolder\", \(CheckReport.shown(path)): \(problem)"
+            case .accounts(let path, let problem): "can't use \(CheckReport.shown(path)): \(problem)"
             case .portInUse(let address, let port):
                 "port \(port) at \(address) is in use. If PhotonMail was just stopped, the system may keep the port for about "
                     + "30 seconds: start it again then. Otherwise another program has it"
@@ -57,8 +59,27 @@ struct ConfiguredServer: Sendable {
     var mail: PhotonMail { configured.mail }
     let listening: MailConfiguration.Listening
     private let tls: TLS?
+    /// What doesn't work, although the server can start. For the owner.
+    let problems: [String]
 
-    static func prepare(path: String, hasTLS: Bool = TLSSupport.isAvailable) async throws(Refusal) -> ConfiguredServer {
+    /// Makes the accounts of a configuration ready to be connected.
+    typealias Connecting = (MailConfiguration) async throws(ConfiguredMail.StartProblem) -> ConfiguredMail
+
+    /// Connects accounts to their real servers. `nil` without passwords.
+    ///
+    /// - Parameter report: told later what goes wrong with an account.
+    static func connecting(with passwords: (any PasswordSource)?, report: @escaping @Sendable (String) -> Void) -> Connecting? {
+        guard let passwords else { return nil }
+        return { (configuration) async throws(ConfiguredMail.StartProblem) in
+            try await ConfiguredMail.connected(
+                configuration, passwords: passwords, now: { Int64(time(nil)) }, report: report, isNamed: CertificateFiles.isCertificate(_:for:))
+        }
+    }
+
+    /// - Parameter connecting: without it, no account is connected.
+    static func prepare(
+        path: String, connecting: Connecting? = nil, hasTLS: Bool = TLSSupport.isAvailable
+    ) async throws(Refusal) -> ConfiguredServer {
         let contents: [UInt8]
         do throws(ConfigurationFile.Problem) { contents = try await ConfigurationFile.read(path) }
         catch { throw .file(path: path, error) }
@@ -88,8 +109,27 @@ struct ConfiguredServer: Sendable {
                 throw .certificate(error)
             }
         }
-        guard let configured = try? ConfiguredMail(configuration) else { throw .unsafe }
-        return ConfiguredServer(path: path, contents: contents, configured: configured, listening: listening, tls: tls)
+        // Last, because it takes the ledger.
+        let configured: ConfiguredMail
+        var ledgerProblem: LedgerSetup.Problem?
+        if let connecting {
+            do throws(ConfiguredMail.StartProblem) { configured = try await connecting(configuration) }
+            catch { throw .accounts(path: path, error) }
+            ledgerProblem = configured.ledgerProblem
+        } else {
+            guard let unconnected = try? ConfiguredMail(configuration) else { throw .unsafe }
+            configured = unconnected
+            // Nothing is sent, but the owner should know now.
+            if let folder = configuration.dataFolder, configuration.accounts.contains(where: { $0.limit != nil }) {
+                ledgerProblem = await LedgerSetup.problem(in: folder)
+            }
+        }
+        let problems = ledgerProblem.map { problem in
+            ["no mail can be sent, because of the send ledger in \(CheckReport.shown(LedgerSetup.folder(in: configuration.dataFolder ?? ""))): "
+                + "\(problem)"]
+        }
+        return ConfiguredServer(
+            path: path, contents: contents, configured: configured, listening: listening, tls: tls, problems: problems ?? [])
     }
 
     /// Nothing listens before the server runs.
@@ -116,7 +156,9 @@ struct ConfiguredServer: Sendable {
     }
 
     var announcement: String {
-        let mailbox = "no mailbox is connected yet: agents can sign in, but every mail command is refused"
+        let mailbox = configured.isConnected
+            ? "each account is connected when an agent first needs it"
+            : "no mailbox is connected yet, because PhotonMail has no place for passwords: agents can sign in, but every mail command is refused"
         return tls.map { "certificate valid until \($0.first.notAfter)\n\(mailbox)" } ?? mailbox
     }
 

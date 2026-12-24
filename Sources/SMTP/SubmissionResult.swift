@@ -88,6 +88,35 @@ package enum SubmissionResult: Sendable, Equatable {
     }
 }
 
+extension SubmissionResult {
+    /// Tells `report` what this shows about the server: a problem with it, or `nil` if it works. Not called if it
+    /// shows nothing. That a message was refused is no problem of the server's.
+    package func tell(_ report: (ConnectionProblem?) -> Void) {
+        switch self {
+        case .accepted: report(nil)
+        case .uncertain(let uncertain): Self.tell(report, uncertain.reason)
+        case .notSent(let failure):
+            switch failure.reason {
+            case .interrupted(let reason): Self.tell(report, reason)
+            case .refused(.login, _): report(.loginRefused)
+            case .refused(.greeting, _), .refused(.hello, _): report(.turnedAway)
+            case .notSupported(.login): report(.loginNotSupported)
+            case .refused, .notSupported, .badMessage, .messageUnavailable, .heldBack: report(nil)
+            case .badEnvelope: break
+            }
+        }
+    }
+
+    private static func tell(_ report: (ConnectionProblem?) -> Void, _ reason: Interruption) {
+        switch reason {
+        // PhotonMail stops.
+        case .connection(.cancelled), .stillRunning, .alreadyTaken: break
+        case .connection(let error): report(ConnectionProblem(error))
+        case .unreadable, .unexpectedReply: report(.unexpectedAnswer)
+        }
+    }
+}
+
 /// A server's answer. Printing it shows only the numbers.
 package struct ServerReply: Sendable, Equatable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
     /// Most characters (Unicode scalars) that are kept.

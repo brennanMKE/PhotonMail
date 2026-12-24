@@ -146,6 +146,11 @@ struct CertificateFiles: Sendable {
         return Loaded(contents: contents, identity: identity, notAfter: info.notAfter)
     }
 
+    /// Whether a mail server's certificate (DER) is for its name. This looks at nothing else in it.
+    static func isCertificate(_ certificate: [UInt8], for name: String) -> Bool {
+        (try? CertificateInfo(der: certificate)).map { isCovered(name.lowercased(), by: $0.names) } ?? false
+    }
+
     /// `*` stands for exactly one part, the first (RFC 9525 section 6.3).
     static func isCovered(_ name: String, by certificateNames: [String]) -> Bool {
         let parent = name.firstIndex(of: ".").map { name[$0...] }

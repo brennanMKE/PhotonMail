@@ -9,6 +9,8 @@ package protocol MailConnector: Sendable {
     func connect() async throws -> Transport
 }
 
+extension TLSMailConnector: MailConnector {}
+
 /// Why an account can't be used now.
 package enum MailboxError: Error, Sendable, Equatable {
     /// The server refused the login. `serverText` is for the owner only.
@@ -83,16 +85,22 @@ package final class Mailbox<Connector: MailConnector, C: Clock>: Sendable where 
     private let credentials: @Sendable () async throws -> Credentials
     private let clock: C
     private let settings: Settings
+    private let report: @Sendable (ConnectionProblem?) -> Void
     private let messages: BoundedAsyncQueue<Message>
 
-    /// - Parameter credentials: called for each new connection. The result isn't kept.
+    /// - Parameters:
+    ///   - credentials: called for each new connection. The result isn't kept. It must have a time limit.
+    ///   - report: told for each connection why it failed, or `nil` once it is logged in. For the owner. It must
+    ///     return at once.
     package init(
-        connector: Connector, clock: C, settings: Settings = Settings(), credentials: @escaping @Sendable () async throws -> Credentials
+        connector: Connector, clock: C, settings: Settings = Settings(), report: @escaping @Sendable (ConnectionProblem?) -> Void = { _ in },
+        credentials: @escaping @Sendable () async throws -> Credentials
     ) {
         self.connector = connector
         self.credentials = credentials
         self.clock = clock
         self.settings = settings
+        self.report = report
         messages = BoundedAsyncQueue(capacity: settings.waitingLimit)
     }
 
@@ -189,6 +197,7 @@ package final class Mailbox<Connector: MailConnector, C: Clock>: Sendable where 
                     throw MailboxError.loginFailed(serverText: login.serverText)
                 }
                 failures = Failures()
+                report(nil)
                 while let job = current {
                     current = nil
                     switch await perform(job, client, transport) {
@@ -206,8 +215,28 @@ package final class Mailbox<Connector: MailConnector, C: Clock>: Sendable where 
         } catch {
             failures = Failures(count: (failures.isLogin == (loginText != nil) ? failures.count : 0) + 1, isLogin: loginText != nil)
             let reason: MailboxError = Task.isCancelled ? .closed : loginText.map { .loginFailed(serverText: $0) } ?? .cannotConnect
+            // One that ends because PhotonMail stops isn't a problem.
+            if !Task.isCancelled { report(Self.problem(error)) }
             current?.fail(reason)
             return nil
+        }
+    }
+
+    private static func problem(_ error: any Error) -> ConnectionProblem {
+        switch error {
+        case MailboxError.loginFailed: .loginRefused
+        // Only the time limit in `connect()` gives this.
+        case MailboxError.cannotConnect: .timedOut
+        case is CommandRefusal: .loginNotSupported
+        case let error as SessionError:
+            switch error {
+            case .closedByServer: .turnedAway
+            case .timedOut: .timedOut
+            case .notSecure: .notSecure
+            case .connectionLost, .closed, .cancelled: .connectionLost
+            case .unreadable, .protocolViolation, .folderRebuilt: .unexpectedAnswer
+            }
+        default: ConnectionProblem(error)
         }
     }
 

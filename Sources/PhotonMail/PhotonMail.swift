@@ -88,7 +88,8 @@ public struct PhotonMail: HTTPMiddleware, ServerComponent {
     ///
     /// - Parameters:
     ///   - ledger: without one, nothing is sent. Never make a new one here: see ``SendLedger/create(folder:)``. It is read
-    ///     here, before any request. If that fails, nothing is sent until PhotonMail is started again.
+    ///     here, before any request. If that fails, nothing is sent until PhotonMail is started again, and
+    ///     ``MailBackground/ledgerProblem`` says why.
     ///   - tokens: Revoke one with ``MailService/revoke(_:)`` of the returned service.
     ///   - now: seconds since 1970.
     ///   - role: the agent's role for an account, or `nil` if it has none. Asked for every request and
@@ -102,7 +103,9 @@ public struct PhotonMail: HTTPMiddleware, ServerComponent {
     ) async throws(ConfigurationError) -> (mail: PhotonMail, service: MailService<ReadingWorker<Connector, C>, C>, background: MailBackground) {
         let sendingAccounts = accounts.compactMapValues(\.sending)
         let start = clock.now
-        let memory = try? await ledger?.recall()
+        var memory: LedgerMemory?
+        var ledgerProblem: LedgerError?
+        do throws(LedgerError) { memory = try await ledger?.recall() } catch { ledgerProblem = error }
         let secret = memory.map { OperationSecret($0.secret) }
         let desk = ledger.map { ledger in
             SendingDesk(outbox: MessageOutbox(ledger: ledger, log: log, settings: settings.outbox) { submitter in
@@ -149,7 +152,7 @@ public struct PhotonMail: HTTPMiddleware, ServerComponent {
                 group.cancelAll()
             }
         }
-        return (mail, service, MailBackground(log: log, ledger: ledger, sender: sender))
+        return (mail, service, MailBackground(log: log, ledger: ledger, ledgerProblem: ledgerProblem, sender: sender))
     }
 
     /// - Parameter around: runs what the workers need while the service runs, which is its last argument.
