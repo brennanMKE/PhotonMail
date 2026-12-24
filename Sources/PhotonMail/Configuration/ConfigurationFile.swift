@@ -9,7 +9,8 @@ import Glibc
 import Musl
 #endif
 
-/// Reads the file with the configuration, if nobody else could have written it.
+/// Reads the file with the configuration and the files that it names, if nobody else could have
+/// written them.
 package enum ConfigurationFile {
     /// Largest file in bytes.
     package static let sizeLimit = JSONReader.Limits().size
@@ -22,6 +23,7 @@ package enum ConfigurationFile {
         case notAFile
         case otherOwner
         case writableByOthers
+        case readableByOthers
         case folderOfOtherOwner
         case folderWritableByOthers
         case tooLarge(limit: Int)
@@ -35,6 +37,7 @@ package enum ConfigurationFile {
             case .notAFile: "this isn't an ordinary file"
             case .otherOwner: "the file must belong to the user that runs PhotonMail"
             case .writableByOthers: "other users may write to the file; try chmod go-w, and chmod -N on macOS"
+            case .readableByOthers: "other users may read the file, but it is secret; try chmod 600, and chmod -N on macOS"
             case .folderOfOtherOwner: "its folder must belong to the user that runs PhotonMail, or to root"
             case .folderWritableByOthers:
                 "other users may write to its folder, so they could replace the file; try chmod go-w, and chmod -N on macOS"
@@ -53,7 +56,9 @@ package enum ConfigurationFile {
     ///
     /// Everything is checked on what is open, so it can't be exchanged in between. Only the folder
     /// that holds the file is checked, not those above it.
-    static func load(_ path: String) throws(Problem) -> [UInt8] {
+    ///
+    /// - Parameter isSecret: Nobody else may read the file either, not even its group.
+    package static func load(_ path: String, isSecret: Bool = false) throws(Problem) -> [UInt8] {
         var folder = "."
         var name = path[...]
         if let slash = path.utf8.lastIndex(of: 0x2F) {
@@ -81,6 +86,7 @@ package enum ConfigurationFile {
         let fileStatus = try status(of: file)
         guard fileStatus.st_mode & S_IFMT == S_IFREG else { throw .notAFile }
         guard fileStatus.st_uid == geteuid() else { throw .otherOwner }
+        guard !isSecret || (fileStatus.st_mode & 0o077 == 0 && !hasAllowList(file)) else { throw .readableByOthers }
         guard fileStatus.st_mode & 0o022 == 0, !hasAllowList(file) else { throw .writableByOthers }
         return try contents(of: file)
     }

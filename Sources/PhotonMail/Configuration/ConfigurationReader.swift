@@ -2,6 +2,14 @@ import AgentInterface
 import MailCore
 import Policy
 
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#elseif canImport(Musl)
+import Musl
+#endif
+
 /// Turns the bytes of the file into a checked configuration.
 ///
 /// It goes on after a mistake, to report several at once, but then gives no configuration. Every
@@ -53,6 +61,11 @@ struct ConfigurationReader {
 
     private var findings: [Finding] = []
     private var hasErrors = false
+    /// Of all agents, because a token names one agent, and an ID one token. `TokenRegistry` compares
+    /// IDs as `String` too.
+    private var tokenIDs: Set<String> = []
+    private var tokenHashes: Set<TokenHash> = []
+    private var validTokenCount = 0
 
     // MARK: Reporting
 
@@ -116,7 +129,7 @@ struct ConfigurationReader {
         let none = "; write {} if there are none"
         guard let fields = fields(of: root, [
             Key("version", "; write \(MailConfiguration.version)"), Key("groups", none), Key("accounts", none),
-            Key("agents", none), Key("roles", none),
+            Key("agents", none), Key("roles", none), Key("listen", nil),
         ]) else { return nil }
         if let version = fields["version"] { _ = integer(version) }
 
@@ -124,13 +137,18 @@ struct ConfigurationReader {
         var accounts = table(fields["accounts"], "account") { $0.account($1, $2) }
         var roles = table(fields["roles"], "role") { $0.role($1, $2, groups: &groups, accounts: &accounts) }
         let agents = table(fields["agents"], "agent") { $0.agent($1, $2, roles: &roles) }
+        refuseEqualNames(accounts, "account")
+        refuseEqualNames(agents, "agent")
+        // After the agents, because it depends on their tokens.
+        let listening = fields["listen"].flatMap { listening($0) }
 
         guard !hasErrors else { return nil }
         warnAboutUnused(groups, "no role uses this group")
         warnAboutUnused(accounts, "no role uses this account")
         warnAboutUnused(roles, "no agent has this role")
         return MailConfiguration(
-            groups: groups.values, accounts: accounts.values, roles: roles.values, agents: agents.values)
+            groups: groups.values, accounts: accounts.values, roles: roles.values, agents: agents.values,
+            listening: listening)
     }
 
     private mutating func report(_ failure: JSONReader.Failure) {
@@ -339,7 +357,10 @@ struct ConfigurationReader {
         if let problem = Self.problem(inPlainText: name, limit: Role.nameLimit) {
             report(.error, "the name of an agent " + problem, offset: node.start, path: node.path)
         }
-        guard let list = fields(of: node, [Key("roles")])?["roles"] else { return nil }
+        guard let fields = fields(of: node, [Key("roles"), Key("tokens", nil)]) else { return nil }
+        // Before the roles, so that mistakes in both are reported.
+        let tokens = fields["tokens"].map { self.tokens($0, of: name) } ?? []
+        guard let list = fields["roles"] else { return nil }
         var table = roles
         var accounts: [AccountName: String] = [:]
         let found = self.list(of: Role.self, list, "roles", key: { Array($0.name.utf8) }, element: { reader, node in
@@ -356,9 +377,135 @@ struct ConfigurationReader {
             return role
         })
         roles = table
-        guard let found else { return nil }
+        guard let found, let tokens else { return nil }
         if found.isEmpty { warn("the agent has no role, so it can do nothing", at: list) }
-        return .init(name: name, roles: found)
+        return .init(
+            name: name, roles: found, tokens: tokens.filter { !$0.isRevoked }.map(\.token),
+            revokedTokens: tokens.filter(\.isRevoked).map(\.token.agent.tokenID))
+    }
+
+    private mutating func tokens(_ node: Node, of agent: String) -> [(token: StoredToken, isRevoked: Bool)]? {
+        list(of: (token: StoredToken, isRevoked: Bool).self, node, "tokens, each with id and sha256",
+             key: { Array($0.token.agent.tokenID.utf8) }, element: { $0.token($1, of: agent) })
+    }
+
+    /// The messages never have the value of `sha256`: it could be the token itself by mistake.
+    private mutating func token(_ node: Node, of agent: String) -> (token: StoredToken, isRevoked: Bool)? {
+        guard let fields = fields(of: node, [Key("id"), Key("sha256"), Key("revoked", nil)]) else { return nil }
+        var id = fields["id"].flatMap { plainText($0, limit: Role.nameLimit) }
+        if let text = id, let node = fields["id"] {
+            if text.hasPrefix(AgentToken.prefix) {
+                error("must be a name for the token, not the token; " + Self.exposedToken, at: node)
+                id = nil
+            } else if !tokenIDs.insert(text).inserted {
+                error("another token has this ID already; an ID is never used again, also after its token is revoked", at: node)
+                id = nil
+            }
+        }
+        var hash: TokenHash?
+        if let node = fields["sha256"], let text = text(node) {
+            hash = TokenHash(text)
+            if text.hasPrefix(AgentToken.prefix) {
+                error("must be the SHA-256 of the token, not the token; " + Self.exposedToken, at: node)
+            } else if hash == nil {
+                error("must be the SHA-256 of the token: 64 hexadecimal digits in lower case", at: node)
+            } else if let found = hash, !tokenHashes.insert(found).inserted {
+                error("this token is in the file already; every token belongs to one agent and has one ID", at: node)
+                hash = nil
+            }
+        }
+        let isRevoked = fields["revoked"].map { boolean($0) } ?? false
+        guard let id, let hash, let isRevoked else { return nil }
+        if !isRevoked {
+            validTokenCount += 1
+            if validTokenCount == TokenRegistry.capacity + 1 {
+                error("there can't be more than \(TokenRegistry.capacity) tokens", at: node)
+            }
+        }
+        return (StoredToken(agent: Agent(id: AgentID(agent), tokenID: id), hash: hash), isRevoked)
+    }
+
+    private static let exposedToken = "a token that was in a file isn't secret any more, so make a new one"
+
+    // MARK: Listening
+
+    /// Whoever can reach the address can try to connect. So beyond this machine there have to be TLS,
+    /// names and a token.
+    private mutating func listening(_ node: Node) -> MailConfiguration.Listening? {
+        guard let fields = fields(of: node, [
+            Key("address", "; write \"127.0.0.1\" for only this machine"), Key("port"), Key("names", nil),
+            Key("certificate", nil), Key("privateKey", nil),
+        ]) else { return nil }
+        var address: (text: String, isLoopback: Bool)?
+        if let node = fields["address"], let text = text(node) {
+            address = Self.address(text)
+            if address == nil { error("must be an IP address of this machine, such as 127.0.0.1, without a port", at: node) }
+        }
+        var port: UInt16?
+        if let node = fields["port"], let number = integer(node) {
+            port = UInt16(exactly: number)
+            if port == nil { error("must be a port from 1 to 65535, or 0 for a free one", at: node) }
+        }
+        let names = fields["names"].map { hostNames($0) } ?? []
+        let certificate = fields["certificate"].flatMap { filePath($0) }
+        let privateKey = fields["privateKey"].flatMap { filePath($0) }
+        for (one, other) in [("certificate", "privateKey"), ("privateKey", "certificate")]
+        where fields[one] != nil && fields[other] == nil {
+            error("\"\(other)\" is missing: TLS needs both files", at: node)
+        }
+
+        if let address, !address.isLoopback {
+            let start = "other machines can reach \(address.text), so "
+            if fields["certificate"] == nil, fields["privateKey"] == nil {
+                error(start + "\"certificate\" and \"privateKey\" are needed: tokens and mail never travel without TLS", at: node)
+            }
+            if names?.isEmpty == true {
+                error(start + "\"names\" is needed: list the names that agents use for this machine", at: node)
+            }
+            if validTokenCount == 0 {
+                error(start + "at least one agent needs a token that isn't revoked", at: node)
+            }
+        }
+        guard let address, let port, let names,
+              (certificate != nil) == (fields["certificate"] != nil), (privateKey != nil) == (fields["privateKey"] != nil)
+        else { return nil }
+        var tls: MailConfiguration.Listening.TLSFiles?
+        if let certificate, let privateKey { tls = .init(certificate: certificate, privateKey: privateKey) }
+        return .init(address: address.text, port: port, isLoopback: address.isLoopback, names: names, tls: tls)
+    }
+
+    private mutating func hostNames(_ node: Node) -> [String]? {
+        list(of: String.self, node, "names, such as mail.example.com", key: { Array($0.utf8) }, element: { reader, node in
+            guard let text = reader.text(node) else { return nil }
+            if Self.isServerName(text) { return text.lowercased() }
+            reader.error("must be a name such as mail.example.com, without https://, a port or an address", at: node)
+            return nil
+        })
+    }
+
+    private mutating func filePath(_ node: Node) -> String? {
+        guard let path = plainText(node, limit: 1024) else { return nil }
+        guard path.contains("-----BEGIN") else { return path }
+        error("must be the path of a file, not what is in it", at: node)
+        return nil
+    }
+
+    /// The address in its usual form, or `nil` if it isn't one. An IPv4 address written as IPv6 doesn't
+    /// count as loopback, so it needs more, not less.
+    private static func address(_ text: String) -> (text: String, isLoopback: Bool)? {
+        guard !text.utf8.contains(0) else { return nil }
+        for family in [AF_INET, AF_INET6] {
+            var bytes = [UInt8](repeating: 0, count: family == AF_INET ? 4 : 16)
+            guard inet_pton(family, text, &bytes) == 1 else { continue }
+            var usual = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
+            guard inet_ntop(family, bytes, &usual, socklen_t(usual.count)) != nil else { return nil }
+            let isLoopback = family == AF_INET ? bytes[0] == 127 : bytes == [UInt8](repeating: 0, count: 15) + [1]
+            let address = String(decoding: usual.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self)
+            // Some software reads a number with a leading zero as octal, so it would be another address.
+            guard family == AF_INET6 || address == text else { return nil }
+            return (address, isLoopback)
+        }
+        return nil
     }
 
     // MARK: Addresses
@@ -460,6 +607,20 @@ struct ConfigurationReader {
             } else {
                 seen[looks] = name
             }
+        }
+    }
+
+    /// Names that `String` calls equal, though their bytes differ. The mail system knows accounts and
+    /// agents by such names, so it would take them for the same one.
+    private mutating func refuseEqualNames<Value>(_ table: Table<Value>, _ kind: String) {
+        var seen: [String: String] = [:]
+        for entry in table.entries {
+            guard let other = seen.updateValue(entry.name, forKey: entry.name), !other.utf8.elementsEqual(entry.name.utf8) else {
+                continue  // A key that is there twice was reported when the file was read.
+            }
+            report(
+                .error, "another \(kind) has the same name, only spelled with other characters", offset: entry.node.start,
+                path: entry.node.path)
         }
     }
 

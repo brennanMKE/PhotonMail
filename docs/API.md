@@ -8,15 +8,17 @@ Agents list folders, search and read mail over HTTP, in one of two ways:
 
 Both do the same with the same arguments, roles and audit log. Nothing here changes mail.
 
-`photonmail serve` has only a demo account with invented mail so far. Accounts and roles from the
-[configuration](CONFIGURATION.md) aren't connected yet.
+`photonmail serve --port` has a demo account with invented mail. With a [configuration](CONFIGURATION.md), the agents,
+tokens and accounts in it are used, but no mailbox is connected yet: every command ends with `not_done` and a
+`detail` that says so.
 
 ## Rules for both
 
 - **Every request needs a token:** `Authorization: Bearer pmail_…`. Without a valid one, every path gives
   the same 401.
-- **Only from this machine, and not from web pages.** Other addresses, a foreign `Host` or `Origin`, and
-  proxies get 403 before the token is looked at.
+- **Only where the owner allows it, and not from web pages.** Other machines can connect only if the configuration
+  says so, and then only with HTTPS and a name from it. Others, a foreign `Host` or `Origin`, and proxies get 403 before
+  the token is looked at.
 - **Send `Content-Type: application/json`,** at most 64 KiB. Unknown arguments, repeated keys and numbers with
   a fraction or exponent are errors.
 - **No request waits for mail.** The server answers at once, and the result comes later.

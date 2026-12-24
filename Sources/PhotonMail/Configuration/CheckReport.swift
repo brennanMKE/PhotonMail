@@ -43,6 +43,7 @@ package struct CheckReport: Sendable, Equatable {
         /// Returns how many warnings it wrote.
         mutating func explain(_ configuration: MailConfiguration) -> Int {
             var warnings = 0
+            explain(configuration.listening)
             for account in configuration.accounts {
                 line("Account \(quoted(account.name.description))")
                 line("  Sends as \(quoted(account.address.description)) and logs in as \(quoted(account.user)).")
@@ -79,6 +80,11 @@ package struct CheckReport: Sendable, Equatable {
                     line("  Can't use the \(others.count == 1 ? "account" : "accounts") "
                         + others.map { quoted($0.description) }.joined(separator: ", ") + ".")
                 }
+                let tokens = agent.tokens.map { quoted($0.agent.tokenID) }.joined(separator: ", ")
+                line(tokens.isEmpty ? "  Has no token that works, so it can't connect." : "  Can connect with the token \(tokens).")
+                if !agent.revokedTokens.isEmpty {
+                    line("  Can't connect any more with the token \(agent.revokedTokens.map(quoted).joined(separator: ", ")).")
+                }
                 if Self.combinesAttachmentsAndSending(agent) {
                     line("  warning: It can open attachments with one role and send mail with another, so it can pass on what is in them.")
                     warnings += 1
@@ -86,6 +92,32 @@ package struct CheckReport: Sendable, Equatable {
                 line()
             }
             return warnings
+        }
+
+        private mutating func explain(_ listening: MailConfiguration.Listening?) {
+            line("Listening")
+            defer { line() }
+            guard let listening else {
+                return line("  The file has no \"listen\", so photonmail serve can't use it yet.")
+            }
+            let port = listening.port == 0 ? "a free port" : "port \(listening.port)"
+            line("  Answers at \(listening.address), \(port), \(listening.tls == nil ? "without TLS" : "with HTTPS").")
+            if listening.isLoopback {
+                line("  Only programs on this machine can connect.")
+            } else if ["0.0.0.0", "::"].contains(listening.address) {
+                line("  This means every network that this machine is in, so all machines there can try to connect.")
+            } else {
+                line("  Other machines can connect.")
+            }
+            line("  Every request needs the token of an agent.")
+            let names = listening.names.map(quoted).joined(separator: ", ")
+            line(names.isEmpty
+                ? "  Agents have to call it localhost, or use its address."
+                : "  Agents have to use \(listening.names.count == 1 ? "the name" : "one of the names") \(names). Requests for any other are refused.")
+            if let tls = listening.tls {
+                line("  The certificate is in \(quoted(tls.certificate)), and its private key in \(quoted(tls.privateKey)).")
+                line("  This check doesn't open them. While it runs, photonmail serve uses new files within a minute.")
+            }
         }
 
         /// Across roles. Each role warns about itself.

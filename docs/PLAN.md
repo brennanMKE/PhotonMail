@@ -135,7 +135,7 @@ Proposed targets:
 | `AuditLog` | Append-only record of requests and decisions |
 | `AgentInterface` | Agent tokens, the MCP messages, and strict JSON reading and writing, which the configuration uses too. It doesn't import `Outbox`, so it can't approve |
 | `PhotonMail` | The PhotonHTTP middleware and component that ties the rest together, with the REST routes and MCP tools, and the configuration with its explanation in words |
-| `PhotonMailCommand` | The `photonmail` program: command line, and a server with only PhotonMail in it. Named so because `photonmail` and `PhotonMail` collide on a case-insensitive disk |
+| `PhotonMailCommand` | The `photonmail` program: command line, and a server with only PhotonMail in it, with TLS from PEM files, which PhotonHTTP's `ACME` product reads on macOS. Named so because `photonmail` and `PhotonMail` collide on a case-insensitive disk |
 | `MailTestSupport` | Transport faults and scripted IMAP and SMTP servers, over PhotonHTTP's in-memory transports |
 | `MailBench` | Benchmarks, for development only; not a product |
 
@@ -439,7 +439,8 @@ Sending comes last on purpose: roles, audit and drafts are proven before anythin
 
 This replaces the earlier suggestion of a Unix socket with nothing on the network. Until agents have
 tokens (M3), the server keeps refusing other machines unless it is configured otherwise (#0015).
-Serving HTTPS is #0025.
+`photonmail serve --config` answers other machines only with TLS, listed names and a token from the
+configuration (#0025).
 
 ### Open
 

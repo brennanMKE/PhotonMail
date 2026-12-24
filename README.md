@@ -48,15 +48,15 @@ curl -N -H "$auth" $mail/events &
 curl -H "$auth" --json '{"folder": "INBOX"}' $mail/commands/search_messages
 ```
 
-Every request needs the token. `serve` makes a new one each time it starts and stores it nowhere;
-tokens for real agents come with the configuration.
+Every request needs the token. `serve --port` makes a new one each time it starts and stores it nowhere.
 
 The account `demo` has a few invented messages, and no real mail can be connected yet. Agents can use
-REST, as here, or MCP: see [docs/API.md](docs/API.md). PhotonMail answers programs on this machine only. Don't put it behind a reverse proxy, which would make every request
+REST, as here, or MCP: see [docs/API.md](docs/API.md). Tried out like this, PhotonMail answers programs on this machine only. Don't put it behind a reverse proxy, which would make every request
 look local.
 
-`photonmail check` explains a configuration in words: see [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
-`serve` doesn't use one yet.
+`photonmail check` explains a configuration in words, and `photonmail serve --config` uses it: with the tokens of
+your agents and, for other machines, over HTTPS. Mailboxes can't be connected yet. See
+[docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 
 ## Platforms
 

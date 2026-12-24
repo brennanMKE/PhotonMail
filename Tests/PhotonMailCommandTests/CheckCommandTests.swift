@@ -2,19 +2,6 @@ import Foundation
 import HTTPTestSupport
 import Testing
 
-private var program: URL {
-    get throws {
-        var folder = Bundle(for: Marker.self).bundleURL
-        while folder.path() != "/" {
-            folder.deleteLastPathComponent()
-            let program = folder.appending(path: "photonmail")
-            if FileManager.default.isExecutableFile(atPath: program.path()) { return program }
-        }
-        throw CocoaError(.fileNoSuchFile)
-    }
-}
-private final class Marker {}
-
 @Suite(.timeLimit(.minutes(1))) struct CheckCommandTests {
     @Test func exitStatus() async throws {
         let root = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()

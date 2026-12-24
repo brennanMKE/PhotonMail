@@ -56,7 +56,10 @@ let package = Package(
         // Not named "photonmail": it would collide with PhotonMail on a case-insensitive disk.
         .executableTarget(
             name: "PhotonMailCommand",
-            dependencies: ["PhotonMail", photon("HTTPCore"), photon("HTTP1"), photon("HTTPServer"), photon("NetworkTransport")],
+            // ACME only for reading PEM files: on macOS, NetworkTransport reads only PKCS#12.
+            dependencies: [
+                "PhotonMail", photon("HTTPCore"), photon("HTTP1"), photon("HTTPServer"), photon("NetworkTransport"), photon("ACME"),
+            ],
             swiftSettings: swiftSettings),
         // Benchmarks, for development only: not a product. See docs/benchmarks/README.md.
         .executableTarget(
@@ -74,7 +77,7 @@ let package = Package(
         tests("SMTP", ["MailTestSupport"]),
         tests("AgentInterface", [photon("HTTPCore")]),
         tests("PhotonMail", ["AgentInterface", "MailCore", "MailTestSupport", photon("HTTP1"), photon("HTTPServer"), photon("HTTPTestSupport")]),
-        tests("PhotonMailCommand", [photon("HTTPTestSupport"), photon("NetworkTransport")]),
+        tests("PhotonMailCommand", ["AgentInterface", "MailTestSupport", photon("HTTP1"), photon("HTTPServer"), photon("HTTPTestSupport"), photon("NetworkTransport")]),
         tests("MailTestSupport", [photon("HTTPTestSupport")]),
     ],
     swiftLanguageModes: [.v6]

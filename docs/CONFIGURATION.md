@@ -1,11 +1,11 @@
 # Configuration
 
 One JSON file says which mail accounts there are, which agents, and what each agent may do.
-[example-config.json](example-config.json) is a complete example. `photonmail serve` doesn't read the
-file yet.
+[example-config.json](example-config.json) is a complete example.
 
 ```bash
 photonmail check photonmail.json
+photonmail serve --config photonmail.json
 ```
 
 `check` explains in words what each role can and can't do, and warns about risky roles. Without a path
@@ -23,8 +23,8 @@ it reads `photonmail.json` in the current folder. It never changes anything and 
   ignored. Each problem is shown with its line, column (in Unicode code points) and keys.
 - **Every limit on access must be written**, also when there is none: `"any"` or `"anyone"`. An empty
   list means none or nobody.
-- **No secrets.** Passwords and tokens don't belong in this file. A key such as `password` is an error,
-  and its value is never shown.
+- **No secrets.** Passwords and tokens don't belong in this file, only the SHA-256 of a token. A key such as
+  `password` is an error, and its value is never shown.
 - The file must be an ordinary file, not a symbolic link, and belong to the user that runs PhotonMail.
   Nobody else may write to it or to its folder, not even through an access control list. The folder may
   also belong to root. Folders above it aren't checked.
@@ -33,7 +33,7 @@ it reads `photonmail.json` in the current folder. It never changes anything and 
 
 ## Keys
 
-All five are required. Write `{}` if there are none of a kind.
+All but `listen` are required. Write `{}` if there are none of a kind.
 
 | Key | Value |
 |---|---|
@@ -42,9 +42,11 @@ All five are required. Write `{}` if there are none of a kind.
 | `accounts` | Mail accounts by name |
 | `roles` | Roles by name |
 | `agents` | Agents by name |
+| `listen` | Where `photonmail serve` answers. Without it, the file can only be checked |
 
 Names are compared byte for byte, so `Support` and `support` are different. `check` warns about names
-that look alike, but doesn't notice letters of different scripts, such as Latin and Cyrillic `a`.
+that look alike, but doesn't notice letters of different scripts, such as Latin and Cyrillic `a`. Two agents or
+accounts whose names differ only in how a letter such as `é` is encoded are an error.
 
 **An address** is `"ann@example.com"`. **A domain** is `{"domain": "example.com", "subdomains": false}`,
 which means every address there. With `true` it includes the domains below it.
@@ -57,7 +59,8 @@ which means every address there. With `true` it includes the domains below it.
 | `user` | The name to log in with |
 | `imap`, `smtp` | `{"server": "imap.example.com", "port": 993}`. TLS from the start is needed, so usually 993 and 465 |
 
-**An agent** has `roles`, a list of names. It can have one role for each account.
+**An agent** has `roles`, a list of names. It can have one role for each account. It also has `tokens`, see
+[Tokens](#tokens). Without one that works, it can't connect.
 
 **A role** has:
 
@@ -80,6 +83,128 @@ which means every address there. With `true` it includes the domains below it.
 | `recipientsPerMessage` | 1 to 500, or 10 if it is missing |
 | `recipientsPerHour` | 1 to 500, or 20 if it is missing |
 | `recipientsPerDay` | 1 to 500, or 50 if it is missing |
+
+**`listen`** has:
+
+| Key | Value |
+|---|---|
+| `address` | An IP address of this machine, not a name. `"127.0.0.1"` or `"::1"` is for programs on this machine only; `"0.0.0.0"` is every network that the machine is in |
+| `port` | 1 to 65535, or 0 for a free one |
+| `names` | The names that agents use for this machine. Requests for any other name in `Host`, also `localhost`, get 403. Without `names`, only `localhost` and loopback addresses work |
+| `certificate`, `privateKey` | Paths of two PEM files. With them, `serve` answers with HTTPS only. A path that isn't absolute starts at the folder of the configuration |
+
+**If other machines can reach the address,** the certificate, at least one name and at least one token that isn't
+revoked are needed. Without them the file is an error, and `serve` stops before it opens a socket.
+
+## Tokens
+
+A token is a secret that only its agent has. The file has its SHA-256, which can't be turned back into it.
+
+```bash
+(umask 077; printf 'pmail_%s' "$(openssl rand -hex 32)" > helper.token)   # give this file to the agent
+shasum -a 256 < helper.token                                           # sha256sum on Linux
+```
+
+```json
+"helper": {
+  "roles": ["support"],
+  "tokens": [
+    {"id": "helper-2", "sha256": "the 64 digits"},
+    {"id": "helper-1", "sha256": "the 64 digits", "revoked": true}
+  ]
+}
+```
+
+- **`id`** is your name for the token. An ID and a token can each be in the file only once, in all agents together.
+- **Replacing one:** add the new token, restart, give it to the agent, then revoke the old one and restart.
+- **Revoking one:** write `"revoked": true` and restart `serve`. It reads the configuration only when it starts, so
+  until then the token still works. Leave the entry there, so that its ID isn't used again.
+- `serve --config` never prints a token.
+
+## Serving over HTTPS
+
+```bash
+photonmail serve --config photonmail.json
+```
+
+**No mailbox can be connected yet,** because PhotonMail has no place for the password of an account. Agents can
+connect and see the names of their accounts, but every mail command is refused, saying that the account isn't
+connected. These refusals aren't in the audit log. The account `demo` with invented mail exists only without a
+configuration.
+
+Don't put PhotonMail behind a reverse proxy, and not behind `tailscale serve`, which is one too: every request
+would seem to come from this machine.
+
+**Restarting can take half a minute.** If agents were connected, the system may keep the port for about 30 seconds
+after `serve` stops, and until then a new one ends with "is in use". It could take the port at once, but then macOS would
+also let it start beside another program that has the same port at another address, such as `0.0.0.0`, and agents' tokens
+could go to that program. If something restarts `serve` by itself, let it wait a few seconds between attempts. Prefer
+one address to `0.0.0.0`: PhotonMail can't keep a program that starts later from taking the port at a single address.
+
+### The certificate
+
+- `certificate` has the certificate of this machine first, then those between it and the root, as `fullchain.pem`
+  from most tools does. It must be valid now and for every one of the `names`. It must have no private key in it.
+- `privateKey` has the key without a password: EC P-256, or RSA with 2048 bits.
+- **Nobody else may read the key,** not even its group: use `chmod 600`. Both files must belong to the user that runs
+  PhotonMail and not be symbolic links. Nobody else may write to them or to their folders.
+- The Keychain isn't used.
+
+**Renewal needs no restart.** `serve` looks at both files every minute. New connections use the new certificate, and
+open ones go on with the old one. If the new files can't be used, for example because only one of them has been
+replaced so far, the old certificate stays in use. The reason is written once to standard error. Don't send SIGHUP:
+it ends PhotonMail.
+
+At its start, `serve` doesn't accept files that it can't use. `check` doesn't open them.
+
+### With Tailscale
+
+*Written from the documentation of PhotonHTTP and Tailscale. Not tried yet.*
+
+Turn on HTTPS certificates for the tailnet in Tailscale's admin console. The names of machines with a certificate
+are then public, in the Certificate Transparency logs. Then, on the machine with PhotonMail:
+
+```bash
+mkdir -m 700 tls
+tailscale cert --cert-file tls/cert.pem --key-file tls/key.pem box.example-tailnet.ts.net
+chmod 600 tls/key.pem
+```
+
+```json
+"listen": {
+  "address": "100.64.0.5",
+  "port": 8443,
+  "names": ["box.example-tailnet.ts.net"],
+  "certificate": "tls/cert.pem",
+  "privateKey": "tls/key.pem"
+}
+```
+
+`address` is the machine's own Tailscale address, which `tailscale ip -4` shows. So only the tailnet can connect,
+not the local network. Agents use `https://box.example-tailnet.ts.net:8443/mail/mcp`.
+
+The certificate is valid for 90 days. Run the same two commands again regularly, for example every day: Tailscale
+gets a new one only when the old one ends soon.
+
+On Linux, `scripts/linux/tailscale-cert.sh` of PhotonHTTP, version 0.1.1 or later, installs a daily timer for this.
+It makes the key readable for its group, which PhotonMail refuses, so change that in its last argument. The folder
+belongs to root, which is fine.
+
+```bash
+sudo ./tailscale-cert.sh install box.example-tailnet.ts.net /etc/photonmail/tls photonmail:photonmail \
+  'chmod 600 /etc/photonmail/tls/key.pem'
+```
+
+### With files from elsewhere
+
+Any tool that writes PEM files works, such as an ACME client or your own certificate authority. The agents' machines
+must trust the issuer. Many tools keep the files as links, or in a folder that only root can read. Then let the tool
+copy them after each renewal, as root, with `install`:
+
+```bash
+install -o photonmail -g photonmail -m 600 privkey.pem /etc/photonmail/tls/key.pem
+install -o photonmail -g photonmail -m 644 fullchain.pem /etc/photonmail/tls/cert.pem
+```
 
 ## Warnings
 

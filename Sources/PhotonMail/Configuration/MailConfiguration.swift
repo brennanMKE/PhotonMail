@@ -1,3 +1,4 @@
+package import AgentInterface
 package import MailCore
 package import Policy
 
@@ -28,6 +29,38 @@ package struct MailConfiguration: Sendable, Equatable {
         package let name: String
         /// At most one for each account, so what the agent may do there is written in one place.
         package let roles: [Role]
+        /// Those that work. They are hashes, so they are no secret.
+        package let tokens: [StoredToken]
+        /// The IDs of those that don't work any more.
+        package let revokedTokens: [String]
+
+        package init(name: String, roles: [Role], tokens: [StoredToken] = [], revokedTokens: [String] = []) {
+            (self.name, self.roles, self.tokens, self.revokedTokens) = (name, roles, tokens, revokedTokens)
+        }
+    }
+
+    /// Where `photonmail serve` answers. If ``isLoopback`` is false, there are files for TLS, at least
+    /// one name and at least one token that works: anything less is an error in the file.
+    package struct Listening: Sendable, Equatable {
+        /// Paths as they are in the file. One that isn't absolute starts at the folder of the file.
+        package struct TLSFiles: Sendable, Equatable {
+            package let certificate: String
+            package let privateKey: String
+
+            package init(certificate: String, privateKey: String) {
+                (self.certificate, self.privateKey) = (certificate, privateKey)
+            }
+        }
+
+        /// An IPv4 or IPv6 address in its usual form.
+        package let address: String
+        /// 0 picks a free one.
+        package let port: UInt16
+        /// Only programs on this machine can connect.
+        package let isLoopback: Bool
+        /// The only ones accepted in `Host`, in lower case. If there are none, ``AccessRules`` decide.
+        package let names: [String]
+        package let tls: TLSFiles?
     }
 
     /// Each in the order of the file.
@@ -35,6 +68,8 @@ package struct MailConfiguration: Sendable, Equatable {
     package let accounts: [Account]
     package let roles: [Role]
     package let agents: [Agent]
+    /// `nil` if the file doesn't say. Then it can only be checked.
+    package let listening: Listening?
 }
 
 /// Something wrong with the file, or worth a look.

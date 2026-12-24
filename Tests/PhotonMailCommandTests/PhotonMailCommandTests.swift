@@ -7,7 +7,7 @@ import Testing
 @testable import PhotonMailCommand
 
 /// The program that this build made, beside the test bundle.
-private var program: URL {
+var program: URL {
     get throws {
         var folder = Bundle(for: Marker.self).bundleURL
         while folder.path() != "/" {
@@ -34,6 +34,9 @@ extension ChildProcess {
     (["--version"], PhotonMailCommand.Command.version), (["serve", "--port", "0"], .serve(port: 0)),
     (["serve", "--port", "65535"], .serve(port: 65535)), (["serve", "--port", "65536"], nil), (["serve", "--port", "x"], nil),
     (["serve", "--socket", "/a/b"], .serveSocket(path: "/a/b")), (["serve", "--socket", ""], nil),
+    (["serve", "--config", "/a/b.json"], .serveConfiguration(path: "/a/b.json")), (["serve", "--config", ""], nil), (["serve", "--config"], nil),
+    // The configuration alone says where to answer.
+    (["serve", "--config", "/a/b.json", "--port", "0"], nil), (["serve", "--address", "192.0.2.1", "--port", "0"], nil),
     (["check"], .check(path: "photonmail.json")), (["check", "/a/b.json"], .check(path: "/a/b.json")),
     (["check", "--help"], nil), (["check", ""], nil), (["check", "a", "b"], nil),
     (["serve"], nil), ([], nil), (["--nope"], nil), (["--version", "extra"], nil),

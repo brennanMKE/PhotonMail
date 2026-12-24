@@ -1,5 +1,12 @@
 {
   "version": 1,
+  "listen": {
+    "address": "127.0.0.1",
+    "port": 8443,
+    "names": ["mail.example.com"],
+    "certificate": "tls/cert.pem",
+    "privateKey": "tls/key.pem"
+  },
   "groups": {
     "Boat Project": [
       "ann@example.com",
@@ -61,7 +68,16 @@
     }
   },
   "agents": {
-    "helper": {"roles": ["support", "boats"]},
-    "backup-monitor": {"roles": ["notifier"]}
+    "helper": {
+      "roles": ["support", "boats"],
+      "tokens": [
+        {"id": "helper-2", "sha256": "704c2bef2541f02d49e53c95e638031559a73245caa5a12bcf9d193e37726b55"},
+        {"id": "helper-1", "sha256": "7cfe0c2f797102b34f547a217b52a0f6178c952dea4bcb3d37f161bfe1c5eb13", "revoked": true}
+      ]
+    },
+    "backup-monitor": {
+      "roles": ["notifier"],
+      "tokens": [{"id": "backup-monitor-1", "sha256": "380b343ffc56d1c6b91cedb4de494a30c52f88937f0e61b6abd2769ef1d5f014"}]
+    }
   }
 }

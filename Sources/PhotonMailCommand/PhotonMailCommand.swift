@@ -19,6 +19,7 @@ struct PhotonMailCommand {
         case version
         case serve(port: UInt16)
         case serveSocket(path: String)
+        case serveConfiguration(path: String)
         case check(path: String)
 
         /// Returns `nil` for arguments that aren't a command.
@@ -31,6 +32,8 @@ struct PhotonMailCommand {
                 self = .serve(port: port)
             case 3 where arguments[0] == "serve" && arguments[1] == "--socket" && !arguments[2].isEmpty:
                 self = .serveSocket(path: arguments[2])
+            case 3 where arguments[0] == "serve" && arguments[1] == "--config" && !arguments[2].isEmpty:
+                self = .serveConfiguration(path: arguments[2])
             case 1 where arguments == ["check"]:
                 self = .check(path: CheckCommand.defaultPath)
             case 2 where arguments[0] == "check" && !arguments[1].isEmpty && !arguments[1].hasPrefix("-"):
@@ -42,13 +45,15 @@ struct PhotonMailCommand {
     }
 
     static let usage = """
-        usage: photonmail serve --port <port>     answer on 127.0.0.1 only; 0 picks a free port
-               photonmail serve --socket <path>   answer on a Unix socket, for this user only
+        usage: photonmail serve --config <path>   answer where "listen" in the configuration says
+               photonmail serve --port <port>     try it on 127.0.0.1 with invented mail; 0 picks a free port
+               photonmail serve --socket <path>   try it on a Unix socket, for this user only
                photonmail check [path]            explain a configuration; default photonmail.json
                photonmail --version
 
-        serve prints a token, which works until it stops. Send it with every request:
-        Authorization: Bearer <token>
+        Send a token with every request: Authorization: Bearer <token>
+        With --port or --socket, serve prints one that works until it stops. With --config, only the
+        tokens of its agents work, and none is printed.
         """
 
     static func main() async {
@@ -63,17 +68,40 @@ struct PhotonMailCommand {
         case .check(let path):
             exit(await CheckCommand.run(path: path))
         case .serve(let port):
-            await serve { .byteStream(try BSDSocketListener(configuration: .init(host: "127.0.0.1", port: port))) }
+            await tryOut { .byteStream(try BSDSocketListener(configuration: .init(host: "127.0.0.1", port: port))) }
         case .serveSocket(let path):
-            await serve {
+            await tryOut {
                 try SocketFolder.prepare(for: path)
                 return .byteStream(try UnixSocketListener(path: path), name: "unix")
+            }
+        case .serveConfiguration(let path):
+            await exitOnError {
+                let configured = try await ConfiguredServer.prepare(path: path)
+                do {
+                    try await serve(
+                        configured.mail, names: configured.listening.names, on: try configured.makeListener(),
+                        announcement: configured.announcement, ending: configured.addressEnding
+                    ) {
+                        await configured.watchCertificate(clock: ContinuousClock()) { fputs("photonmail: \($0)\n", stderr) }
+                    }
+                } catch {
+                    throw configured.explained(error)
+                }
             }
         }
     }
 
-    private static func serve(on makeListener: @Sendable () throws -> ServerListener) async {
-        do { try await serve(try makeListener()) }
+    /// With invented mail and a token for this run.
+    private static func tryOut(on makeListener: @escaping @Sendable () throws -> ServerListener) async {
+        await exitOnError {
+            let (mail, token) = try PhotonMail.trial()
+            // The only place that shows a token. It is in no file, and useless after this run.
+            try await serve(mail, on: try makeListener(), announcement: "token for this run: \(token.reveal())")
+        }
+    }
+
+    private static func exitOnError(_ body: @Sendable () async throws -> Void) async {
+        do { try await body() }
         catch {
             fputs("photonmail: \(error)\n", stderr)
             exit(1)
@@ -81,9 +109,18 @@ struct PhotonMailCommand {
     }
 
     /// Serves PhotonMail, and nothing else, until SIGINT or SIGTERM.
-    static func serve(_ listener: ServerListener) async throws {
-        let (mail, token) = try PhotonMail.trial()
+    ///
+    /// - Parameters:
+    ///   - names: the only ones accepted in `Host`, if there are any.
+    ///   - announcement: printed once the server listens.
+    ///   - ending: printed after each address.
+    ///   - meanwhile: runs beside the server and is cancelled when that has ended.
+    static func serve(
+        _ mail: PhotonMail, names: [String] = [], on listener: ServerListener, announcement: String, ending: String = "",
+        meanwhile: @escaping @Sendable () async -> Void = {}
+    ) async throws {
         let server = Server(listeners: [listener], protocols: [HTTP1()]) {
+            ListedNames(names)
             mail
             NotFoundHandler()
         }
@@ -91,15 +128,18 @@ struct PhotonMailCommand {
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask {
                 defer { signals.stop() }
-                try await server.run()
+                try await withThrowingTaskGroup(of: Void.self) { beside in
+                    beside.addTask { await meanwhile() }
+                    defer { beside.cancelAll() }
+                    try await server.run()
+                }
             }
             group.addTask { if await signals.wait() { server.requestShutdown() } }
             group.addTask {
                 // If the server can't start, `run` throws the reason.
                 guard let addresses = try? await server.waitUntilRunning() else { return }
-                // The only place that shows a token. It is in no file, and useless after this run.
-                print("token for this run: \(token.reveal())")
-                for address in addresses { print("listening on \(address)") }
+                print(announcement)
+                for address in addresses { print("listening on \(address)\(ending)") }
             }
             try await group.waitForAll()
         }
