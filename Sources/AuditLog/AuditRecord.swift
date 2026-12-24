@@ -107,6 +107,10 @@ package struct AuditRecord: Sendable, Hashable {
         /// No connection, or the login failed.
         case mailServerUnavailable
         case mailServerRefused
+        /// Larger than PhotonMail reads.
+        case tooLarge
+        /// Too odd to take apart safely.
+        case unreadable
 
         /// A number or a grant follows after a colon.
         var code: String {
@@ -133,6 +137,8 @@ package struct AuditRecord: Sendable, Hashable {
             case .cancelled: "cancelled"
             case .mailServerUnavailable: "mailServerUnavailable"
             case .mailServerRefused: "mailServerRefused"
+            case .tooLarge: "tooLarge"
+            case .unreadable: "unreadable"
             }
         }
     }
