@@ -143,6 +143,16 @@ import Testing
         _ = Self.text(unit + String(repeating: "x", count: 256 << 10))
     }
 
+    /// Words that stay as written, because too many character sets came before, are each next to the
+    /// same long white space. It was searched again for every one of them.
+    @Test(.timeLimit(.minutes(1))) func wordsAfterTheCharsetLimitTakeLinearTime() {
+        let allowed = (0..<EncodedWords.maximumSystemCharsets).map { "=?x\($0)?Q?a?=" }.joined(separator: " ")
+        let spaces = String(repeating: " ", count: 64 << 10)
+        let refused = String(repeating: "=?y?Q?a?=", count: (64 << 10) / 9)
+        let text = Self.text(allowed + spaces + refused)
+        #expect(text == String(repeating: "a", count: EncodedWords.maximumSystemCharsets) + spaces + refused)
+    }
+
     @Test func randomBytesAreSafe() {
         var random = SeededGenerator(state: 2047)
         let parts = ["=?", "?=", "?Q?", "?B?", "utf-8", "koi8-r", "=", "?", " ", "=0A", "YQ==", "\r\n", "\0", "\u{E9}"].map { Array($0.utf8) }
