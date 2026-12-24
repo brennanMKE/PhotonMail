@@ -56,9 +56,7 @@ package struct CommandEncoder: Sendable, Equatable {
                 output.add("\r\n")
                 output.pieces.append(ByteBuffer())
             }
-            let bytes = [0] + Array(credentials.user.utf8) + [0] + Array(credentials.password.utf8)
-            let encoded = Base64Bits.encode(bytes)
-            output.add(encoded + Array(repeating: 0x3D, count: (4 - encoded.count % 4) % 4))
+            output.add(credentials.plainResponse)
         case .status(let folder):
             output.add("STATUS ")
             add(folder.bytes, to: &output)

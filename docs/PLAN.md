@@ -126,7 +126,7 @@ Proposed targets:
 | `MailCore` | Bounded line and literal reading, addresses, message and MIME parsing and writing. Also SHA-256, which `AgentInterface` and `PhotonMail` share |
 | `IMAP` | IMAP client state machine |
 | `SMTP` | SMTP submission state machine |
-| `MailTransport` | Mail connections over PhotonHTTP's transports: deadlines, TLS rules, send certainty |
+| `MailTransport` | Mail connections over PhotonHTTP's transports: deadlines, TLS rules, send certainty, the login that IMAP and SMTP share |
 | `Policy` | Roles, scopes and decisions; pure functions with no I/O |
 | `Outbox` | Drafts, approvals, send limits, the send ledger. `SMTP` imports it, never the reverse |
 | `AuditLog` | Append-only record of requests and decisions |
@@ -226,7 +226,8 @@ Limits count **recipients** (To, Cc and Bcc together), because one message can h
   If the ledger can't be read or written, nothing is sent.
 - **Restarts don't reset anything,** and neither does moving the clock back.
 - **No blind retries.** If the connection drops after the message body was sent, it may have been
-  delivered. It is marked "unknown" for the owner to decide.
+  delivered. It is marked "unknown" for the owner to decide. That starts when the final dot is handed
+  to the transport and ends when the server's reply has been read (`SubmissionResult` in `SMTP`).
 - **Over the limit means stop, not queue.** A backlog must not go out when the window reopens.
 - **A stop switch** halts all sending at once. Repeated limit hits trip it automatically, and
   only the owner can turn sending back on.

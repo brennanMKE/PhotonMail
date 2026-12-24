@@ -1,3 +1,5 @@
+package import MailTransport
+
 /// A question for the server's search. Every key in it must match.
 package struct SearchQuery: Sendable, Equatable {
     package static let keyLimit = 100

@@ -1,5 +1,6 @@
 import HTTPCore
 import IMAP
+import MailTransport
 import Testing
 
 /// Reads a command the way a server does, and shares no code with the encoder.

@@ -137,6 +137,13 @@ package final class MailOutput<Transport: ByteStreamTransport, C: Clock> where C
             throw MailSendError(reason: reason, delivery: .uncertain)
         }
     }
+
+    /// Closes the connection at once, so that nothing more can be sent, such as the end of a message
+    /// that turned out to be wrong.
+    package nonisolated(nonsending) func abort() async {
+        deadlines.markLost()
+        await transport.close(.abort)
+    }
 }
 
 /// The deadlines of one connection's read and write, watched by one task.
