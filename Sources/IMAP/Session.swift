@@ -60,6 +60,9 @@ package struct Session: Sendable {
     /// before the login is forgotten after it.
     package private(set) var capabilities: Capabilities?
 
+    /// A command is running, or stopped in the middle of its answer.
+    package var isBusy: Bool { current != nil }
+
     private let isSecure: Bool
     private var encoder = CommandEncoder()
     private var current: Running?

@@ -82,6 +82,13 @@ package enum ScriptedServer {
         return (try result.get(), commands)
     }
 
+    /// Plays `script` on `transport` and returns the commands received. For clients that open their own
+    /// connections; use ``run(_:connection:clock:client:)`` for others.
+    @discardableResult
+    package static func serve(_ script: [Step], on transport: InMemoryTransport, clock: ManualClock) async throws -> [String] {
+        try await play(script, on: transport, clock: clock)
+    }
+
     /// Plays `script` on `transport`, then checks that the client sends nothing more.
     private static func play(_ script: [Step], on transport: InMemoryTransport, clock: ManualClock) async throws -> [String] {
         var player = Player(transport: transport, clock: clock)
