@@ -251,6 +251,25 @@ private func detail(_ outcome: Response) throws -> String { try #require(try out
         }
     }
 
+    /// Servers lock accounts that try a wrong password too often, also if each try is for another message.
+    @Test func aRefusedLoginHoldsBackTheNextMessages() async throws {
+        world.server.set(.refusesLogin)
+        try await ReadingServer.run(mails, role: try direct(), sending: world) { mail in
+            var ids: [String] = []
+            for _ in 0..<4 { ids.append(try await mail.submit().id) }
+            try await mail.wait(for: "not_sent", of: ids[0])
+            var seconds: [Int] = []
+            for count in 2...3 { seconds.append(await mail.pass(atMost: 400) { world.server.logins.count >= count }) }
+            for (second, wait) in zip(seconds, [60, 120]) { #expect(second >= wait - 1, "\(seconds)") }
+            // It works again, so nothing is held back any more.
+            world.server.set(nil)
+            await mail.pass(atMost: 400) { world.server.sent.count == 1 }
+            try await mail.wait(for: "sent", of: ids[3])
+            let (last, _) = try await mail.submit()
+            try await mail.wait(for: "sent", of: last)
+        }
+    }
+
     @Test func aConnectionThatNeverOpensIsGivenUp() async throws {
         world.server.set(.hangs)
         try await ReadingServer.run(mails, role: try direct(), sending: world) { mail in

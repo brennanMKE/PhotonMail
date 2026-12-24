@@ -70,6 +70,8 @@ taken once, so a second connection can't send it again.
 - **Sending.** `Sender` is one task for the service. It sends one message at a time for each account, the oldest first. It
   opens the connection before it calls `send`. If that fails, or takes 30 seconds, it tries again after 10 seconds, then 20,
   40, 80 and 120, until the message expires.
+  After a refused login the next message waits 1 minute, then twice as long each time, up to 15 minutes, because mail services lock
+  accounts that try a wrong password too often. A server that breaks off or turns the connection away also holds back the next message.
   The password is asked for before each connection. Why an account can't send is reported to the owner, once until it changes.
 - **`Submission.report`** tells what became of a message: `ready` at most once, and exactly one ending. `Submissions` keeps
   the state for the agent, without any part of the message.

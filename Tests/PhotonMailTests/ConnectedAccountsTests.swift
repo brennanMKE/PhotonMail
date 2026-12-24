@@ -381,8 +381,12 @@ private let search = #"{"folder":"INBOX"}"#
 
             mail.work.smtp.set(nil)
             let next = try await mail.start("submit_message", World.message.replacing("Boat", with: "Next"))
+            // Not at once after a refused login.
+            while mail.reports.all.count < 3 {
+                mail.clock.advance(by: .seconds(1))
+                for _ in 0..<50 { await Task.yield() }
+            }
             try await mail.waitForState("sent", of: next)
-            await mail.waitForReports(3)
             #expect(mail.reports.all.last == place + "it works again")
         }
     }
