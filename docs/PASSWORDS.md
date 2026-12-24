@@ -5,9 +5,12 @@ encrypted: what protects it is that only PhotonMail's own system user, and root,
 every program that you start can read the passwords,** also an agent with a shell.
 
 ```bash
-sudo photonmail set-password work --config /private/etc/photonmail/photonmail.json
-sudo photonmail remove-password work --config /private/etc/photonmail/photonmail.json
+sudo /Library/PhotonMail/bin/photonmail set-password work --config /private/etc/photonmail/photonmail.json
+sudo /Library/PhotonMail/bin/photonmail remove-password work --config /private/etc/photonmail/photonmail.json
 ```
+
+These are the paths of the [installation on macOS](INSTALL-MACOS.md). Always write the whole path: `sudo photonmail` runs the first program with
+this name in your `PATH`, which an agent may have put there.
 
 - `set-password` first shows where the password will be used. Look at that. Then it asks twice, and the terminal doesn't show what you
   type. If standard input isn't a terminal, it reads the password from there, up to the end.
@@ -49,7 +52,7 @@ address doesn't matter.
 
 ## Who may run the commands
 
-**PhotonMail's user**, for example with `sudo -u photonmail photonmail set-password …`. The rules for the configuration and the `dataFolder` are
+**PhotonMail's user**, for example with `sudo -u _photonmail /Library/PhotonMail/bin/photonmail set-password …`. The rules for the configuration and the `dataFolder` are
 those of `serve`.
 
 **Root**, with `sudo`. The file then belongs to the owner of the `dataFolder`, who is PhotonMail's user. Because root can write

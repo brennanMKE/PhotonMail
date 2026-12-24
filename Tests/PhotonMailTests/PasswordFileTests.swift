@@ -18,7 +18,7 @@ private let mailUser: uid_t = 4242, person: uid_t = 501
 
 /// The calls of a program that runs as root, made by one that doesn't. Files of the user of this test count as
 /// root's, unless they were given to somebody. Nothing really changes its owner.
-private final class FakeRoot: PasswordFileCalls {
+final class FakeRoot: PasswordFileCalls {
     enum Call: Equatable { case changeOwner, write, forceToDisk, rename }
 
     private struct State {
@@ -378,6 +378,19 @@ private func statesProblem(_ file: PasswordFile, _ accounts: [MailConfiguration.
         try await setup.remove("work")
         #expect(try root.owner(of: place.passwords) == mailUser && !place.text().contains("hunter2"))
         await #expect(throws: PasswordSetup.Problem.self) { try await setup.remove("work") }
+    }
+
+    /// As the install script makes them: both are root's, and only PhotonMail's group can read them.
+    @Test func aConfigurationThatPhotonMailCannotChange() async throws {
+        try place.setMode(0o750, of: place.path + "/etc")
+        try place.setMode(0o640, of: place.configuration)
+        try await store()
+        #expect(try root.owner(of: place.passwords) == mailUser && place.text().contains("hunter2"))
+        // The same as PhotonMail's user.
+        let mail = FakeRoot(user: mailUser)
+        try mail.give(place.data, to: mailUser)
+        try mail.give(place.passwords, to: mailUser)
+        #expect(try await PasswordSetup.open(configuration: place.configuration, calls: mail).destination(of: "work").contains("imap.example.com"))
     }
 
     /// The current folder of the person has a `photonmail.json` that an agent made.

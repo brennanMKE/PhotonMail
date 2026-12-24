@@ -19,7 +19,7 @@ struct PhotonMailCommand {
         case version
         case serve(port: UInt16)
         case serveSocket(path: String)
-        case serveConfiguration(path: String)
+        case serveConfiguration(path: String, log: String? = nil)
         case check(path: String)
         case createLedger(path: String)
         case setPassword(account: String, path: String)
@@ -38,6 +38,9 @@ struct PhotonMailCommand {
                 self = .serveSocket(path: arguments[2])
             case 3 where arguments[0] == "serve" && arguments[1] == "--config" && !arguments[2].isEmpty:
                 self = .serveConfiguration(path: arguments[2])
+            case 5 where arguments[0] == "serve" && arguments[1] == "--config" && !arguments[2].isEmpty && arguments[3] == "--log"
+                && !arguments[4].isEmpty:
+                self = .serveConfiguration(path: arguments[2], log: arguments[4])
             case 1 where arguments == ["check"]:
                 self = .check(path: CheckCommand.defaultPath)
             case 2 where arguments[0] == "check" && !arguments[1].isEmpty && !arguments[1].hasPrefix("-"):
@@ -67,7 +70,9 @@ struct PhotonMailCommand {
     }
 
     static let usage = """
-        usage: photonmail serve --config <path>   answer where "listen" in the configuration says
+        usage: photonmail serve --config <path> [--log <path>]
+                                                  answer where "listen" in the configuration says; with --log, write to
+                                                  this file instead of the terminal, and never more than 2 MiB
                photonmail serve --port <port>     try it on 127.0.0.1 with invented mail; 0 picks a free port
                photonmail serve --socket <path>   try it on a Unix socket, for this user only
                photonmail check [path]            explain a configuration; default photonmail.json
@@ -110,15 +115,38 @@ struct PhotonMailCommand {
                 try SocketFolder.prepare(for: path)
                 return .byteStream(try UnixSocketListener(path: path), name: "unix")
             }
-        case .serveConfiguration(let path):
+        case .serveConfiguration(let path, let log):
             await exitOnError {
-                let report: @Sendable (String) -> Void = { fputs("photonmail: \($0)\n", stderr) }
-                let configured = try await ConfiguredServer.prepare(
-                    path: path, connecting: ConfiguredServer.connecting(with: { PasswordFile(dataFolder: $0) }, report: report))
-                for problem in configured.problems { report(problem) }
-                try await serve(configured, report: report)
+                let output = try log.map { path throws(ServiceLog.Problem) in try ServiceLog(path: path) }
+                let say: @Sendable (String) -> Void = { if let output { output.write($0) } else { print($0) } }
+                let report: @Sendable (String) -> Void = { if let output { output.write($0) } else { fputs("photonmail: \($0)\n", stderr) } }
+                raiseFileLimit()
+                do {
+                    let configured = try await ConfiguredServer.prepare(
+                        path: path, connecting: ConfiguredServer.connecting(with: { PasswordFile(dataFolder: $0) }, report: report))
+                    for problem in configured.problems { report(problem) }
+                    try await serve(configured, report: report, say: say)
+                } catch {
+                    guard let output else { throw error }
+                    output.write("stopped: \(error)")
+                    exit(1)
+                }
             }
         }
+    }
+
+    /// 1024 connections and the mail servers need more open files than the 256 that macOS gives a program.
+    static func raiseFileLimit(to wanted: rlim_t = 4096) {
+        var limit = rlimit()
+        #if canImport(Glibc)
+        let kind = __rlimit_resource_t(RLIMIT_NOFILE.rawValue)
+        #else
+        let kind = RLIMIT_NOFILE
+        #endif
+        guard getrlimit(kind, &limit) == 0, limit.rlim_cur < wanted else { return }
+        limit.rlim_cur = min(wanted, limit.rlim_max)
+        // If it can't be raised, PhotonMail runs with the old one.
+        setrlimit(kind, &limit)
     }
 
     /// Serves what a configuration says, and uses its changes.

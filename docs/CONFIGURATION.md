@@ -26,9 +26,9 @@ in the file it looks only at `dataFolder`, and there at which accounts have a pa
   list means none or nobody.
 - **No secrets.** Passwords and tokens don't belong in this file, only the SHA-256 of a token. A key such as
   `password` is an error, and its value is never shown.
-- The file must be an ordinary file, not a symbolic link, and belong to the user that runs PhotonMail.
-  Nobody else may write to it or to its folder, not even through an access control list. The folder may
-  also belong to root. Folders above it aren't checked.
+- The file must be an ordinary file, not a symbolic link. It and its folder must belong to the user that runs PhotonMail,
+  or to root: then PhotonMail can't change its own configuration. Nobody else may write to them, not even through an access
+  control list. Folders above aren't checked.
 - It is plain JSON in UTF-8: no comments, no comma after the last value, and whole numbers only. At most
   1 MiB.
 
@@ -191,6 +191,10 @@ standard error what it did.
 photonmail serve --config photonmail.json
 ```
 
+With `--log <path>` after that, everything it says goes to this file, with the date, and not to the terminal. The file is for a service, such as
+[that of the install script](INSTALL-MACOS.md). It has at most 1 MiB. Then it is replaced, and one old file is kept, with `.1` at its end. Its
+folder must be as private as the `dataFolder`.
+
 Each account needs a [password](PASSWORDS.md), which `photonmail set-password` stores. `serve` starts without one, and says which accounts
 have none. The account `demo` with invented mail exists only without a configuration.
 
@@ -216,8 +220,8 @@ one address to `0.0.0.0`: PhotonMail can't keep a program that starts later from
 - `certificate` has the certificate of this machine first, then those between it and the root, as `fullchain.pem`
   from most tools does. It must be valid now and for every one of the `names`. It must have no private key in it.
 - `privateKey` has the key without a password: EC P-256, or RSA with 2048 bits.
-- **Nobody else may read the key,** not even its group: use `chmod 600`. Both files must belong to the user that runs
-  PhotonMail and not be symbolic links. Nobody else may write to them or to their folders.
+- **Nobody else may read the key,** not even its group: use `chmod 600`. So it must belong to the user that runs
+  PhotonMail. The certificate may also belong to root. Neither may be a symbolic link. Nobody else may write to them or to their folders.
 - The Keychain isn't used.
 
 **Renewal needs no restart.** `serve` looks at both files every minute. New connections use the new certificate, and

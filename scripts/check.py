@@ -63,6 +63,9 @@ def main():
     sources = {str(p.relative_to(ROOT / "Sources")): p.read_text() for p in (ROOT / "Sources").rglob("*.swift")}
     tests = {str(p.relative_to(ROOT / "Tests")): p.read_text() for p in (ROOT / "Tests").rglob("*.swift")}
     problems = package_problems(package) + source_problems(sources) + ledger_problems(sources) + owner_problems(sources) + owner_problems(tests)
+    if not problems and sys.platform == "darwin":
+        # The install scripts, with an invented Mac.
+        run(sys.executable, "scripts/macos/test_service.py")
     if not problems:
         # The rules are quick, so report them before spending time on a build.
         run("swift", "build", "-j", jobs, "--build-tests")
