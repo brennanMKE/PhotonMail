@@ -1,3 +1,4 @@
+package import AgentInterface
 import HTTPCore
 
 /// Answers the requests that are PhotonMail's, and runs the mail system.
@@ -9,24 +10,38 @@ import HTTPCore
 /// | `GET /events` | The agent's events, as Server-Sent Events |
 /// | `GET /operations/<id>` | The outcome, or 404 |
 ///
+/// Without a valid token, each of these and every other path gets the same 401.
+///
 /// No request waits for mail work: it only talks to the ``MailHandOff``.
 package struct MailService<Worker: MailWorker, C: Clock>: Sendable
 where C.Duration == Duration, Worker.Command == TestCommand, Worker.Reply == TestReply {
     /// Largest body of a test command.
     static var bodyLimit: Int { 16 * 1024 }
-    /// Every agent is this one until there are tokens (M3).
-    static var agent: Agent { Agent(id: AgentID("local"), tokenID: "") }
 
     package let handOff: MailHandOff<Worker, C>
+    private let tokens: TokenRegistry
     private let clock: C
     private let heartbeat: Duration
 
-    /// - Parameter heartbeat: How often an event stream sends a comment. Without them, a stream
-    ///   that has nothing to say wouldn't notice that its client is gone.
-    package init(handOff: MailHandOff<Worker, C>, clock: C, heartbeat: Duration = .seconds(15)) {
+    /// - Parameters:
+    ///   - tokens: The same ones that `handOff` checks again.
+    ///   - heartbeat: How often an event stream sends a comment. Without them, a stream that has
+    ///     nothing to say wouldn't notice that its client is gone.
+    package init(handOff: MailHandOff<Worker, C>, tokens: TokenRegistry, clock: C, heartbeat: Duration = .seconds(15)) {
         self.handOff = handOff
+        self.tokens = tokens
         self.clock = clock
         self.heartbeat = heartbeat
+    }
+
+    /// Refuses a token from now on: new requests get 401, its commands that haven't started are not
+    /// done, and its open streams end. A command that is running goes on, unless it is a read that
+    /// nobody waits for any more. Returns `false` if it isn't a valid token's ID.
+    package func revoke(_ tokenID: String) -> Bool {
+        guard tokens.revoke(tokenID) else { return false }
+        // After the registry has changed, so that this check sees it.
+        handOff.recheckStreams()
+        return true
     }
 
     // MARK: The component
@@ -54,6 +69,8 @@ where C.Duration == Duration, Worker.Command == TestCommand, Worker.Reply == Tes
 
     /// Answers a request whose path is PhotonMail's for its first `prefix` bytes.
     func answer(_ request: HTTPRequest, below prefix: Int) async throws -> HTTPResponse {
+        // Before anything looks at the path, method or body.
+        guard let agent = tokens.agent(for: request) else { return .unauthorized }
         let route = route(request, below: prefix)
         let allowed: HTTPMethod = if case .test = route { .post } else { .get }
         if case .unknown = route { return .mail(.notFound) }
@@ -67,12 +84,12 @@ where C.Duration == Duration, Worker.Command == TestCommand, Worker.Reply == Tes
         case .status:
             return handOff.isOpen ? .mail(.ok, #"{"status":"ok"}"#) : .refusal(.closed)
         case .test:
-            return try await submit(request)
+            return try await submit(request, from: agent)
         case .events:
-            do { return .mail(events: try handOff.openStream(for: Self.agent, on: .test), clock: clock, heartbeat: heartbeat) }
+            do { return .mail(events: try handOff.openStream(for: agent, on: .test), clock: clock, heartbeat: heartbeat) }
             catch { return .refusal(error) }
         case .operation(let id):
-            guard let outcome = handOff.result(of: id, for: Self.agent, in: .test) else { return .mail(.notFound) }
+            guard let outcome = handOff.result(of: id, for: agent, in: .test) else { return .mail(.notFound) }
             return .mail(.ok, outcome.json(for: id))
         case .unknown:
             return .mail(.notFound)
@@ -92,7 +109,7 @@ where C.Duration == Duration, Worker.Command == TestCommand, Worker.Reply == Tes
         }
     }
 
-    private func submit(_ request: HTTPRequest) async throws -> HTTPResponse {
+    private func submit(_ request: HTTPRequest, from agent: Agent) async throws -> HTTPResponse {
         // First, so a full or closed mail system costs no body.
         guard handOff.isOpen else { return .refusal(.closed) }
         var keys: [String] = []
@@ -109,7 +126,7 @@ where C.Duration == Duration, Worker.Command == TestCommand, Worker.Reply == Tes
         }) else { return .mail(HTTPStatus(code: 400), #"{"error":"not_utf8"}"#) }
 
         do {
-            let id = try handOff.submit(TestCommand(text: text), key: keys.first, from: Self.agent, to: .test)
+            let id = try handOff.submit(TestCommand(text: text), key: keys.first, from: agent, to: .test)
             return .mail(HTTPStatus(code: 202), #"{"operation":"\#(id)"}"#)
         } catch {
             return .refusal(error)

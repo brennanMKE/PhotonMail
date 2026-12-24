@@ -246,6 +246,86 @@ private func requestsDoNotSuspend(_ handOff: FakeHandOff) throws {
 
     // MARK: Streams
 
+    /// Ends the streams of the revoked token, and no others, even with the queue full.
+    @Test func revokingATokenEndsItsStreams() async throws {
+        var limits = HandOffLimits()
+        (limits.places, limits.placesPerAgent) = (2, 1)
+        try await Fixture.run(limits: limits) { fixture in
+            let renewed = Agent(id: alice.id, tokenID: "a2")
+            let old = [try await fixture.openStream(), try await fixture.openStream()]
+            let new = try await fixture.openStream(for: renewed)
+            let theirs = try await fixture.openStream(for: bob)
+            _ = try fixture.submit(.change("busy", stalls: true), from: bob)
+            #expect(await fixture.worker.nextStart() == "busy")
+            let waiting = try fixture.submit(.read("waiting"))
+            let other = try fixture.submit(.read("other"), from: bob)
+            #expect(throws: HandOffRefusal.full) { try fixture.submit(.read("x"), from: Agent(id: AgentID("carol"), tokenID: "c1")) }
+
+            fixture.revoked.insert(alice.tokenID)
+            fixture.handOff.recheckStreams()
+            for stream in old {
+                guard case .refused(.tokenRefused) = await stream.next() else {
+                    Issue.record("expected the stream to end")
+                    return
+                }
+                #expect(await stream.next() == nil)
+            }
+            fixture.worker.release()
+            // The agent's other token keeps its stream, which wasn't opened a second time.
+            #expect(await new.outcome(of: waiting) == "not done: tokenRefused")
+            guard case .finished = await theirs.next() else {
+                Issue.record("expected the end of bob's change")
+                return
+            }
+            #expect(await theirs.outcome(of: other) == "did other")
+            #expect(fixture.worker.started == ["busy", "other"])
+        }
+    }
+
+    /// Half of the tokens are revoked while their streams open, so the two checks meet in every
+    /// order, and half just after that, so every revocation must be noticed.
+    @Test func noStreamOutlivesItsToken() async throws {
+        try await Fixture.run { fixture in
+            let kept = try await fixture.openStream(for: bob)
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                for n in 0..<50 {
+                    let agent = Agent(id: AgentID("agent \(n)"), tokenID: "\(n)")
+                    @Sendable func revoke() {
+                        fixture.revoked.insert(agent.tokenID)
+                        fixture.handOff.recheckStreams()
+                    }
+                    group.addTask {
+                        var stream: FakeStream?
+                        while stream == nil {
+                            do throws(HandOffRefusal) { stream = try fixture.handOff.openStream(for: agent, on: work) } catch {
+                                guard error == .full else { throw error }
+                                await Task.yield()
+                            }
+                        }
+                        if n % 2 == 0 {
+                            guard case .opened = await stream?.next() else {
+                                Issue.record("the stream didn't open")
+                                return
+                            }
+                            revoke()
+                        }
+                        // Ends only if the revocation reaches it.
+                        while await stream?.next() != nil {}
+                    }
+                    if n % 2 == 1 {
+                        group.addTask {
+                            for _ in 0..<n { await Task.yield() }
+                            revoke()
+                        }
+                    }
+                }
+                try await group.waitForAll()
+            }
+            let id = try fixture.submit(.read("x"), from: bob)
+            #expect(await kept.outcome(of: id) == "did x")
+        }
+    }
+
     @Test func slowStreamEndsAndTheWorkerCarriesOn() async throws {
         var limits = HandOffLimits()
         limits.eventsPerStream = 2

@@ -11,7 +11,7 @@ import Testing
         var status = ""
         try await MailServer.run(access: rules) { mail in
             let client = await mail.connect(from: info)
-            let text = (["GET \(target) HTTP/1.1"] + headers + ["Connection: close", "", ""]).joined(separator: "\r\n")
+            let text = (["GET \(target) HTTP/1.1"] + headers + [mail.authorization, "Connection: close", "", ""]).joined(separator: "\r\n")
             try await client.transport.send(ByteBuffer(bytes: text.utf8), endOfStream: false)
             let response = try await client.read()
             status = String(response.dropFirst(9).prefix(3))

@@ -1,3 +1,4 @@
+import AgentInterface
 import HTTP1
 import HTTPCore
 import HTTPServer
@@ -65,6 +66,10 @@ struct MailServer {
     let listener = InMemoryListener()
     let clock = ManualClock()
     let worker = StallingWorker()
+    let tokens = TokenRegistry()
+    let service: MailService<StallingWorker, ManualClock>
+    /// What the requests below send, unless told otherwise.
+    let authorization: String
     let handOff: MailHandOff<StallingWorker, ManualClock>
     let server: Server<InMemoryListener, MiddlewareHandler>
 
@@ -79,12 +84,23 @@ struct MailServer {
 
     init(limits: HandOffLimits = HandOffLimits(), access: AccessRules = AccessRules()) throws {
         let secret = try #require(OperationSecret(Array(0..<32)))
-        handOff = MailHandOff(workers: [.test: worker], secret: secret, limits: limits, clock: clock, isTokenValid: { _ in true })
+        handOff = MailHandOff(workers: [.test: worker], secret: secret, limits: limits, clock: clock,
+            isTokenValid: { [tokens] in tokens.isValid($0) })
+        service = MailService(handOff: handOff, tokens: tokens, clock: clock)
+        authorization = try Self.issue(tokens, to: "tester", id: "t1")
         var configuration = PhotonMail.Configuration()
         configuration.access = access
-        let mail = try PhotonMail(configuration: configuration, service: MailService(handOff: handOff, clock: clock))
+        let mail = try PhotonMail(configuration: configuration, service: service)
         server = Server(listeners: [listener], protocols: [HTTP1()], handler: MiddlewareHandler(mail: mail))
     }
+
+    /// Makes a token and returns the header that carries it.
+    private static func issue(_ tokens: TokenRegistry, to agent: String, id: String) throws -> String {
+        let token = AgentToken.random()
+        try tokens.add(StoredToken(agent: Agent(id: AgentID(agent), tokenID: id), hash: token.hash))
+        return "Authorization: Bearer \(token.reveal())"
+    }
+    func issueToken(to agent: String, id: String) throws -> String { try Self.issue(tokens, to: agent, id: id) }
 
     /// Runs the server during `body`, then shuts it down and waits for every task to end.
     static func run(
@@ -107,17 +123,23 @@ struct MailServer {
 
     func connect(from info: ConnectionInfo = .loopback) async -> TestClient { await TestClient(listener, from: info) }
 
-    /// The whole response to one request on its own connection.
-    func request(_ method: String, _ path: String, headers: [String] = [], body: String? = nil) async throws -> String {
+    /// The whole response to one request on its own connection, with a valid token.
+    func request(
+        _ method: String, _ path: String, headers: [String] = [], body: String? = nil, as authorization: String? = nil
+    ) async throws -> String {
+        try await requestWithoutToken(method, path, headers: headers + [authorization ?? self.authorization], body: body)
+    }
+
+    func requestWithoutToken(_ method: String, _ path: String, headers: [String] = [], body: String? = nil) async throws -> String {
         let client = await connect()
         try await client.send(method, path, headers: headers + ["Connection: close"], body: body)
         return try await client.read()
     }
 
     /// An open event stream.
-    func openEvents() async throws -> TestClient {
+    func openEvents(as authorization: String? = nil) async throws -> TestClient {
         let client = await connect()
-        try await client.send("GET", "/mail/events")
+        try await client.send("GET", "/mail/events", headers: [authorization ?? self.authorization])
         let head = try await client.read { $0.contains("event: opened\ndata: {}\n\n") }
         #expect(head.hasPrefix("HTTP/1.1 200 "))
         #expect(head.lowercased().contains("content-type: text/event-stream\r\n"))
@@ -125,8 +147,8 @@ struct MailServer {
     }
 
     /// Sends a test command and returns its operation ID.
-    func submit(_ text: String, headers: [String] = []) async throws -> String {
-        let response = try await request("POST", "/mail/test", headers: headers, body: text)
+    func submit(_ text: String, headers: [String] = [], as authorization: String? = nil) async throws -> String {
+        let response = try await request("POST", "/mail/test", headers: headers, body: text, as: authorization)
         #expect(response.hasPrefix("HTTP/1.1 202 "))
         return String(try #require(response.split(separator: "\"").first { $0.count == 64 }))
     }
@@ -175,7 +197,7 @@ struct MailServer {
     ])
     func otherPathsReachTheNextHandlerUnchanged(path: String) async throws {
         try await MailServer.run { mail in
-            let response = try await mail.request("GET", path)
+            let response = try await mail.requestWithoutToken("GET", path)
             #expect(response.hasSuffix("elsewhere \(path)"))
         }
     }
@@ -209,7 +231,7 @@ struct MailServer {
             #expect(large.hasPrefix("HTTP/1.1 413 "))
 
             let client = await mail.connect()
-            let head = "POST /mail/test HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1\r\nConnection: close\r\n\r\n"
+            let head = "POST /mail/test HTTP/1.1\r\nHost: localhost\r\n\(mail.authorization)\r\nContent-Length: 1\r\nConnection: close\r\n\r\n"
             try await client.transport.send(ByteBuffer(bytes: Array(head.utf8) + [0xFF]), endOfStream: false)
             #expect(try await client.read().hasPrefix("HTTP/1.1 400 "))
         }
@@ -281,7 +303,7 @@ struct MailServer {
     /// In the chain only, as the documentation says.
     @Test func serverFindsAndRunsTheMiddleware() async throws {
         let listener = InMemoryListener()
-        let mail = try PhotonMail()
+        let (mail, token) = try PhotonMail.trial()
         let server = Server(listeners: [listener], protocols: [HTTP1()]) {
             mail
             Elsewhere()
@@ -293,7 +315,7 @@ struct MailServer {
             var response = ""
             while !response.hasPrefix("HTTP/1.1 200 ") {
                 let client = await TestClient(listener)
-                try await client.send("GET", "/mail/status", headers: ["Connection: close"])
+                try await client.send("GET", "/mail/status", headers: ["Connection: close", "Authorization: Bearer \(token.reveal())"])
                 response = try await client.read()
             }
             server.requestShutdown()

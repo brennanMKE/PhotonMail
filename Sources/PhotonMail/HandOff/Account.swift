@@ -20,6 +20,9 @@ final class Account<Worker: MailWorker, C: Clock>: Sendable where C.Duration == 
 
     let store: ResultStore<Worker.Command, Worker.Reply, C.Instant>
     fileprivate let queue: BoundedAsyncQueue<Request>
+    /// Asks the account's task to check the tokens of open streams. One is enough for any number of
+    /// changes. It isn't a request, because the queue may be full.
+    fileprivate let tokenChanges = BoundedAsyncQueue<Void>(capacity: 1)
     fileprivate let worker: Worker
     fileprivate let limits: HandOffLimits
     fileprivate let clock: C
@@ -51,6 +54,9 @@ final class Account<Worker: MailWorker, C: Clock>: Sendable where C.Duration == 
         store.outcome(of: id, for: agent, now: clock.now)
     }
 
+    /// The token must have been revoked before this.
+    func recheckStreams() { _ = tokenChanges.trySend(()) }
+
     func close() {
         store.close()
         queue.finish()
@@ -64,7 +70,7 @@ final class Account<Worker: MailWorker, C: Clock>: Sendable where C.Duration == 
             var state = AccountState(account: self)
             state.start(in: &group)
             while !state.hasEnded, let step = await group.next() { state.handle(step, in: &group) }
-            // What is left only waits: for time to pass, a token check, or a subscriber to leave.
+            // What is left only waits: for time to pass, a token check or change, or a subscriber to leave.
             group.cancelAll()
         }
     }
@@ -108,6 +114,8 @@ private enum Step<Worker: MailWorker>: Sendable {
     case finished(MailOutcome<Worker.Reply>)
     case checkedStream(Int, isValid: Bool)
     case streamEnded(Int)
+    /// A token was revoked, or `nil` if the task was cancelled.
+    case tokensChanged(Void?)
     case resultsExpired
 }
 
@@ -145,7 +153,10 @@ private struct AccountState<Worker: MailWorker, C: Clock> where C.Duration == Du
 
     var hasEnded: Bool { isClosing && running == nil }
 
-    func start(in tasks: inout Tasks) { waitForRequest(in: &tasks) }
+    func start(in tasks: inout Tasks) {
+        waitForRequest(in: &tasks)
+        waitForTokenChange(in: &tasks)
+    }
 
     mutating func handle(_ step: Step<Worker>, in tasks: inout Tasks) {
         switch step {
@@ -163,6 +174,7 @@ private struct AccountState<Worker: MailWorker, C: Clock> where C.Duration == Du
         case .checkedStream(let number, let isValid):
             guard let subscriber = streams[number]?.subscriber else { break }
             if isValid {
+                if streams[number]?.isOpen == true { break }
                 streams[number]?.isOpen = true
                 _ = subscriber.events.trySend(.opened)
             } else {
@@ -171,6 +183,11 @@ private struct AccountState<Worker: MailWorker, C: Clock> where C.Duration == Du
             }
         case .streamEnded(let number):
             endStream(number)
+        case .tokensChanged(let change):
+            guard change != nil else { break }
+            // First, so that a change during these checks leads to new ones.
+            waitForTokenChange(in: &tasks)
+            for (number, stream) in streams { check(stream.subscriber, number, in: &tasks) }
         case .resultsExpired:
             isTimerSet = false
             hasResults = store.removeExpired(now: account.clock.now)
@@ -181,6 +198,10 @@ private struct AccountState<Worker: MailWorker, C: Clock> where C.Duration == Du
 
     private func waitForRequest(in tasks: inout Tasks) {
         tasks.addTask { [queue = account.queue] in .request(await queue.next()) }
+    }
+
+    private func waitForTokenChange(in tasks: inout Tasks) {
+        tasks.addTask { [changes = account.tokenChanges] in .tokensChanged(await changes.next()) }
     }
 
     /// One timer frees the memory of expired results, and none runs while there are no results. It
@@ -276,11 +297,15 @@ private struct AccountState<Worker: MailWorker, C: Clock> where C.Duration == Du
         lastStream += 1
         let number = lastStream
         streams[number] = Stream(subscriber: subscriber)
-        tasks.addTask { [account] in .checkedStream(number, isValid: await account.isTokenValid(subscriber.agent)) }
+        check(subscriber, number, in: &tasks)
         tasks.addTask {
             await subscriber.waitUntilEnded()
             return .streamEnded(number)
         }
+    }
+
+    private func check(_ subscriber: Subscriber<Worker.Reply>, _ number: Int, in tasks: inout Tasks) {
+        tasks.addTask { [account] in .checkedStream(number, isValid: await account.isTokenValid(subscriber.agent)) }
     }
 
     /// Never waits for an agent: a stream with no room is ended, which its own task then reports

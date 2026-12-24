@@ -1,27 +1,13 @@
+package import AgentInterface
+
 /// One configured mail account.
 package struct AccountID: Hashable, Sendable {
     package let name: String
     package init(_ name: String) { self.name = name }
 }
 
-/// One agent. Results and limits belong to it, whichever of its tokens it uses.
-package struct AgentID: Hashable, Sendable {
-    package let name: String
-    package init(_ name: String) { self.name = name }
-}
-
-/// The agent behind a request whose token was accepted.
-package struct Agent: Hashable, Sendable {
-    package let id: AgentID
-    /// Which token it was, never the token itself, so the second check can tell a revoked token
-    /// from its replacement.
-    package let tokenID: String
-
-    package init(id: AgentID, tokenID: String) {
-        self.id = id
-        self.tokenID = tokenID
-    }
-}
+package typealias AgentID = AgentInterface.AgentID
+package typealias Agent = AgentInterface.Agent
 
 /// Something an agent asks for. Equal commands ask for the same thing.
 package protocol MailCommand: Sendable, Equatable {
@@ -94,7 +80,7 @@ package enum MailOutcome<Reply: MailReply>: Sendable {
 package enum MailEvent<Reply: MailReply>: Sendable {
     /// The stream is open: everything that finishes from now on is reported on it. Always first.
     case opened
-    /// The stream wasn't opened, and ends now.
+    /// The stream ends now, because it couldn't be opened or its token was revoked.
     case refused(StreamRefusal)
     /// Sent again when the agent repeats a finished command with the same key.
     case finished(OperationID, MailOutcome<Reply>)

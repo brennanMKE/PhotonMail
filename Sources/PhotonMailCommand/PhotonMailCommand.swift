@@ -40,6 +40,9 @@ struct PhotonMailCommand {
         usage: photonmail serve --port <port>     answer on 127.0.0.1 only; 0 picks a free port
                photonmail serve --socket <path>   answer on a Unix socket, for this user only
                photonmail --version
+
+        serve prints a token, which works until it stops. Send it with every request:
+        Authorization: Bearer <token>
         """
 
     static func main() async {
@@ -71,7 +74,7 @@ struct PhotonMailCommand {
 
     /// Serves PhotonMail, and nothing else, until SIGINT or SIGTERM.
     static func serve(_ listener: ServerListener) async throws {
-        let mail = try PhotonMail()
+        let (mail, token) = try PhotonMail.trial()
         let server = Server(listeners: [listener], protocols: [HTTP1()]) {
             mail
             NotFoundHandler()
@@ -86,6 +89,8 @@ struct PhotonMailCommand {
             group.addTask {
                 // If the server can't start, `run` throws the reason.
                 guard let addresses = try? await server.waitUntilRunning() else { return }
+                // The only place that shows a token. It is in no file, and useless after this run.
+                print("token for this run: \(token.reveal())")
                 for address in addresses { print("listening on \(address)") }
             }
             try await group.waitForAll()

@@ -20,6 +20,16 @@ private var program: URL {
 }
 private final class Marker {}
 
+extension ChildProcess {
+    /// The header with the token that `photonmail serve` printed.
+    fileprivate func authorization() async throws -> String {
+        try await waitForLine { line in
+            let label = "token for this run: "
+            return line.hasPrefix(label) ? "Authorization: Bearer \(line.dropFirst(label.count))\r\n" : nil
+        }
+    }
+}
+
 @Test(arguments: [
     (["--version"], PhotonMailCommand.Command.version), (["serve", "--port", "0"], .serve(port: 0)),
     (["serve", "--port", "65535"], .serve(port: 65535)), (["serve", "--port", "65536"], nil), (["serve", "--port", "x"], nil),
@@ -46,8 +56,10 @@ func readsArguments(arguments: [String], command: PhotonMailCommand.Command?) {
             line.hasPrefix("listening on 127.0.0.1:") ? UInt16(line.split(separator: ":").last ?? "") : nil
         }
 
+        let authorization = try await child.authorization()
+
         let events = try await BSDSocketTransport.connect(host: "127.0.0.1", port: port)
-        try await events.send(ByteBuffer("GET /mail/events HTTP/1.1\r\nHost: localhost\r\n\r\n"), endOfStream: false)
+        try await events.send(ByteBuffer(bytes: "GET /mail/events HTTP/1.1\r\nHost: localhost\r\n\(authorization)\r\n".utf8), endOfStream: false)
         var received = ByteBuffer()
         func text() -> String { received.readableView.string(in: received) }
         while !text().contains("event: opened") { #expect(try await events.receive(into: &received, maxLength: 4096) > 0) }
@@ -58,6 +70,9 @@ func readsArguments(arguments: [String], command: PhotonMailCommand.Command?) {
         #expect(text().hasSuffix("0\r\n\r\n"))
         await events.close(.normal)
         #expect(try await child.waitForExit(timeout: .seconds(5)) == 0)
+        // Printed once, and nowhere else.
+        #expect(child.stdout.components(separatedBy: "pmail_").count == 2)
+        #expect(!child.stderr.contains("pmail_"))
     }
 
     @Test func servesOnAUnixSocketInAPrivateFolder() async throws {
@@ -70,13 +85,15 @@ func readsArguments(arguments: [String], command: PhotonMailCommand.Command?) {
         let mode = try FileManager.default.attributesOfItem(atPath: folder.path())[.posixPermissions] as? Int
         #expect(mode == 0o700)
 
-        let client = try await BSDSocketTransport.connect(unixPath: path)
-        let request = "GET /mail/status HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
-        try await client.send(ByteBuffer(bytes: request.utf8), endOfStream: false)
-        var received = ByteBuffer()
-        while try await client.receive(into: &received, maxLength: 4096) > 0 {}
-        #expect(received.readableView.string(in: received).hasPrefix("HTTP/1.1 200 "))
-        await client.close(.normal)
+        for (authorization, status) in [(try await child.authorization(), 200), ("", 401)] {
+            let client = try await BSDSocketTransport.connect(unixPath: path)
+            let request = "GET /mail/status HTTP/1.1\r\nHost: localhost\r\n\(authorization)Connection: close\r\n\r\n"
+            try await client.send(ByteBuffer(bytes: request.utf8), endOfStream: false)
+            var received = ByteBuffer()
+            while try await client.receive(into: &received, maxLength: 4096) > 0 {}
+            #expect(received.readableView.string(in: received).hasPrefix("HTTP/1.1 \(status) "))
+            await client.close(.normal)
+        }
 
         child.signal(SIGTERM)
         #expect(try await child.waitForExit(timeout: .seconds(5)) == 0)

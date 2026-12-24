@@ -1,3 +1,5 @@
+import MailCore
+
 /// Names one accepted command. Agents use it to match events and to fetch the result.
 ///
 /// 256 bits, either random or an HMAC, so it can't be guessed.
@@ -14,27 +16,11 @@ package struct OperationID: Hashable, Sendable, CustomStringConvertible {
 
     /// Reads the form that ``description`` writes: 64 lowercase hexadecimal digits.
     package init?(_ text: some StringProtocol) {
-        var words = SIMD8<UInt32>()
-        var count = 0
-        for byte in text.utf8 {
-            let digit: UInt8
-            switch byte {
-            case UInt8(ascii: "0")...UInt8(ascii: "9"): digit = byte - UInt8(ascii: "0")
-            case UInt8(ascii: "a")...UInt8(ascii: "f"): digit = byte - UInt8(ascii: "a") + 10
-            default: return nil
-            }
-            guard count < 64 else { return nil }
-            words[count / 8] = words[count / 8] << 4 | UInt32(digit)
-            count += 1
-        }
-        guard count == 64 else { return nil }
+        guard let words = SHA256.words(hex: text.utf8) else { return nil }
         self.words = words
     }
 
-    package var description: String {
-        let digits = Array("0123456789abcdef".utf8)
-        return String(decoding: SHA256.bytes(words).flatMap { [digits[Int($0 >> 4)], digits[Int($0 & 15)]] }, as: UTF8.self)
-    }
+    package var description: String { SHA256.hex(words) }
 }
 
 /// The server's secret for operation IDs. Keep it across restarts, so a repeated key gives the

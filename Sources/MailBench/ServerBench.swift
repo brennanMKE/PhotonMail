@@ -1,3 +1,4 @@
+import AgentInterface
 import HTTP1
 import HTTPCore
 import HTTPServer
@@ -45,11 +46,14 @@ enum ServerBench {
         var status: String
     }
 
+    private static let token = AgentToken.random()
+    private static let authorization = "Authorization: Bearer \(token.reveal())\r\n"
+
     static let elsewhere = Load(name: "`GET /`, not PhotonMail's", request: "GET / HTTP/1.1\r\nHost: localhost\r\n", status: "200")
     static let status = Load(
-        name: "`GET /mail/status`, result store lock", request: "GET /mail/status HTTP/1.1\r\nHost: localhost\r\n", status: "200")
+        name: "`GET /mail/status`, result store lock", request: "GET /mail/status HTTP/1.1\r\nHost: localhost\r\n\(authorization)", status: "200")
     static let submit = Load(
-        name: "`POST /mail/test`, both locks", request: "POST /mail/test HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1\r\n",
+        name: "`POST /mail/test`, both locks", request: "POST /mail/test HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1\r\n\(authorization)",
         status: "202")
 
     /// The two locks at the hand-off, with many connections at once.
@@ -101,9 +105,12 @@ enum ServerBench {
         (limits.places, limits.placesPerAgent) = (100_001, 100_000)
         var random = SystemRandomNumberGenerator()
         guard let secret = OperationSecret((0..<32).map { _ in random.next() as UInt8 }) else { return }
+        let tokens = TokenRegistry()
+        try tokens.add(StoredToken(agent: Agent(id: AgentID("bench"), tokenID: "bench"), hash: token.hash))
         let handOff = MailHandOff(
-            workers: [.test: InstantWorker()], secret: secret, limits: limits, clock: ContinuousClock(), isTokenValid: { _ in true })
-        let mail = try PhotonMail(service: MailService(handOff: handOff, clock: ContinuousClock()))
+            workers: [.test: InstantWorker()], secret: secret, limits: limits, clock: ContinuousClock(),
+            isTokenValid: { tokens.isValid($0) })
+        let mail = try PhotonMail(service: MailService(handOff: handOff, tokens: tokens, clock: ContinuousClock()))
         let server = Server(listeners: [try BSDSocketListener()], protocols: [HTTP1()]) {
             mail
             Hello()

@@ -56,7 +56,7 @@ package struct MailHandOff<Worker: MailWorker, C: Clock>: Sendable where C.Durat
     private let limits: HandOffLimits
 
     /// - Parameter isTokenValid: Checks the token again just before a command starts or a stream
-    ///   opens. It must end soon when cancelled.
+    ///   opens, and for open streams after ``recheckStreams()``. It must end soon when cancelled.
     package init(
         workers: [AccountID: Worker], secret: OperationSecret, limits: HandOffLimits = HandOffLimits(), clock: C,
         isTokenValid: @escaping @Sendable (Agent) async -> Bool
@@ -106,6 +106,13 @@ package struct MailHandOff<Worker: MailWorker, C: Clock>: Sendable where C.Durat
 
     /// Whether every account accepts commands: the mail system has started and hasn't ended.
     package var isOpen: Bool { accounts.values.allSatisfy { $0.store.isOpen } }
+
+    /// Ends the open streams whose token is no longer valid. Call it after a token was revoked.
+    ///
+    /// Returns at once. Waiting commands need no call: their token is checked before they start.
+    package func recheckStreams() {
+        for account in accounts.values { account.recheckStreams() }
+    }
 
     /// Does the mail work, until ``shutDown()`` or cancellation. Call it once, from
     /// `ServerComponent.run`: tasks started in a handler would run on its connection's event loop.

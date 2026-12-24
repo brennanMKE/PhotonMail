@@ -36,10 +36,19 @@ mail for a domain or relay mail for other programs.
 ## Trying it
 
 ```bash
-swift run photonmail serve --port 8025
-curl -N http://localhost:8025/mail/events &
-curl -d hello http://localhost:8025/mail/test
+swift run photonmail serve --port 8025     # prints "token for this run: pmail_…"
 ```
+
+In another terminal:
+
+```bash
+auth="Authorization: Bearer pmail_…"        # the token it printed
+curl -N -H "$auth" http://localhost:8025/mail/events &
+curl -H "$auth" -d hello http://localhost:8025/mail/test
+```
+
+Every request needs the token. `serve` makes a new one each time it starts and stores it nowhere;
+tokens for real agents come with the configuration.
 
 There is no mail in it yet: the test command only comes back as an event. PhotonMail answers
 programs on this machine only. Don't put it behind a reverse proxy, which would make every request

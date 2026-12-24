@@ -1,3 +1,4 @@
+package import AgentInterface
 public import HTTPCore
 
 /// Mail for agents, inside a PhotonHTTP server.
@@ -8,6 +9,13 @@ public import HTTPCore
 ///
 /// It refuses requests from other machines, web pages and proxies: see ``AccessRules``. Don't put
 /// it behind a reverse proxy.
+///
+/// Every request needs an agent's token, as `Authorization: Bearer <token>`. The checks run in this
+/// order, and each refusal is the same for every path and method:
+///
+/// 1. ``AccessRules``: 403. First, so that strangers and web pages can't even try tokens. It
+///    depends only on the connection and headers, never on the token.
+/// 2. The token: 401. Before the path is looked at, so it doesn't tell which paths exist.
 ///
 /// It has no mail features yet, only a status, a test command and the event stream that carries
 /// the command's result.
@@ -31,15 +39,31 @@ public struct PhotonMail: HTTPMiddleware, ServerComponent {
     private let answer: @Sendable (HTTPRequest, RequestContext) async throws -> HTTPResponse
     private let work: @Sendable (ServerHandle) async -> Void
 
+    /// Accepts no token, because they can't be configured yet. So every request under the path gets
+    /// 401.
     public init(configuration: Configuration = Configuration()) throws(ConfigurationError) {
+        try self.init(configuration: configuration, tokens: TokenRegistry())
+    }
+
+    /// With one new token, which works until the process ends. For trying PhotonMail out, until
+    /// there is a configuration.
+    package static func trial(configuration: Configuration = Configuration()) throws -> (mail: PhotonMail, token: AgentToken) {
+        let token = AgentToken.random()
+        let tokens = TokenRegistry()
+        try tokens.add(StoredToken(agent: Agent(id: AgentID("trial"), tokenID: "trial"), hash: token.hash))
+        return (try PhotonMail(configuration: configuration, tokens: tokens), token)
+    }
+
+    private init(configuration: Configuration, tokens: TokenRegistry) throws(ConfigurationError) {
         var random = SystemRandomNumberGenerator()
         // Results are only in memory, so a secret that changes with them is enough. The ledger (M5)
         // needs one that is kept.
         let secret = OperationSecret((0..<32).map { _ in random.next() as UInt8 })
         let handOff = MailHandOff(
             workers: [.test: EchoWorker()], secret: secret!, clock: ContinuousClock(),
-            isTokenValid: { _ in true })  // tokens come in M3
-        try self.init(configuration: configuration, service: MailService(handOff: handOff, clock: ContinuousClock()))
+            isTokenValid: { tokens.isValid($0) })
+        let service = MailService(handOff: handOff, tokens: tokens, clock: ContinuousClock())
+        try self.init(configuration: configuration, service: service)
     }
 
     /// For tests: with another worker or clock.
