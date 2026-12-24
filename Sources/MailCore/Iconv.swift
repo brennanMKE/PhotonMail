@@ -1,3 +1,5 @@
+import HTTPCore
+
 #if canImport(Darwin)
 import Darwin
 #elseif canImport(Glibc)
@@ -27,7 +29,8 @@ package struct Iconv: ~Copyable, @unchecked Sendable {
     /// Returns `nil` when the system doesn't know the character set `name`.
     init?(name: [UInt8]) {
         // The name comes from the message. `/` would add options in glibc, and an empty name,
-        // `char` and `wchar_t` depend on the machine.
+        // `char` and `wchar_t` depend on the machine. musl compares only letters and digits, so
+        // `wchar-t` is the same to it.
         let isPlain = name.allSatisfy { byte in
             switch byte {
             case 0x30...0x39, 0x41...0x5A, 0x61...0x7A: true            // digits and letters
@@ -35,8 +38,9 @@ package struct Iconv: ~Copyable, @unchecked Sendable {
             default: false
             }
         }
-        guard isPlain, !name.isEmpty, name.count <= Self.longestName,
-              name != Array("char".utf8), name != Array("wchar_t".utf8) else { return nil }
+        let letters = name.map(ASCII.lowercased).filter { (0x30...0x39).contains($0) || (0x61...0x7A).contains($0) }
+        guard isPlain, !letters.isEmpty, name.count <= Self.longestName,
+              letters != Array("char".utf8), letters != Array("wchart".utf8) else { return nil }
         let opened = iconv_open("UTF-8", name.map { CChar(bitPattern: $0) } + [0])
         guard let opened, Int(bitPattern: opened) != -1 else { return nil }
         handle = opened

@@ -99,6 +99,9 @@ private final class ServerFolder: Sendable {
     }
 }
 
+// The tests that need this aren't built on Linux, because PhotonHTTP has a TLS client only where
+// Network.framework is. docs/LINUX.md says how to check the same there by hand.
+#if canImport(Network)
 /// A connection with TLS over loopback. It accepts exactly one certificate, without asking the system.
 private struct TLSClient {
     let transport: TCPTransport
@@ -135,6 +138,7 @@ private struct TLSClient {
         return status
     }
 }
+#endif
 
 /// What the watcher said.
 private final class Reports: Sendable {
@@ -206,6 +210,15 @@ private final class Reports: Sendable {
         #expect(try FileManager.default.contentsOfDirectory(atPath: data) == [])
     }
 
+    /// A static build for Linux. It must never answer without TLS instead.
+    @Test(arguments: [address + names + files, #""address": "127.0.0.1", "port": 0"# + files])
+    func aBuildWithoutTLSRefusesACertificate(listen: String) async throws {
+        let folder = try ServerFolder(try await TestCertificate.named(mailName), listen: listen)
+        await #expect { _ = try await ConfiguredServer.prepare(path: folder.configuration, hasTLS: false) } throws: { error in
+            "\(error)".contains("has no TLS")
+        }
+    }
+
     /// The refusals above aren't because everything is refused. This opens no socket.
     @Test func aSafeConfigurationIsAccepted() async throws {
         let folder = try ServerFolder(try await TestCertificate.named(mailName), listen: Self.address + Self.names + Self.files)
@@ -218,6 +231,7 @@ private final class Reports: Sendable {
 // MARK: Serving
 
 @Suite(.timeLimit(.minutes(1))) struct ConfiguredServerTests {
+    #if canImport(Network)
     /// The real program with TLS on a real loopback port.
     @Test func onlyValidTokensAndListedNamesOverTLS() async throws {
         let certificate = try await TestCertificate.named(mailName)
@@ -258,6 +272,7 @@ private final class Reports: Sendable {
         }
         #expect(child.stdout.contains("no mailbox is connected yet") && child.stdout.contains("certificate valid until "))
     }
+    #endif
 
     @Test func loopbackWorksWithoutTLS() async throws {
         let folder = try ServerFolder(try await TestCertificate.named(mailName), listen: #""address": "127.0.0.1", "port": 0"#)
@@ -281,6 +296,7 @@ private final class Reports: Sendable {
         await listener.close()
     }
 
+    #if canImport(Network)
     /// Renewal while a connection stays open, first with files that can't be used. The clock is moved by hand.
     @Test func aRenewedCertificateIsUsedWithoutARestart() async throws {
         let (old, new) = (try await TestCertificate.named(mailName), try await TestCertificate.named(otherName))
@@ -346,10 +362,12 @@ private final class Reports: Sendable {
             server.requestShutdown()
         }
     }
+    #endif
 }
 
 // MARK: A changed configuration
 
+#if canImport(Network)
 /// The file changes on the disk while the server runs. The clock is moved by hand.
 @Suite(.timeLimit(.minutes(1))) struct ConfigurationReloadTests {
     /// What a test does with a running server.
@@ -526,6 +544,7 @@ private final class Reports: Sendable {
         }
     }
 }
+#endif
 
 // MARK: The files
 

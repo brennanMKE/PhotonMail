@@ -212,7 +212,8 @@ open ones go on with the old one. If the new files can't be used, for example be
 replaced so far, the old certificate stays in use. The reason is written once to standard error. Don't send SIGHUP:
 it ends PhotonMail. A changed configuration needs no signal either.
 
-At its start, `serve` doesn't accept files that it can't use. `check` doesn't open them.
+At its start, `serve` doesn't accept files that it can't use. `check` doesn't open them. The static build for
+Linux has no TLS, so there both refuse a configuration with a certificate: see [LINUX.md](LINUX.md).
 
 ### With Tailscale
 

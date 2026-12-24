@@ -20,6 +20,7 @@ struct ConfiguredServer: Sendable {
         case configuration(path: String, report: String)
         case nowhereToListen(path: String)
         case certificate(CertificateFiles.Problem)
+        case noTLS
         case dataFolder(path: String, DataFolder.Problem)
         case portInUse(address: String, port: UInt16)
         /// `ConfigurationReader` refuses such a file, so this is a mistake in PhotonMail.
@@ -32,6 +33,7 @@ struct ConfiguredServer: Sendable {
             case .nowhereToListen(let path):
                 "\(CheckReport.shown(path)) has no \"listen\", which says where to answer; see docs/CONFIGURATION.md"
             case .certificate(let problem): problem.description
+            case .noTLS: TLSSupport.missing
             case .dataFolder(let path, let problem): "\"dataFolder\", \(CheckReport.shown(path)): \(problem)"
             case .portInUse(let address, let port):
                 "port \(port) at \(address) is in use. If PhotonMail was just stopped, the system may keep the port for about "
@@ -56,7 +58,7 @@ struct ConfiguredServer: Sendable {
     let listening: MailConfiguration.Listening
     private let tls: TLS?
 
-    static func prepare(path: String) async throws(Refusal) -> ConfiguredServer {
+    static func prepare(path: String, hasTLS: Bool = TLSSupport.isAvailable) async throws(Refusal) -> ConfiguredServer {
         let contents: [UInt8]
         do throws(ConfigurationFile.Problem) { contents = try await ConfigurationFile.read(path) }
         catch { throw .file(path: path, error) }
@@ -65,6 +67,8 @@ struct ConfiguredServer: Sendable {
             throw .configuration(path: path, report: CheckReport(check).text)
         }
         guard let listening = configuration.listening else { throw .nowhereToListen(path: path) }
+        // Before the certificate is read, because the errors about it would be misleading.
+        guard hasTLS || listening.tls == nil else { throw .noTLS }
         // The reader checked this. Once more, because it matters most.
         guard listening.isLoopback
             || (listening.tls != nil && !listening.names.isEmpty && configuration.agents.contains { !$0.tokens.isEmpty })
@@ -99,14 +103,7 @@ struct ConfiguredServer: Sendable {
             guard listening.isLoopback else { throw Refusal.unsafe }
             return .byteStream(try BSDSocketListener(configuration: .init(host: host, port: port, tcp: tcp)))
         }
-        return .byteStream(name: "https") { bind in
-            let configuration = TLSConfiguration(identityStore: store, alpn: bind.alpnTokens)
-            #if canImport(Network)
-            return try TCPListener(configuration: .init(host: host, port: port, tcp: tcp), tls: configuration)
-            #else
-            return try TLSSocketListener(configuration: .init(host: host, port: port, tcp: tcp), tls: configuration)
-            #endif
-        }
+        return TLSSupport.listener(host: host, port: port, tcp: tcp, store: store)
     }
 
     /// Says what a failure to listen means.

@@ -110,7 +110,8 @@ scripts/check.sh          # #0003: builds, runs every test, checks project rules
 - The send-limit tests from M5 must be among them. A release never goes out with one skipped.
 - **Release tests never send real mail.** They use scripted servers and invented addresses, and no
   real credentials may be present in the environment or configuration.
-- Linux: run the same script there. The host and commands get written down in M6.
+- Linux: build with `scripts/linux/build-static.sh`, then run the commands in [LINUX.md](LINUX.md) on a Linux machine.
+  Which machine isn't decided yet.
 
 A timing test that fails on a busy Mac may be rerun alone. If it still fails, stop.
 

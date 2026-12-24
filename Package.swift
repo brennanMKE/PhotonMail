@@ -31,9 +31,15 @@ let package = Package(
         .library(name: "PhotonMail", targets: ["PhotonMail"]),
         .executable(name: "photonmail", targets: ["PhotonMailCommand"]),
     ],
+    traits: [
+        .trait(name: "OpenSSL", description: "TLS on Linux with the OpenSSL of the system. Off for static builds. Does nothing on macOS."),
+        .default(enabledTraits: ["OpenSSL"]),
+    ],
     dependencies: [
-        // HTTP/1.1 only; OpenSSL is TLS on Linux and does nothing on macOS.
-        .package(url: "https://github.com/brennanMKE/PhotonHTTP.git", exact: "0.1.1", traits: ["OpenSSL"]),
+        // HTTP/1.1 only.
+        .package(url: "https://github.com/brennanMKE/PhotonHTTP.git", exact: "0.1.1", traits: [
+            .trait(name: "OpenSSL", condition: .when(traits: ["OpenSSL"])),
+        ]),
     ],
     targets: [
         // iconv is a separate system library on macOS and part of the C library on Linux.

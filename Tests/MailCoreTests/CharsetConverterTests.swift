@@ -122,8 +122,9 @@ import Testing
         #expect(!result.isGuessed)
     }
 
-    /// `/` would pass options to the library, and the last ones depend on the machine.
-    @Test(arguments: ["x-unknown", "", "utf-16//IGNORE", "../koi8-r", "koi8-r\0", "char", "WCHAR_T", String(repeating: "a", count: 10_000)])
+    /// `/` would pass options to the library, and `char` and `wchar_t` depend on the machine. musl knows
+    /// those however they are written.
+    @Test(arguments: ["x-unknown", "", "utf-16//IGNORE", "../koi8-r", "koi8-r\0", "char", "WCHAR_T", "wchar-t", "(WChart)", "c-har", "-.", String(repeating: "a", count: 10_000)])
     func unknownSetIsGuessed(name: String) {
         let input = Array("caf\u{E9} ".utf8) + [0x63, 0x61, 0x66, 0xE9, 0x20, 0x93, 0x81, 0xE2, 0x82]
         let result = Self.convertEveryWay(input, from: name)

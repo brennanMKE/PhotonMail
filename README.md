@@ -60,7 +60,7 @@ your agents and, for other machines, over HTTPS. `photonmail token` makes a toke
 
 ## Platforms
 
-macOS 15 or later first, then Linux.
+macOS 15 or later. It also builds for Linux, but has never run there: see [docs/LINUX.md](docs/LINUX.md).
 
 ## Releasing
 

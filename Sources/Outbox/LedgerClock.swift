@@ -51,12 +51,16 @@ struct LedgerClock: Sendable {
         let file = open("/proc/sys/kernel/random/boot_id", O_RDONLY | O_CLOEXEC)
         guard file >= 0 else { return nil }
         defer { _ = close(file) }
-        guard read(file, &bytes, bytes.count) > 0 else { return nil }
+        guard systemRead(file, &bytes, bytes.count) > 0 else { return nil }
         #endif
         let id = bytes.prefix { $0 > 0x20 }
         return id.count >= 32 ? Array(id) : nil
     }
 }
+
+#if !canImport(Darwin)
+private func systemRead(_ file: Int32, _ bytes: UnsafeMutableRawPointer, _ count: Int) -> Int { read(file, bytes, count) }
+#endif
 
 enum RandomID {
     /// 16 random bytes.

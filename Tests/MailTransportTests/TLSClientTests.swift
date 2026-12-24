@@ -1,3 +1,5 @@
+// PhotonHTTP has a TLS client only where Network.framework is (docs/LINUX.md).
+#if canImport(Network)
 import Foundation
 import HTTPCore
 import HTTPTestSupport
@@ -151,3 +153,4 @@ struct ClientHello {
         }
     }
 }
+#endif
