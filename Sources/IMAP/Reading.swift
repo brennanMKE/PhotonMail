@@ -206,6 +206,23 @@ extension Client {
             isComplete: isComplete, issues: reader.issues)
     }
 
+    /// The attachments of a message, from its structure alone. None of its text is fetched.
+    package nonisolated(nonsending) func attachments(
+        of reference: MessageReference
+    ) async throws -> (overview: MessageOverview, attachments: [AttachmentInfo]) {
+        _ = try await open(reference.folder)
+        let items: [FetchItem] = [.flags, .internalDate, .size, .structure, .section(try .fields(Self.overviewFields))]
+        var sections = SectionCollector(limit: Self.headerLimit)
+        var found: (MessageOverview, [AttachmentInfo])?
+        try await run(.fetch(try UIDSet([reference.uid...reference.uid]), items, uidValidity: reference.uidValidity)) { delivery in
+            guard let (response, message, bytes) = sections.add(delivery), case .value(let structure) = message.structure else { return }
+            guard let header = (bytes.first ?? nil).flatMap(Self.header) else { throw ReadingError.unreadable }
+            found = (Self.overview(reference, header, message, response), Self.attachments(in: structure, response))
+        }
+        guard let found else { throw ReadingError.unreadable }
+        return found
+    }
+
     /// Reads one attachment, giving its decoded bytes to `receive` in pieces. Returns whether they were
     /// damaged.
     ///

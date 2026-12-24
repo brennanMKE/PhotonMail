@@ -1,5 +1,9 @@
 package import AgentInterface
+package import AuditLog
 public import HTTPCore
+package import IMAP
+import MailTransport
+package import Policy
 
 /// Mail for agents, inside a PhotonHTTP server.
 ///
@@ -17,8 +21,8 @@ public import HTTPCore
 ///    depends only on the connection and headers, never on the token.
 /// 2. The token: 401. Before the path is looked at, so it doesn't tell which paths exist.
 ///
-/// It has no mail features yet, only a status, a test command and the event stream that carries
-/// the command's result.
+/// Agents read mail through REST or MCP, as docs/API.md describes. Accounts and roles can't be configured
+/// through the public interface yet, so ``init(configuration:)`` accepts nobody.
 public struct PhotonMail: HTTPMiddleware, ServerComponent {
     public struct Configuration: Sendable {
         /// PhotonMail answers this path and everything below it.
@@ -42,33 +46,68 @@ public struct PhotonMail: HTTPMiddleware, ServerComponent {
     /// Accepts no token, because they can't be configured yet. So every request under the path gets
     /// 401.
     public init(configuration: Configuration = Configuration()) throws(ConfigurationError) {
-        try self.init(configuration: configuration, tokens: TokenRegistry())
+        let tokens = TokenRegistry()
+        let handOff = MailHandOff<DemoWorker, ContinuousClock>(
+            workers: [:], secret: .random(), clock: ContinuousClock(), isTokenValid: { _ in false })
+        try self.init(
+            configuration: configuration, service: MailService(handOff: handOff, tokens: tokens, clock: ContinuousClock()) { _ in [] })
     }
 
-    /// With one new token, which works until the process ends. For trying PhotonMail out, until
-    /// there is a configuration.
+    /// With one new token, which works until the process ends, and an account `demo` with invented mail.
+    /// For trying PhotonMail out, until there is a configuration.
     package static func trial(configuration: Configuration = Configuration()) throws -> (mail: PhotonMail, token: AgentToken) {
         let token = AgentToken.random()
         let tokens = TokenRegistry()
         try tokens.add(StoredToken(agent: Agent(id: AgentID("trial"), tokenID: "trial"), hash: token.hash))
-        return (try PhotonMail(configuration: configuration, tokens: tokens), token)
-    }
-
-    private init(configuration: Configuration, tokens: TokenRegistry) throws(ConfigurationError) {
-        var random = SystemRandomNumberGenerator()
-        // Results are only in memory, so a secret that changes with them is enough. The ledger (M5)
-        // needs one that is kept.
-        let secret = OperationSecret((0..<32).map { _ in random.next() as UInt8 })
         let handOff = MailHandOff(
-            workers: [.test: EchoWorker()], secret: secret!, clock: ContinuousClock(),
+            workers: [DemoWorker.account: DemoWorker()], secret: .random(), clock: ContinuousClock(),
             isTokenValid: { tokens.isValid($0) })
-        let service = MailService(handOff: handOff, tokens: tokens, clock: ContinuousClock())
-        try self.init(configuration: configuration, service: service)
+        let service = MailService(handOff: handOff, tokens: tokens, clock: ContinuousClock()) { _ in [DemoWorker.account] }
+        return (try PhotonMail(configuration: configuration, service: service), token)
     }
 
-    /// For tests: with another worker or clock.
+    /// Reads mail from these mailboxes. ``run(server:)`` runs them and the log too, so nobody else may.
+    ///
+    /// - Parameters:
+    ///   - tokens: Revoke one with ``MailService/revoke(_:)`` of the returned service.
+    ///   - now: seconds since 1970.
+    ///   - role: the agent's role for an account, or `nil` if it has none. Asked for every request and
+    ///     command, so it must be quick, and it may change.
+    package static func reading<Connector: MailConnector, C: Clock>(
+        _ mailboxes: [Policy.AccountName: IMAP.Mailbox<Connector, C>], log: AuditLog, tokens: TokenRegistry, clock: C,
+        configuration: Configuration = Configuration(), limits: ReadingLimits = ReadingLimits(), now: @escaping @Sendable () -> Int64,
+        role: @escaping @Sendable (AgentID, Policy.AccountName) -> Role?
+    ) throws(ConfigurationError) -> (mail: PhotonMail, service: MailService<ReadingWorker<Connector, C>, C>) {
+        var workers: [AccountID: ReadingWorker<Connector, C>] = [:]
+        for (account, mailbox) in mailboxes {
+            workers[AccountID(account.description)] = ReadingWorker(
+                account: account, mailbox: mailbox, log: log, limits: limits, now: now, role: { role($0, account) })
+        }
+        // In a fixed order, so that agents get the same list every time.
+        let accounts = mailboxes.keys.sorted { $0.description < $1.description }
+        let handOff = MailHandOff(workers: workers, secret: .random(), clock: clock, isTokenValid: { tokens.isValid($0) })
+        let service = MailService(handOff: handOff, tokens: tokens, clock: clock) { agent in
+            accounts.filter { role(agent, $0)?.account == $0 }.map { AccountID($0.description) }
+        }
+        let mail = try PhotonMail(configuration: configuration, service: service) { serve in
+            await withTaskGroup(of: Void.self) { logging in
+                logging.addTask { await log.run() }
+                await withTaskGroup(of: Void.self) { reading in
+                    for mailbox in mailboxes.values { reading.addTask { await mailbox.run() } }
+                    await serve()
+                    reading.cancelAll()
+                }
+                // Last, so that it has a record of everything that the workers did.
+                logging.cancelAll()
+            }
+        }
+        return (mail, service)
+    }
+
+    /// - Parameter around: runs what the workers need while the service runs, which is its argument.
     package init<Worker, C>(
-        configuration: Configuration = Configuration(), service: MailService<Worker, C>
+        configuration: Configuration = Configuration(), service: MailService<Worker, C>,
+        around: @escaping @Sendable (_ serve: () async -> Void) async -> Void = { await $0() }
     ) throws(ConfigurationError) {
         guard Self.isValid(configuration.path) else { throw .invalidPath(configuration.path) }
         let path = Array(configuration.path.utf8)
@@ -78,7 +117,7 @@ public struct PhotonMail: HTTPMiddleware, ServerComponent {
             guard access.allow(request, from: context.connection) else { return .mail(HTTPStatus(code: 403)) }
             return try await service.answer(request, below: path.count)
         }
-        work = { await service.run(server: $0) }
+        work = { server in await around { await service.run(server: server) } }
     }
 
     @inlinable

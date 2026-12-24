@@ -34,6 +34,15 @@ package struct OperationSecret: Sendable {
         hmac = HMACSHA256(key: bytes)
     }
 
+    /// One for this run only. That is enough while results are only in memory. The ledger (M5) needs one
+    /// that is kept.
+    static func random() -> OperationSecret {
+        // Swift's default generator is the system's secure one.
+        OperationSecret(randomBytes: (0..<32).map { _ in .random(in: 0 ... .max) })
+    }
+
+    private init(randomBytes: [UInt8]) { hmac = HMACSHA256(key: randomBytes) }
+
     func operationID(agent: AgentID, key: String, account: AccountID) -> OperationID {
         var message = Array("photonmail operation 1".utf8)
         for field in [account.name, agent.name, key] {

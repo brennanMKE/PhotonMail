@@ -1,29 +1,48 @@
+import AgentInterface
 import HTTPCore
 
-extension HTTPStatus {
-    static let notFound = HTTPStatus(code: 404)
-}
-
 /// What an open event stream waits for.
-private enum Wake: Sendable { case event(MailEvent<TestReply>?), heartbeat }
+private enum Wake: Sendable { case event(MailEvent<ReadingReply>?), heartbeat }
 
 extension HTTPResponse {
-    /// A response of PhotonMail's, with a JSON body if there is one. It is never cached.
-    static func mail(_ status: HTTPStatus, _ json: String? = nil) -> HTTPResponse {
+    /// A response of PhotonMail's. It is never cached, and no browser guesses its type.
+    static func mail(_ status: HTTPStatus = .ok) -> HTTPResponse {
         var response = HTTPResponse(status: status)
         response.headers.append(.cacheControl, "no-store")
         response.headers.append(.xContentTypeOptions, "nosniff")
-        if let json {
-            response.headers.append(.contentType, "application/json")
-            response.body = .bytes(ByteBuffer(bytes: json.utf8))
+        return response
+    }
+
+    /// A long body is written in pieces, while it is sent.
+    static func mail(_ status: HTTPStatus = .ok, json: JSONOutput) -> HTTPResponse {
+        var response = mail(status)
+        response.headers.append(.contentType, "application/json")
+        var pieces = JSONPieces(json)
+        let first = pieces.next() ?? ByteBuffer()
+        guard let second = pieces.next() else {
+            response.body = .bytes(first)
+            return response
+        }
+        response.body = .stream(length: nil) { [pieces] writer in
+            try await writer.write(first)
+            try await writer.write(second)
+            try await writer.write(pieces)
         }
         return response
     }
 
+    /// - Parameter detail: what to do about it. Never repeats anything from the request unescaped.
+    static func problem(_ status: Int, _ error: JSONOutput, _ detail: String? = nil) -> HTTPResponse {
+        mail(HTTPStatus(code: status), json: .object([.init("error", error)] + (detail.map { [.init("detail", .string($0))] } ?? [])))
+    }
+
+    /// The same for everything that isn't there or isn't the agent's.
+    static var notFound: HTTPResponse { problem(404, "not_found") }
+
     /// Without a valid token. The same for every request, so it doesn't tell a missing token from a
     /// wrong or revoked one, nor whether the path exists.
     static var unauthorized: HTTPResponse {
-        var response = mail(HTTPStatus(code: 401), #"{"error":"unauthorized"}"#)
+        var response = problem(401, "unauthorized")
         response.headers.append(.wwwAuthenticate, "Bearer")
         return response
     }
@@ -31,22 +50,83 @@ extension HTTPResponse {
     static func refusal(_ refusal: HandOffRefusal) -> HTTPResponse {
         switch refusal {
         case .full, .closed:
-            var response = mail(HTTPStatus(code: 503), #"{"error":"unavailable"}"#)
+            var response = problem(503, "unavailable")
             response.headers.append(.retryAfter, "1")
             return response
-        case .agentLimit: return mail(HTTPStatus(code: 429), #"{"error":"too_many_waiting"}"#)
-        case .commandTooLarge: return mail(HTTPStatus(code: 413), #"{"error":"too_large"}"#)
-        case .invalidKey: return mail(HTTPStatus(code: 400), #"{"error":"invalid_key"}"#)
-        case .unknownAccount: return mail(.notFound)
+        case .agentLimit: return problem(429, "too_many_waiting")
+        case .commandTooLarge: return problem(413, "too_large")
+        case .invalidKey: return problem(400, "invalid_key")
+        case .unknownAccount: return notFound
         }
     }
 
+    /// The file as bytes that nothing should open by itself. Its type is never the sender's.
+    static func download(_ file: AttachmentContent) -> HTTPResponse {
+        var response = mail()
+        response.headers.append(.contentType, "application/octet-stream")
+        response.headers.append(.contentDisposition, string: disposition(for: file.attachment.name?.untrustedValue ?? "attachment"))
+        response.headers.append(.contentSecurityPolicy, "sandbox; default-src 'none'")
+        response.body = .bytes(file.content.untrustedValue)
+        return response
+    }
+
+    /// Both forms of a file name (RFC 6266): with only the safest characters, and in full as UTF-8.
+    static func disposition(for name: String) -> String {
+        func isPlain(_ byte: UInt8) -> Bool {
+            switch byte {
+            case 0x30...0x39, 0x41...0x5A, 0x61...0x7A, 0x2D, 0x2E, 0x5F: true
+            default: false
+            }
+        }
+        var plain = "", encoded = ""
+        for scalar in name.unicodeScalars { plain += scalar.isASCII && isPlain(UInt8(scalar.value)) ? String(scalar) : "_" }
+        for byte in name.utf8 {
+            let digits = String(byte, radix: 16, uppercase: true)
+            encoded += isPlain(byte) ? String(Unicode.Scalar(byte)) : (byte < 16 ? "%0" : "%") + digits
+        }
+        return "attachment; filename=\"\(plain)\"; filename*=UTF-8''\(encoded)"
+    }
+
+    // MARK: Event streams
+
     /// An agent's events as Server-Sent Events, until the stream or the client ends.
     static func mail<C: Clock>(
-        events stream: MailEventStream<TestReply>, clock: C, heartbeat: Duration
+        events stream: MailEventStream<ReadingReply>, clock: C, heartbeat: Duration
     ) -> HTTPResponse where C.Duration == Duration {
-        var response = mail(.ok)
+        .stream(stream, clock, heartbeat) { event, writer in
+            switch event {
+            case .opened: try await writer.write(event: "opened", [:])
+            case .refused(.tokenRefused): try await writer.write(event: "refused", ["reason": "token_refused"])
+            case .refused(.tooManyStreams): try await writer.write(event: "refused", ["reason": "too_many_streams"])
+            case .finished(let id, let outcome): try await writer.write(event: "finished", outcome.json(for: id))
+            case .keyReused(let id): try await writer.write(event: "key_reused", ["operation": .string(id.description)])
+            }
+        }
+    }
+
+    /// The answer to an MCP call, once it is there. If the client leaves first, the read is stopped.
+    static func mail<C: Clock>(
+        result stream: MailEventStream<ReadingReply>, of call: MCPRequest, clock: C, heartbeat: Duration
+    ) -> HTTPResponse where C.Duration == Duration {
+        .stream(stream, clock, heartbeat) { event, writer in
+            let result: [JSONOutput.Member]
+            switch event {
+            case .finished(let id, let outcome): result = outcome.toolResult(id: id)
+            case .refused: result = MailOutcome.toolProblem("The token isn't valid any more.")
+            // Neither is ever sent to the stream of one command.
+            case .opened, .keyReused: return
+            }
+            try await writer.write(event: "message", call.answer(result, server: MCPTool.server))
+        }
+    }
+
+    private static func stream<C: Clock>(
+        _ stream: MailEventStream<ReadingReply>, _ clock: C, _ heartbeat: Duration,
+        write: @escaping @Sendable (MailEvent<ReadingReply>, any HTTPBodyWriter) async throws -> Void
+    ) -> HTTPResponse where C.Duration == Duration {
+        var response = mail()
         response.headers.append(.contentType, "text/event-stream")
+        response.headers.append(name: "x-accel-buffering", value: "no" as StaticString)
         response.body = .stream(length: nil) { writer in
             defer { stream.leave() }
             try await withThrowingTaskGroup(of: Wake.self) { group in
@@ -65,7 +145,7 @@ extension HTTPResponse {
                     case .event(nil):
                         return
                     case .event(let event?):
-                        try await writer.write(ByteBuffer(bytes: event.serverSentEvent.utf8))
+                        try await write(event, writer)
                         waitForEvent()
                     case .heartbeat:
                         try await writer.write(ByteBuffer(":\n\n"))
@@ -78,45 +158,31 @@ extension HTTPResponse {
     }
 }
 
-extension MailEvent<TestReply> {
-    /// The event in the format of the HTML standard, section 9.2. JSON has no raw line breaks, so
-    /// the data is always one line.
-    var serverSentEvent: String {
-        switch self {
-        case .opened: "event: opened\ndata: {}\n\n"
-        case .refused(.tokenRefused): "event: refused\ndata: {\"reason\":\"token_refused\"}\n\n"
-        case .refused(.tooManyStreams): "event: refused\ndata: {\"reason\":\"too_many_streams\"}\n\n"
-        case .finished(let id, let outcome): "event: finished\ndata: \(outcome.json(for: id))\n\n"
-        case .keyReused(let id): "event: key_reused\ndata: {\"operation\":\"\(id)\"}\n\n"
+extension HTTPBodyWriter {
+    /// Lets other work on this thread go on between pieces, also while the client takes them quickly.
+    fileprivate func write(_ pieces: JSONPieces) async throws {
+        var pieces = pieces
+        while let piece = pieces.next() {
+            await Task.yield()
+            try await write(piece)
         }
     }
-}
 
-extension MailOutcome<TestReply> {
-    func json(for id: OperationID) -> String {
-        let result = switch self {
-        case .done(let reply): #""outcome":"done","text":\#(jsonString(reply.text))"#
-        case .doneReplyTooLarge: #""outcome":"done_reply_too_large""#
-        case .failed(let reason): #""outcome":"failed","reason":\#(jsonString(reason))"#
-        case .notDone(.tokenRefused): #""outcome":"not_done","reason":"token_refused""#
-        case .notDone(.refused(let reason)): #""outcome":"not_done","reason":"refused","detail":\#(jsonString(reason))"#
-        case .notDone(.nobodyWaiting): #""outcome":"not_done","reason":"nobody_waiting""#
-        case .notDone(.shuttingDown): #""outcome":"not_done","reason":"shutting_down""#
+    /// One event in the format of the HTML standard, section 9.2. JSON has no line breaks here, so the data
+    /// is always one line.
+    fileprivate func write(event name: StaticString, _ data: JSONOutput) async throws {
+        var pieces = JSONPieces(data)
+        var buffer = ByteBuffer("event: ")
+        buffer.append(name)
+        buffer.append("\ndata: ")
+        if let first = pieces.next() { buffer.append(first) }
+        if let second = pieces.next() {
+            try await write(buffer)
+            try await write(second)
+            try await write(pieces)
+            buffer = ByteBuffer()
         }
-        return "{\"operation\":\"\(id)\",\(result)}"
+        buffer.append("\n\n")
+        try await write(buffer)
     }
-}
-
-/// `text` as a JSON string with its quotes (RFC 8259 section 7).
-func jsonString(_ text: String) -> String {
-    var bytes: [UInt8] = [0x22]
-    let digits = Array("0123456789abcdef".utf8)
-    for byte in text.utf8 {
-        switch byte {
-        case 0x22, 0x5C: bytes += [0x5C, byte]
-        case ..<0x20: bytes += Array("\\u00".utf8) + [digits[Int(byte >> 4)], digits[Int(byte & 15)]]
-        default: bytes.append(byte)
-        }
-    }
-    return String(decoding: bytes + [0x22], as: UTF8.self)
 }

@@ -163,6 +163,15 @@ package struct MessageBody: Sendable, Equatable {
     }
 }
 
+package struct AttachmentList: Sendable, Equatable {
+    package let reference: MailReference
+    package let attachments: [AttachmentEntry]
+    /// How many more there are.
+    package let omitted: Int
+
+    var byteCount: Int { attachments.reduce(reference.byteCount) { $0 + $1.byteCount } }
+}
+
 package struct AttachmentContent: Sendable, Equatable {
     package let reference: MailReference
     package let attachment: AttachmentEntry
@@ -180,6 +189,7 @@ package enum ReadingReply: MailReply, Equatable {
     case search(SearchResults)
     case header(MessageHeader)
     case text(MessageBody)
+    case attachments(AttachmentList)
     case attachment(AttachmentContent)
 
     package var byteCount: Int {
@@ -188,6 +198,7 @@ package enum ReadingReply: MailReply, Equatable {
         case .search(let results): results.messages.reduce(16) { $0 + $1.byteCount }
         case .header(let header): header.byteCount
         case .text(let body): body.byteCount
+        case .attachments(let list): list.byteCount
         case .attachment(let content): content.byteCount
         }
     }

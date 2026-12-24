@@ -413,6 +413,114 @@ private func requestsDoNotSuspend(_ handOff: FakeHandOff) throws {
         }
     }
 
+    // MARK: Commands with a stream of their own
+
+    @Test func aFollowedReadIsForItsStreamOnly() async throws {
+        try await Fixture.run { fixture in
+            let general = try await fixture.openStream()
+            var own: FakeStream? = try fixture.handOff.follow(.read("own"), from: alice, to: work)
+            guard case .finished(let id, let outcome) = await own?.next() else { return #expect(Bool(false)) }
+            #expect(text(outcome) == "did own")
+            #expect(await own?.next() == nil)
+            #expect(fixture.result(id) == nil)
+            // Its place is taken as long as the result may be in memory.
+            #expect(fixture.places == 1)
+            own = nil
+            #expect(fixture.places == 0)
+            let change = try fixture.handOff.follow(.change("change"), from: alice, to: work)
+            guard case .finished(let changed, _) = await change.next() else { return #expect(Bool(false)) }
+            // A change is kept and reported too. The first event would be the read, if that were.
+            #expect(await general.outcome(of: changed) == "did change")
+            #expect(fixture.result(changed) == "did change")
+        }
+    }
+
+    @Test func leavingStopsOnlyWhatWasFollowed() async throws {
+        try await Fixture.run { fixture in
+            let general = try await fixture.openStream()
+            let running = try fixture.handOff.follow(.read("running", stalls: true), from: alice, to: work)
+            #expect(await fixture.worker.nextStart() == "running")
+            let waiting = try fixture.handOff.follow(.read("waiting"), from: alice, to: work)
+            let kept = try fixture.handOff.follow(.read("kept"), from: alice, to: work)
+            let change = try fixture.handOff.follow(.change("change"), from: alice, to: work)
+            let read = try fixture.submit(.read("read"))
+            // It is behind them in the queue, so they have all arrived when it opens.
+            let last = try await fixture.openStream()
+            waiting.leave()
+            change.leave()
+            running.leave()
+            guard case .finished(_, let outcome) = await kept.next() else { return #expect(Bool(false)) }
+            #expect(text(outcome) == "did kept")
+            guard case .finished = await general.next() else { return #expect(Bool(false)) }
+            #expect(await general.outcome(of: read) == "did read")
+            #expect(fixture.worker.cancelled == ["running"])
+            #expect(fixture.worker.started == ["running", "kept", "change", "read"])
+            last.leave()
+        }
+    }
+
+    /// Without this the last general stream would take the agent's MCP calls with it.
+    @Test func leavingTheLastStreamKeepsFollowedReads() async throws {
+        try await Fixture.run { fixture in
+            let general = try await fixture.openStream()
+            let own = try fixture.handOff.follow(.read("own", stalls: true), from: alice, to: work)
+            #expect(await fixture.worker.nextStart() == "own")
+            let read = try fixture.submit(.read("read"))
+            // It is behind the read in the queue, so the read has arrived when it opens.
+            let last = try await fixture.openStream()
+            general.leave()
+            last.leave()
+            while fixture.result(read) == nil { await Task.yield() }
+            #expect(fixture.result(read) == "not done: nobodyWaiting")
+            fixture.worker.release()
+            guard case .finished(_, let outcome) = await own.next() else { return #expect(Bool(false)) }
+            #expect(text(outcome) == "did own")
+        }
+    }
+
+    @Test func followedCommandsHaveTheSameLimitsAndEndWithTheirToken() async throws {
+        var limits = HandOffLimits()
+        (limits.places, limits.placesPerAgent) = (4, 2)
+        try await Fixture.run(limits: limits) { fixture in
+            let streams = [
+                try fixture.handOff.follow(.read("running", stalls: true), from: alice, to: work),
+                try fixture.handOff.follow(.read("waiting"), from: alice, to: work),
+            ]
+            #expect(await fixture.worker.nextStart() == "running")
+            #expect(throws: HandOffRefusal.agentLimit) { try fixture.handOff.follow(.read("x"), from: alice, to: work) }
+            #expect(throws: HandOffRefusal.unknownAccount) { try fixture.handOff.follow(.read("x"), from: bob, to: AccountID("x")) }
+            fixture.revoked.insert(alice.tokenID)
+            fixture.handOff.recheckStreams()
+            for stream in streams {
+                switch await stream.next() {
+                // The second may be about to start when its token is checked.
+                case .refused(.tokenRefused), .finished(_, .notDone(.tokenRefused)): break
+                case let other: Issue.record("unexpected: \(String(describing: other))")
+                }
+                #expect(await stream.next() == nil)
+            }
+            #expect(fixture.worker.started == ["running"])
+        }
+    }
+
+    @Test func shutdownAnswersFollowedCommands() async throws {
+        let fixture = try Fixture()
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask { await fixture.handOff.run() }
+            while !fixture.isOpen { await Task.yield() }
+            let running = try fixture.handOff.follow(.read("running", stalls: true), from: alice, to: work)
+            #expect(await fixture.worker.nextStart() == "running")
+            let waiting = try fixture.handOff.follow(.change("waiting"), from: alice, to: work)
+            fixture.handOff.shutDown()
+            for stream in [running, waiting] {
+                guard case .finished(_, let outcome) = await stream.next() else { return #expect(Bool(false)) }
+                #expect(text(outcome) == "not done: shuttingDown")
+            }
+            try await group.waitForAll()
+        }
+        #expect(fixture.places == 0)
+    }
+
     // MARK: Shutdown
 
     @Test func shutdownReportsWhatHasNotStarted() async throws {

@@ -8,15 +8,26 @@ import Synchronization
 import Testing
 @testable import PhotonMail
 
-/// Answers a test command with its own text, and "stall" only after ``release()``.
+/// Answers a search with the name of its folder, "stall" only after ``release()``, and "large" with 600 KB.
 final class StallingWorker: MailWorker {
     private let gate = BoundedAsyncQueue<Void>(capacity: 1)
     func release() { _ = gate.trySend(()) }
 
-    func perform(_ command: TestCommand, as id: OperationID, for agent: Agent) async throws(MailWorkError) -> TestReply {
-        if command.text == "stall" { _ = await gate.next() }
-        if command.text == "fail" { throw .failed("line 1\n\"quoted\"") }
-        return TestReply(text: command.text)
+    /// The folders of the searches that were cancelled while they stalled.
+    let stopped = Mutex<Int>(0)
+    let performed = Mutex<Int>(0)
+
+    func perform(_ command: ReadingCommand, as id: OperationID, for agent: Agent) async throws(MailWorkError) -> ReadingReply {
+        performed.withLock { $0 += 1 }
+        guard case .search(let request) = command else { throw .refused("only searches") }
+        if request.folder.description == "stall" {
+            _ = await gate.next()
+            if Task.isCancelled { stopped.withLock { $0 += 1 } }
+        }
+        if request.folder.description == "fail" { throw .failed("line 1\n\"quoted\"") }
+        let count = request.folder.description == "large" ? 1000 : 1
+        let name = count == 1 ? request.folder : folder(String(repeating: "x", count: 600))
+        return .folders(FolderList(folders: Array(repeating: FolderEntry(name: name, use: nil), count: count), omitted: 0))
     }
 }
 
@@ -84,9 +95,10 @@ struct MailServer {
 
     init(limits: HandOffLimits = HandOffLimits(), access: AccessRules = AccessRules()) throws {
         let secret = try #require(OperationSecret(Array(0..<32)))
-        handOff = MailHandOff(workers: [.test: worker], secret: secret, limits: limits, clock: clock,
+        handOff = MailHandOff(workers: [work: worker, home: worker], secret: secret, limits: limits, clock: clock,
             isTokenValid: { [tokens] in tokens.isValid($0) })
-        service = MailService(handOff: handOff, tokens: tokens, clock: clock)
+        // Only `tester` has a role for `home`.
+        service = MailService(handOff: handOff, tokens: tokens, clock: clock) { $0 == AgentID("tester") ? [home, work] : [work] }
         authorization = try Self.issue(tokens, to: "tester", id: "t1")
         var configuration = PhotonMail.Configuration()
         configuration.access = access
@@ -139,16 +151,24 @@ struct MailServer {
     /// An open event stream.
     func openEvents(as authorization: String? = nil) async throws -> TestClient {
         let client = await connect()
-        try await client.send("GET", "/mail/events", headers: [authorization ?? self.authorization])
+        try await client.send("GET", "/mail/accounts/work/events", headers: [authorization ?? self.authorization])
         let head = try await client.read { $0.contains("event: opened\ndata: {}\n\n") }
         #expect(head.hasPrefix("HTTP/1.1 200 "))
         #expect(head.lowercased().contains("content-type: text/event-stream\r\n"))
         return client
     }
 
-    /// Sends a test command and returns its operation ID.
-    func submit(_ text: String, headers: [String] = [], as authorization: String? = nil) async throws -> String {
-        let response = try await request("POST", "/mail/test", headers: headers, body: text, as: authorization)
+    static let search = "/mail/accounts/work/commands/search_messages"
+    static let json = "Content-Type: application/json"
+
+    /// Sends a search in the folder and returns the whole response.
+    func search(_ folder: String, headers: [String] = [], as authorization: String? = nil) async throws -> String {
+        try await request("POST", Self.search, headers: [Self.json] + headers, body: #"{"folder":"\#(folder)"}"#, as: authorization)
+    }
+
+    /// Sends a search in the folder and returns its operation ID.
+    func submit(_ folder: String, headers: [String] = [], as authorization: String? = nil) async throws -> String {
+        let response = try await search(folder, headers: headers, as: authorization)
         #expect(response.hasPrefix("HTTP/1.1 202 "))
         return String(try #require(response.split(separator: "\"").first { $0.count == 64 }))
     }
@@ -160,23 +180,23 @@ struct MailServer {
             let events = try await mail.openEvents()
             // Accepted while the worker is still busy with it, so the request didn't wait.
             let id = try await mail.submit("stall")
-            #expect(try await mail.request("GET", "/mail/operations/\(id)").hasPrefix("HTTP/1.1 404 "))
+            #expect(try await mail.request("GET", "/mail/accounts/work/operations/\(id)").hasPrefix("HTTP/1.1 404 "))
             mail.worker.release()
-            let json = #"{"operation":"\#(id)","outcome":"done","text":"stall"}"#
+            let json = #"{"operation":"\#(id)","outcome":"done","result":{"folders":[{"name":"stall"}],"omitted":0}}"#
             _ = try await events.read { $0.contains("event: finished\ndata: \(json)\n\n") }
-            #expect(try await mail.request("GET", "/mail/operations/\(id)").hasSuffix("\r\n\r\n" + json))
+            #expect(try await mail.request("GET", "/mail/accounts/work/operations/\(id)").hasSuffix("\r\n\r\n" + json))
         }
     }
 
     @Test func textCannotBreakOutOfItsEvent() async throws {
         try await MailServer.run { mail in
             let events = try await mail.openEvents()
-            _ = try await mail.submit("a\n\nevent: opened\r\"\\\u{1}\u{E9}")
+            _ = try await mail.submit(#"a\"\\\u202e\u00e9"#)
             let done = try await events.read { $0.contains("}\n\n") }
-            #expect(done.contains(#""text":"a\u000a\u000aevent: opened\u000d\"\\\u0001é"}"#))
+            #expect(done.contains(#""name":"a\"\\\u202eé"}"#))
             _ = try await mail.submit("fail")
             let failed = try await events.read { $0.contains("}\n\n") }
-            #expect(failed.contains(#""outcome":"failed","reason":"line 1\u000a\"quoted\""}"#))
+            #expect(failed.contains(#""outcome":"failed","detail":"line 1\n\"quoted\""}"#))
         }
     }
 
@@ -185,7 +205,7 @@ struct MailServer {
             let first = try await mail.submit("x", headers: ["Idempotency-Key: k"])
             #expect(try await mail.submit("x", headers: ["idempotency-key: k"]) == first)
             #expect(try await mail.submit("x") != first)
-            let two = try await mail.request("POST", "/mail/test", headers: ["Idempotency-Key: a", "Idempotency-Key: b"], body: "x")
+            let two = try await mail.search("x", headers: ["Idempotency-Key: a", "Idempotency-Key: b"])
             #expect(two.hasPrefix("HTTP/1.1 400 "))
         }
     }
@@ -204,9 +224,13 @@ struct MailServer {
 
     @Test(arguments: [
         ("GET", "/mail", 404), ("GET", "/mail/", 404), ("GET", "/mail/x", 404), ("GET", "/mail/%73tatus", 404),
-        ("GET", "/mail/status/", 404), ("GET", "/mail/../x", 404), ("GET", "/mail/operations/", 404),
-        ("GET", "/mail/operations/\(String(repeating: "0", count: 64))", 404),
-        ("GET", "/mail/status?x", 200), ("POST", "/mail/status", 405), ("GET", "/mail/test", 405), ("HEAD", "/mail/events", 405),
+        ("GET", "/mail/status/", 404), ("GET", "/mail/../x", 404), ("GET", "/mail/accounts/work/operations/", 404),
+        ("GET", "/mail/accounts/work/operations/\(String(repeating: "0", count: 64))", 404),
+        ("GET", "/mail/status?x", 200), ("POST", "/mail/status", 405), ("HEAD", "/mail/accounts/work/events", 405),
+        ("GET", "/mail/accounts/work/commands/list_folders", 405), ("GET", "/mail/accounts/nobody/commands/list_folders", 405),
+        ("GET", "/mail/accounts", 200), ("GET", "/mail/accounts/", 404), ("GET", "/mail/accounts//events", 404), ("GET", "/mail/accounts/work", 404),
+        ("GET", "/mail/accounts/%/events", 404), ("GET", "/mail/accounts/wor%6B%/events", 404), ("GET", "/mail/accounts/%ff/events", 404),
+        ("GET", "/mail/mcp", 405), ("DELETE", "/mail/mcp", 405),
     ])
     func ownPathsAreAlwaysAnsweredHere(method: String, path: String, status: Int) async throws {
         try await MailServer.run { mail in
@@ -226,12 +250,19 @@ struct MailServer {
     @Test func badBodiesAreRefused() async throws {
         try await MailServer.run { mail in
             let limit = MailService<StallingWorker, ManualClock>.bodyLimit
-            _ = try await mail.submit(String(repeating: "a", count: limit))
-            let large = try await mail.request("POST", "/mail/test", body: String(repeating: "a", count: limit + 1))
-            #expect(large.hasPrefix("HTTP/1.1 413 "))
+            let start = #"{"folder":"INBOX"}"#
+            func send(_ length: Int) async throws -> String {
+                let body = start + String(repeating: " ", count: length - start.utf8.count)
+                return try await mail.request("POST", MailServer.search, headers: [MailServer.json], body: body)
+            }
+            let largest = try await send(limit)
+            #expect(largest.hasPrefix("HTTP/1.1 202 "))
+            let tooLarge = try await send(limit + 1)
+            #expect(tooLarge.hasPrefix("HTTP/1.1 413 "))
 
             let client = await mail.connect()
-            let head = "POST /mail/test HTTP/1.1\r\nHost: localhost\r\n\(mail.authorization)\r\nContent-Length: 1\r\nConnection: close\r\n\r\n"
+            let head = "POST \(MailServer.search) HTTP/1.1\r\nHost: localhost\r\n\(mail.authorization)\r\n\(MailServer.json)\r\n"
+                + "Content-Length: 1\r\nConnection: close\r\n\r\n"
             try await client.transport.send(ByteBuffer(bytes: Array(head.utf8) + [0xFF]), endOfStream: false)
             #expect(try await client.read().hasPrefix("HTTP/1.1 400 "))
         }
@@ -245,9 +276,9 @@ struct MailServer {
             // It holds the only place until the worker takes it. After that, one more is accepted.
             var response = ""
             while !response.hasPrefix("HTTP/1.1 202 ") {
-                response = try await mail.request("POST", "/mail/test", body: "x")
+                response = try await mail.search("x")
             }
-            #expect(try await mail.request("POST", "/mail/test", body: "x").hasPrefix("HTTP/1.1 429 "))
+            #expect(try await mail.search("x").hasPrefix("HTTP/1.1 429 "))
             mail.worker.release()
         }
     }
@@ -258,7 +289,7 @@ struct MailServer {
     @Test func withoutTheMailSystemRequestsGet503AndOthersWork() async throws {
         try await MailServer.run { mail in
             mail.handOff.shutDown()
-            for (method, path) in [("GET", "/mail/status"), ("POST", "/mail/test"), ("GET", "/mail/events")] {
+            for (method, path) in [("GET", "/mail/status"), ("POST", MailServer.search), ("GET", "/mail/accounts/work/events")] {
                 let response = try await mail.request(method, path)
                 #expect(response.hasPrefix("HTTP/1.1 503 "))
             }
@@ -269,7 +300,7 @@ struct MailServer {
         let notStarted = try MailServer()
         #expect(!notStarted.handOff.isOpen)
         #expect(throws: HandOffRefusal.closed) {
-            try notStarted.handOff.submit(TestCommand(text: "x"), from: Agent(id: AgentID("a"), tokenID: ""), to: .test)
+            try notStarted.handOff.submit(ReadingCommand.folders, from: Agent(id: AgentID("a"), tokenID: ""), to: work)
         }
     }
 

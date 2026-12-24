@@ -16,7 +16,7 @@ private let pdf = FakeMail(uid: 5, header: ann, file: Array("content".utf8))
 
 /// Every command about message `uid`.
 private func messageCommands(_ reference: MailReference) -> [ReadingCommand] {
-    [.header(reference), .text(reference), .attachment([2], of: reference)]
+    [.header(reference), .text(reference), .attachments(of: reference), .attachment([2], of: reference)]
 }
 
 private func search(_ keys: [SearchQuery.Key] = [], in name: String = "INBOX", limit: Int = 20, after mark: SearchMark? = nil) throws -> ReadingCommand {
@@ -85,12 +85,30 @@ private func isRefusal(_ outcome: Outcome) -> Bool {
         }
     }
 
+    /// A role that sees attachments but not text can still find their numbers.
+    @Test func attachmentsAreListedWithoutTheText() async throws {
+        let plain = FakeMail(uid: 6, header: ann)
+        try await ReadingFixture.run(["INBOX": [pdf, plain]], role: try makeRole([.attachments])) { fixture in
+            guard case .attachments(let list) = try await fixture.perform(.attachments(of: reference(5))).get() else { return #expect(Bool(false)) }
+            #expect(list.reference == reference(5) && list.omitted == 0)
+            #expect(list.attachments.map(\.number) == [[2]])
+            #expect(list.attachments[0].name?.untrustedValue == "plan.pdf")
+            #expect(!texts(in: list).contains { $0.contains("Hello") || $0.contains("Boat") })
+            guard case .attachments(let none) = try await fixture.perform(.attachments(of: reference(6))).get() else { return #expect(Bool(false)) }
+            #expect(none.attachments.isEmpty)
+            #expect(!fixture.server.commands.contains { $0.contains("BODY.PEEK[]") || $0.contains("BODY.PEEK[2]") })
+            let records = try fixture.records()
+            #expect(records == ["attachments allowed", "attachments allowed"])
+        }
+    }
+
     // MARK: Refused
 
     @Test func anActionThatIsNotGrantedNeverReachesTheMailbox() async throws {
         let commands: [(ReadingCommand, Policy.Action, String)] = [
             (.folders, .headers, "folders"), (try search(), .headers, "search"), (.header(reference(5)), .headers, "headers"),
-            (.text(reference(5)), .read, "read"), (.attachment([2], of: reference(5)), .attachments, "attachments"),
+            (.text(reference(5)), .read, "read"), (.attachments(of: reference(5)), .attachments, "attachments"),
+            (.attachment([2], of: reference(5)), .attachments, "attachments"),
         ]
         for (command, action, name) in commands {
             let role = try makeRole(Set(Policy.Action.allCases).subtracting([action, .send]))
@@ -144,7 +162,7 @@ private func isRefusal(_ outcome: Outcome) -> Bool {
             (reference(1, in: "Nowhere"), "folderNotAllowed"), (reference(1, in: "Gone"), "notFound"),
         ]
         try await ReadingFixture.run(["INBOX": mail, "Other": mail], role: role) { fixture in
-            for (index, action) in ["headers", "read", "attachments"].enumerated() {
+            for (index, action) in ["headers", "read", "attachments", "attachments"].enumerated() {
                 let missing = await fixture.perform(messageCommands(reference(99))[index])
                 #expect(isRefusal(missing))
                 _ = fixture.server.takeCommands()
@@ -223,7 +241,7 @@ private func isRefusal(_ outcome: Outcome) -> Bool {
         let role = try makeRole(people: ["ann@example.com"])
         try await ReadingFixture.run(["INBOX": [pdf, FakeMail(uid: 6, header: stranger)]], role: role) { fixture in
             // An old reference says the same for a visible, a hidden and a missing message.
-            for index in 0..<3 {
+            for index in 0..<4 {
                 var outcomes: [Outcome] = []
                 for uid in [5, 6, 7] as [UInt32] { outcomes.append(await fixture.perform(messageCommands(reference(uid, uidValidity: 8))[index])) }
                 #expect(outcomes[0] == outcomes[1] && outcomes[1] == outcomes[2])
@@ -342,7 +360,7 @@ private func isRefusal(_ outcome: Outcome) -> Bool {
             for command in commands { outcomes.append(await fixture.perform(command)) }
             fixture.roles[alice.id] = nil
             for command in commands { outcomes.append(await fixture.perform(command)) }
-            #expect(outcomes.count == 33)
+            #expect(outcomes.count == 42)
             #expect(outcomes.allSatisfy { $0 == .failure(.failed("PhotonMail can't do this now. The owner has to look at it.")) })
         }
     }
@@ -373,9 +391,9 @@ private func isRefusal(_ outcome: Outcome) -> Bool {
                     #expect(!found.contains { $0.contains(serverWords) }, "fault \(index): \(found)")
                     if case .success = outcome { succeeded += 1 }
                 }
-                #expect(succeeded == (index == 0 ? 5 : [3: 0, 4: 0, 5: 1, 6: 1, 7: 1, 8: 3, 9: 3][index] ?? 0), "fault \(index)")
+                #expect(succeeded == (index == 0 ? 6 : [3: 0, 4: 0, 5: 1, 6: 1, 7: 1, 8: 3, 9: 3][index] ?? 0), "fault \(index)")
                 let log = try fixture.lines()
-                #expect(log.count == 5)
+                #expect(log.count == 6)
                 #expect(!log.contains { "\($0)".contains(serverWords) })
             }
         }

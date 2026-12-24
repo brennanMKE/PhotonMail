@@ -104,7 +104,7 @@ package struct ReadingWorker<Connector: MailConnector, C: Clock>: MailWorker whe
         case .search(let request): (.search, .folder(try FolderNames.forLog(request.folder)))
         case .header(let reference): (.headers, try message(reference))
         case .text(let reference): (.read, try message(reference))
-        case .attachment(_, let reference): (.attachments, try message(reference))
+        case .attachments(let reference), .attachment(_, let reference): (.attachments, try message(reference))
         }
         let result: AuditRecord.Result = switch outcome {
         case .success: .allowed
@@ -135,6 +135,14 @@ package struct ReadingWorker<Connector: MailConnector, C: Clock>: MailWorker whe
                 let message = try await client.text(of: overview.reference, limit: limits.textBytes)
                 try view.require(.read, message.overview, in: reference.folder)
                 return .text(MessageBody(message, reference, showsAttachments: view.role.actions.contains(.attachments)))
+            }
+        case .attachments(let reference):
+            let folder = try possible(.attachments, reference, view)
+            return try await mailbox.use { client in
+                let overview = try await Self.find(reference, folder, for: .attachments, client, view)
+                let found = try await client.attachments(of: overview.reference)
+                try view.require(.attachments, found.overview, in: reference.folder)
+                return .attachments(AttachmentList(found.attachments, reference))
             }
         case .attachment(let number, let reference):
             let folder = try possible(.attachments, reference, view)

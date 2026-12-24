@@ -6,8 +6,10 @@ import Testing
 /// Tokens at the HTTP interface. The token itself is tested in AgentInterfaceTests.
 @Suite(.timeLimit(.minutes(1))) struct TokenTests {
     static let paths = [
-        ("GET", "/mail"), ("GET", "/mail/status"), ("POST", "/mail/status"), ("POST", "/mail/test"), ("GET", "/mail/events"),
-        ("GET", "/mail/operations/\(String(repeating: "0", count: 64))"), ("DELETE", "/mail/unknown"), ("GET", "/mail/%00"),
+        ("GET", "/mail"), ("GET", "/mail/status"), ("POST", "/mail/status"), ("POST", MailServer.search), ("GET", "/mail/accounts/work/events"),
+        ("GET", "/mail/accounts"), ("GET", "/mail/accounts/unknown/events"), ("POST", "/mail/mcp"), ("GET", "/mail/mcp"),
+        ("GET", "/mail/accounts/work/operations/\(String(repeating: "0", count: 64))/content"),
+        ("GET", "/mail/accounts/work/operations/\(String(repeating: "0", count: 64))"), ("DELETE", "/mail/unknown"), ("GET", "/mail/%00"),
     ]
 
     static func withoutDate(_ response: String) -> String {
@@ -78,7 +80,7 @@ import Testing
     @Test func refusalDoesNotReadTheBody() async throws {
         try await MailServer.run { mail in
             let client = await mail.connect()
-            try await client.send("POST", "/mail/test", headers: ["Content-Length: 1000000"])
+            try await client.send("POST", MailServer.search, headers: ["Content-Length: 1000000"])
             let response = try await client.read { $0.contains("\r\n\r\n") }
             #expect(response.hasPrefix("HTTP/1.1 401 "))
             await client.transport.close(.abort)
@@ -108,8 +110,8 @@ import Testing
             let events = try await mail.openEvents()
             let id = try await mail.submit("private")
             _ = try await events.read { $0.contains("event: finished\n") }
-            #expect(try await mail.request("GET", "/mail/operations/\(id)").hasPrefix("HTTP/1.1 200 "))
-            #expect(try await mail.request("GET", "/mail/operations/\(id)", as: other).hasPrefix("HTTP/1.1 404 "))
+            #expect(try await mail.request("GET", "/mail/accounts/work/operations/\(id)").hasPrefix("HTTP/1.1 200 "))
+            #expect(try await mail.request("GET", "/mail/accounts/work/operations/\(id)", as: other).hasPrefix("HTTP/1.1 404 "))
         }
     }
 
@@ -134,7 +136,7 @@ import Testing
             _ = try await theirs.read { $0.contains("\(busy)\",\"outcome\":\"done\"") }
             _ = try await newEvents.read { $0.contains("\(waiting)\",\"outcome\":\"not_done\",\"reason\":\"token_refused\"") }
             // The replacement carries on as the same agent.
-            #expect(try await mail.request("GET", "/mail/operations/\(waiting)", as: new).contains("token_refused"))
+            #expect(try await mail.request("GET", "/mail/accounts/work/operations/\(waiting)", as: new).contains("token_refused"))
             let id = try await mail.submit("again", as: new)
             _ = try await newEvents.read { $0.contains("\(id)\",\"outcome\":\"done\"") }
             #expect(!mail.service.revoke("t1"))

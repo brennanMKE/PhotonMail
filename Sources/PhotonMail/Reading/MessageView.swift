@@ -45,16 +45,26 @@ struct MessageView: Sendable {
         let day: Int64 = 24 * 60 * 60
         let (start, overflow) = now.subtractingReportingOverflow(seconds + 2 * day)
         guard !overflow, start >= 0, start < 250_000_000_000 else { return nil }
+        let date = CalendarDate(secondsSince1970: start)
+        return (try? SearchQuery.Day(year: date.year, month: date.month, day: date.day)).map { .since($0) }
+    }
+}
+
+/// A day in UTC, from the year 1970 on.
+struct CalendarDate {
+    let year, month, day: Int
+
+    /// - Parameter seconds: not negative.
+    init(secondsSince1970 seconds: Int64) {
         // Days since 1 March of the year 0, in cycles of 400 years.
-        let days = start / day + 719_468
+        let days = Int(seconds / 86_400) + 719_468
         let dayOfCycle = days % 146_097
         let yearOfCycle = (dayOfCycle - dayOfCycle / 1460 + dayOfCycle / 36_524 - dayOfCycle / 146_096) / 365
         let dayOfYear = dayOfCycle - (365 * yearOfCycle + yearOfCycle / 4 - yearOfCycle / 100)
         let monthFromMarch = (5 * dayOfYear + 2) / 153
-        let month = monthFromMarch < 10 ? monthFromMarch + 3 : monthFromMarch - 9
-        let year = days / 146_097 * 400 + yearOfCycle + (month <= 2 ? 1 : 0)
-        let dayOfMonth = dayOfYear - (153 * monthFromMarch + 2) / 5 + 1
-        return (try? SearchQuery.Day(year: Int(year), month: Int(month), day: Int(dayOfMonth))).map { .since($0) }
+        month = monthFromMarch < 10 ? monthFromMarch + 3 : monthFromMarch - 9
+        year = days / 146_097 * 400 + yearOfCycle + (month <= 2 ? 1 : 0)
+        day = dayOfYear - (153 * monthFromMarch + 2) / 5 + 1
     }
 }
 
@@ -122,6 +132,14 @@ extension MessageBody {
         // programs before the first part is normal.
         let usual: MIMEIssues = message.isComplete ? .textBeforeParts : [.textBeforeParts, .missingEnd]
         isDoubtful = !message.issues.subtracting(usual).isEmpty
+    }
+}
+
+extension AttachmentList {
+    init(_ all: [AttachmentInfo], _ reference: MailReference) {
+        self.reference = reference
+        attachments = all.prefix(ReadingLimits.attachments).map(AttachmentEntry.init)
+        omitted = max(0, all.count - ReadingLimits.attachments)
     }
 }
 
