@@ -81,6 +81,13 @@ extension AuditRecord.Result {
     }
 }
 
+/// What the submitter of a message was told.
+final class Reports: Sendable {
+    private let reports = Mutex<[Progress]>([])
+    var list: [Progress] { reports.withLock { $0 } }
+    func add(_ progress: Progress) { reports.withLock { $0.append(progress) } }
+}
+
 /// What reached the server for good: messages with their final dot.
 final class Wire: Sendable {
     struct Sent: Sendable {
@@ -158,14 +165,15 @@ func makeStamp(_ number: Int) throws -> MessageStamp {
 /// The same number gives the same bytes. Only for values that are known to be valid.
 func makeSubmission(
     _ number: Int = 1, to: [String] = ["bob@example.com"], cc: [String] = [], bcc: [String] = [], text: String = "Hello",
-    from agent: String = "support", composition: Composition = .new
+    from agent: String = "support", composition: Composition = .new,
+    report: @escaping @Sendable (Progress) -> Void = { _ in }
 ) -> Submission {
     Submission(
         submitter: try! makeSubmitter(agent),
         message: OutgoingMessage(
             from: try! mailbox("ann@example.com", name: "Ann"), to: to.map { try! mailbox($0) }, cc: cc.map { try! mailbox($0) },
             bcc: bcc.map { try! mailbox($0) }, subject: "Message \(number)", text: text),
-        composition: composition, stamp: try! makeStamp(number))
+        composition: composition, stamp: try! makeStamp(number), report: report)
 }
 
 /// An outbox with a real ledger on a test disk, and everything else in memory. The agent `support` has a

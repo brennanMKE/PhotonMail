@@ -45,6 +45,8 @@ final class Account<Worker: MailWorker, C: Clock>: Sendable where C.Duration == 
     /// Asks the account's task to check the tokens and roles of open streams. One is enough for any number of
     /// changes. It isn't a request, because the queue may be full.
     fileprivate let tokenChanges = BoundedAsyncQueue<Void>(capacity: 1)
+    /// What to tell an agent, besides the outcomes of its commands.
+    fileprivate let news = BoundedAsyncQueue<News<Worker.Reply>>(capacity: 256)
     fileprivate let worker: Worker
     fileprivate let limits: HandOffLimits
     fileprivate let clock: C
@@ -84,6 +86,8 @@ final class Account<Worker: MailWorker, C: Clock>: Sendable where C.Duration == 
     /// The token must have been revoked, or the role taken away, before this.
     func recheckStreams() { _ = tokenChanges.trySend(()) }
 
+    func tell(_ reply: Worker.Reply, to agent: AgentID) { _ = news.trySend(News(agent: agent, reply: reply)) }
+
     func close() {
         store.close()
         queue.finish()
@@ -97,7 +101,7 @@ final class Account<Worker: MailWorker, C: Clock>: Sendable where C.Duration == 
             var state = AccountState(account: self)
             state.start(in: &group)
             while !state.hasEnded, let step = await group.next() { state.handle(step, in: &group) }
-            // What is left only waits: for time to pass, a token check or change, or a subscriber to leave.
+            // What is left only waits: for time to pass, a token check or change, news, or a subscriber to leave.
             group.cancelAll()
         }
     }
@@ -145,6 +149,11 @@ final class Account<Worker: MailWorker, C: Clock>: Sendable where C.Duration == 
     }
 }
 
+fileprivate struct News<Reply: MailReply>: Sendable {
+    let agent: AgentID
+    let reply: Reply
+}
+
 /// Something the account's task waited for.
 private enum Step<Worker: MailWorker>: Sendable {
     /// A request arrived, or `nil` if the queue is closed.
@@ -154,6 +163,8 @@ private enum Step<Worker: MailWorker>: Sendable {
     case streamEnded(Int)
     /// A token was revoked or roles have changed, or `nil` if the task was cancelled.
     case tokensChanged(Void?)
+    /// `nil` if the task was cancelled.
+    case news(News<Worker.Reply>?)
     case resultsExpired
 }
 
@@ -196,6 +207,7 @@ private struct AccountState<Worker: MailWorker, C: Clock> where C.Duration == Du
     func start(in tasks: inout Tasks) {
         waitForRequest(in: &tasks)
         waitForTokenChange(in: &tasks)
+        waitForNews(in: &tasks)
     }
 
     mutating func handle(_ step: Step<Worker>, in tasks: inout Tasks) {
@@ -228,6 +240,10 @@ private struct AccountState<Worker: MailWorker, C: Clock> where C.Duration == Du
             // First, so that a change during these checks leads to new ones.
             waitForTokenChange(in: &tasks)
             for (number, stream) in streams { check(stream.subscriber, number, in: &tasks) }
+        case .news(let news):
+            guard let news else { break }
+            waitForNews(in: &tasks)
+            send(.news(news.reply), to: news.agent)
         case .resultsExpired:
             isTimerSet = false
             hasResults = store.removeExpired(now: account.clock.now)
@@ -242,6 +258,10 @@ private struct AccountState<Worker: MailWorker, C: Clock> where C.Duration == Du
 
     private func waitForTokenChange(in tasks: inout Tasks) {
         tasks.addTask { [changes = account.tokenChanges] in .tokensChanged(await changes.next()) }
+    }
+
+    private func waitForNews(in tasks: inout Tasks) {
+        tasks.addTask { [news = account.news] in .news(await news.next()) }
     }
 
     /// One timer frees the memory of expired results, and none runs while there are no results. It

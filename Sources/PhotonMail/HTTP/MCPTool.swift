@@ -5,15 +5,16 @@ import AgentInterface
 enum MCPTool: Equatable, CaseIterable {
     /// The one that needs no mail work.
     case listAccounts
-    /// The rest: reading and changing.
+    /// The rest: reading, changing and submitting.
     case command(ReadingForm)
 
     static var allCases: [MCPTool] { [.listAccounts] + ReadingForm.allCases.map(MCPTool.command) }
 
     static let server = MCPServer(
         name: "photonmail", version: PhotonMailVersion.current,
-        instructions: "Access to the mail that your role allows: reading, and if the role grants it, setting flags, moving messages and saving "
-            + "drafts. Nothing here sends mail. Start with list_accounts. \(ReadingForm.notice) If something isn't found or allowed, say so, "
+        instructions: "Access to the mail that your role allows: reading, and if the role grants it, setting flags, moving messages, saving "
+            + "drafts and submitting messages to be sent. A submitted message isn't sent yet: often the owner has to approve it first, and "
+            + "submission_status tells what became of it. Start with list_accounts. \(ReadingForm.notice) If something isn't found or allowed, say so, "
             + "and don't answer from other mail instead. Change something only if the user wants it. If a result says that it isn't "
             + "certain whether a change was made, don't repeat the change: tell the user.")
 

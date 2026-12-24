@@ -28,6 +28,8 @@ package final class MessageOutbox: Sendable {
         package var waitingTime = Duration.seconds(24 * 60 * 60)
         /// How long an approval is good for. Also how soon a message that needs none must be sent.
         package var approvalTime = Duration.seconds(15 * 60)
+        /// Only tests have another one.
+        var clock = LedgerClock.system
 
         package init() {}
     }
@@ -77,6 +79,7 @@ package final class MessageOutbox: Sendable {
         let request: SendRequest
         let message: FinalMessage
         let preview: MessagePreview
+        let report: @Sendable (Progress) -> Void
         var status: Status
         /// When the status began, in milliseconds of the clock that nobody can set.
         var since: Int64
@@ -84,7 +87,8 @@ package final class MessageOutbox: Sendable {
         var isApproved = false
         /// It had expired when sending began.
         var isExpired = false
-        var isCancelled = false
+        /// Taken back or turned down while it was being sent.
+        var withdrawal: Progress.Ending?
     }
 
     /// Room that a message takes, from before it is written until it is gone.
@@ -118,7 +122,7 @@ package final class MessageOutbox: Sendable {
         authorize: @escaping @Sendable (Submitter) -> SendAuthority?
     ) {
         self.init(
-            ledger: ledger, settings: settings, clock: .system,
+            ledger: ledger, settings: settings, clock: settings.clock,
             write: { (record) async throws(AuditLogError) in try await log.record(record) }, authorize: authorize)
     }
 
@@ -179,13 +183,14 @@ package final class MessageOutbox: Sendable {
 
         let entry = Entry(
             submitter: submission.submitter, subject: submission.subject, request: request, message: message, preview: preview,
-            status: approval == .never ? .ready : .waitingForApproval, since: now)
+            report: submission.report, status: approval == .never ? .ready : .waitingForApproval, since: now)
         let isNew = state.withLock { state in
             guard !state.entries.values.contains(where: { $0.message.digest == message.digest }) else { return false }
             state.entries[id] = entry
             return true
         }
         guard isNew else { throw .alreadyWaiting }
+        if entry.status == .ready { entry.report(.ready(id)) }
         return entry.status
     }
 
@@ -209,7 +214,7 @@ package final class MessageOutbox: Sendable {
 
     /// Takes a message back. Throws ``OutboxRefusal/notFound`` for a message of another agent too.
     package func cancel(_ id: OutboxID, by agent: AuditRecord.AgentName) async throws(OutboxRefusal) -> Withdrawal {
-        try await withdraw(id, of: agent) { .cancel(to: $0) }
+        try await withdraw(id, of: agent, .cancelled) { .cancel(to: $0) }
     }
 
     // MARK: For the owner
@@ -240,6 +245,7 @@ package final class MessageOutbox: Sendable {
             (entry.status, entry.isApproved, entry.since) = (.ready, true, now)
             state.entries[id] = entry
         }
+        entry.report(.ready(id))
     }
 
     private func waitingEntry(_ id: OutboxID, _ digest: MessageDigest) throws(OutboxRefusal) -> Entry {
@@ -259,17 +265,18 @@ package final class MessageOutbox: Sendable {
 
     /// Turns a message down. It needs no proof, because it only stops something. Don't offer it to agents.
     package func reject(_ id: OutboxID) async throws(OutboxRefusal) -> Withdrawal {
-        try await withdraw(id, of: nil) { .reject(to: $0) }
+        try await withdraw(id, of: nil, .rejected) { .reject(to: $0) }
     }
 
     // MARK: Leaving without being sent
 
     private func withdraw(
-        _ id: OutboxID, of agent: AuditRecord.AgentName?, _ action: ([EmailAddress]) -> AuditRecord.Action
+        _ id: OutboxID, of agent: AuditRecord.AgentName?, _ ending: Progress.Ending, _ action: ([EmailAddress]) -> AuditRecord.Action
     ) async throws(OutboxRefusal) -> Withdrawal {
         let found = state.withLock { state -> Entry? in
             guard let entry = state.entries[id], agent == nil || entry.submitter.agent == agent else { return nil }
-            if entry.status == .sending { state.entries[id]?.isCancelled = true } else { state.remove(id) }
+            // The first one says how it ends.
+            if entry.status == .sending { state.entries[id]?.withdrawal = entry.withdrawal ?? ending } else { state.remove(id) }
             return entry
         }
         guard let entry = found else { throw .notFound }
@@ -277,6 +284,8 @@ package final class MessageOutbox: Sendable {
         // It holds already, so a failed record changes nothing.
         try? await record(
             action(entry.message.recipients), isBeingSent ? .allowed : .done, entry.submitter, entry.subject, entry.message.digest)
+        // Sending it reports the end otherwise.
+        if !isBeingSent { entry.report(.ended(ending)) }
         return isBeingSent ? .beingSent : .removed
     }
 
@@ -292,6 +301,7 @@ package final class MessageOutbox: Sendable {
         }
         for entry in expired.values {
             try? await record(.expire(to: entry.message.recipients), .done, entry.submitter, entry.subject, entry.message.digest)
+            entry.report(.ended(.expired))
         }
         return expired.map { Expired(id: $0.key, submitter: $0.value.submitter) }
     }
@@ -307,7 +317,34 @@ package final class MessageOutbox: Sendable {
     /// Cancelling the task doesn't leave the result open: `sender` then says what became of the message.
     package nonisolated(nonsending) func send(_ id: OutboxID, through sender: some MessageSender) async throws(OutboxRefusal) -> SendReport {
         let entry = try begin(id)
-        defer { state.withLock { $0.remove(id) } }
+        do throws(OutboxRefusal) {
+            let report = try await send(entry, id, through: sender)
+            end(entry, id, report.delivery, report.heldBack)
+            return report
+        } catch {
+            end(entry, id, .notSent(.heldBack), error)
+            throw error
+        }
+    }
+
+    /// The message leaves the outbox, whatever happened.
+    private func end(_ entry: Entry, _ id: OutboxID, _ delivery: Delivery, _ heldBack: OutboxRefusal?) {
+        let withdrawal = state.withLock { state in
+            defer { state.remove(id) }
+            return state.entries[id]?.withdrawal
+        }
+        let ending: Progress.Ending = switch (delivery, heldBack) {
+        case (.sent, _): .sent
+        case (.unknown, _): .unknown
+        case (.notSent, .expired): .expired
+        case (.notSent, _): withdrawal ?? .notSent
+        }
+        entry.report(.ended(ending))
+    }
+
+    private nonisolated(nonsending) func send(
+        _ entry: Entry, _ id: OutboxID, through sender: some MessageSender
+    ) async throws(OutboxRefusal) -> SendReport {
         let message = entry.message
         let action = AuditRecord.Action.send(to: message.recipients)
 
@@ -377,7 +414,7 @@ package final class MessageOutbox: Sendable {
     /// Why this message may not go out now, apart from what the ledger knows. Doesn't wait.
     private func reasonToHold(_ id: OutboxID, _ entry: Entry) -> OutboxRefusal? {
         if entry.isExpired { return .expired }
-        if state.withLock({ $0.entries[id]?.isCancelled ?? true }) { return .cancelled }
+        if state.withLock({ $0.entries[id].map { $0.withdrawal != nil } ?? true }) { return .cancelled }
         do throws(OutboxRefusal) {
             let (_, approval) = try decide(entry.submitter, entry.request)
             return approval == .never || entry.isApproved ? nil : .approvalNowNeeded

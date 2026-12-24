@@ -3,7 +3,7 @@
 import copy
 import unittest
 
-from check_rules import package_problems, source_problems, test_run_problems
+from check_rules import owner_problems, package_problems, source_problems, test_run_problems
 
 
 def target(name, *dependencies, kind="regular"):
@@ -76,6 +76,24 @@ class SourceRules(unittest.TestCase):
 
     def test_comments_are_ignored(self):
         self.assertEqual(source_problems({"IMAP/A.swift": "/// Never use DispatchQueue.\n"}), [])
+
+
+class OwnerRules(unittest.TestCase):
+    def test_nobody_else_plays_the_owner(self):
+        for line in ("let proof = OwnerProof(id: id, digest: digest)", "let proof: OwnerProof = .init(id: id, digest: digest)",
+                     "typealias Proof = OwnerProof", "try await ledger.resume()", "let go = ledger.resume", "try await ledger\n    .resume ( )",
+                     "try await self.resume()"):
+            for path in ("PhotonMail/A.swift", "PhotonMailCommand/A.swift", "Outbox/A.swift", "SMTPTests/A.swift", "PhotonMailTests/A.swift"):
+                self.assertEqual(len(owner_problems({path: line})), 1, f"{path}: {line}")
+            self.assertEqual(owner_problems({"OutboxTests/A.swift": line}), [])
+
+    def test_what_is_allowed(self):
+        for line in ("continuation.resume(returning: 1)", "continuation.resume(throwing: error)", "waiter.resume(with: result)",
+                     "/// Never make an OwnerProof or call resume()."):
+            self.assertEqual(owner_problems({"PhotonMail/A.swift": line}), [])
+        declarations = "struct OwnerProof: ~Copyable {}\nfunc approve(_ proof: consuming OwnerProof) {}\nfunc resume() async {}\ntry file.resume()"
+        self.assertEqual(owner_problems({"Outbox/A.swift": declarations}), [])
+        self.assertEqual(len(owner_problems({"PhotonMail/A.swift": declarations})), 2)
 
 
 class TestRunRules(unittest.TestCase):

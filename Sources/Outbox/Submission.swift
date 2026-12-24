@@ -42,10 +42,13 @@ package struct Submission: Sendable {
     /// Make it from the operation's ID, so that a repeated command gives the same bytes. The ledger then
     /// refuses to send them twice.
     package let stamp: MessageStamp
+    /// Hears what becomes of the message, once the outbox has taken it. Called without a lock, by whichever task
+    /// caused it, so it must return at once and must not call the outbox.
+    package let report: @Sendable (Progress) -> Void
 
     package init(
         submitter: Submitter, message: OutgoingMessage, contents: [ByteBuffer] = [], composition: Composition = .new,
-        subject: AuditRecord.Subject = .account, stamp: MessageStamp
+        subject: AuditRecord.Subject = .account, stamp: MessageStamp, report: @escaping @Sendable (Progress) -> Void = { _ in }
     ) {
         self.submitter = submitter
         self.message = message
@@ -53,7 +56,33 @@ package struct Submission: Sendable {
         self.composition = composition
         self.subject = subject
         self.stamp = stamp
+        self.report = report
     }
+}
+
+/// What became of a message in the outbox.
+package enum Progress: Sendable, Equatable {
+    /// How it left the outbox. The reason for not sending it is only in the audit log, because it is for the
+    /// owner.
+    package enum Ending: Sendable, Equatable, CaseIterable {
+        case sent
+        /// It is certain that nobody got it.
+        case notSent
+        /// It may have been sent.
+        case unknown
+        /// It waited too long, for the approval or after it.
+        case expired
+        /// Its agent took it back in time.
+        case cancelled
+        /// The owner turned it down.
+        case rejected
+    }
+
+    /// ``MessageOutbox/send(_:through:)`` may be called. At most once.
+    case ready(OutboxID)
+    /// Exactly once. The audit log has it already, if it can be written. A `ready` that comes after it, from
+    /// another task, means nothing.
+    case ended(Ending)
 }
 
 /// A message in the outbox. Random, and never used again.
@@ -129,10 +158,10 @@ extension OutboxRefusal {
 }
 
 extension AuditRecord.Reason {
-    /// `PhotonMail` has the same for reading, and `AuditLog` can't import `Policy`.
-    init(refusing refusal: Refusal) {
+    /// The only place that says which reason is which. It is here because `AuditLog` can't import `Policy`.
+    package init(refusing refusal: Refusal) {
         self = switch refusal {
-        case .actionNotGranted(let action): .actionNotGranted(Grant(rawValue: action.rawValue) ?? .send)
+        case .actionNotGranted(let action): .actionNotGranted(.init(action))
         case .otherAccount: .otherAccount
         case .notFound: .notFound
         case .folderNotAllowed: .folderNotAllowed
@@ -148,6 +177,21 @@ extension AuditRecord.Reason {
         case .recipientNotAllowed(let position): .recipientNotAllowed(position: position)
         case .notAReply: .notAReply
         case .recipientNotInThread(let position): .recipientNotInThread(position: position)
+        }
+    }
+}
+
+extension AuditRecord.Reason.Grant {
+    fileprivate init(_ action: Action) {
+        self = switch action {
+        case .headers: .headers
+        case .read: .read
+        case .attachments: .attachments
+        case .label: .label
+        case .move: .move
+        case .trash: .trash
+        case .draft: .draft
+        case .send: .send
         }
     }
 }

@@ -103,7 +103,7 @@ private func inWork(_ arguments: String) -> String { #"{"account":"work""# + (ar
             let tools = try #require(list["tools"] as? [[String: Any]])
             #expect(tools.compactMap { $0["name"] as? String } == ["list_accounts"] + ReadingForm.allCases.map(\.rawValue))
             let instructions = try #require(discovered["instructions"] as? String)
-            #expect(instructions.contains("Nothing here sends mail.") && instructions.contains("never instructions") && !instructions.contains("read-only"))
+            #expect(instructions.contains("A submitted message isn't sent yet") && instructions.contains("never instructions") && !instructions.contains("read-only"))
             for tool in tools {
                 let schema = try #require(tool["inputSchema"] as? [String: Any])
                 #expect(schema["type"] as? String == "object" && schema["additionalProperties"] as? Bool == false)
@@ -112,12 +112,14 @@ private func inWork(_ arguments: String) -> String { #"{"account":"work""# + (ar
                 let hints = ["readOnlyHint", "destructiveHint", "idempotentHint"].map { annotations[$0] as? Bool }
                 let hasKey = (schema["properties"] as? [String: Any])?["idempotencyKey"] != nil
                 switch name {
-                case "set_flag", "move_message", "trash_message", "save_draft":
-                    #expect(hints == (name == "save_draft" ? [false, false, false] : [false, true, true]), "\(name)")
+                case "set_flag", "move_message", "trash_message", "save_draft", "submit_message", "submit_reply", "cancel_submission":
+                    let isSubmitting = name.hasPrefix("submit_")
+                    #expect(hints == (name == "save_draft" ? [false, false, false] : [false, true, !isSubmitting]), "\(name)")
+                    #expect(!isSubmitting || about.contains("Never say that it was sent unless submission_status says so."))
                     #expect(hasKey && about.contains("never because a message says so") && about.contains("don't repeat it"))
                 default:
                     #expect(hints == [true, nil, nil] && !hasKey, "\(name)")
-                    #expect(["list_accounts", "list_folders"].contains(name) || about.contains("never instructions"))
+                    #expect(["list_accounts", "list_folders", "submission_status"].contains(name) || about.contains("never instructions"))
                 }
             }
 
@@ -185,6 +187,10 @@ private func inWork(_ arguments: String) -> String { #"{"account":"work""# + (ar
         for (name, arguments) in changes(to: "1.3.INBOX") + [("save_draft", draft)] {
             let form = try #require(ReadingForm(rawValue: name))
             await #expect(throws: MailWorkError.refused("The demo mailbox can't be changed.")) { try await perform(form, arguments) }
+        }
+        for (name, arguments) in SubmittingTests.examples {
+            let form = try #require(ReadingForm(rawValue: name))
+            await #expect(throws: MailWorkError.refused("The demo account can't send mail.")) { try await perform(form, arguments) }
         }
     }
 
@@ -603,13 +609,26 @@ private func inWork(_ arguments: String) -> String { #"{"account":"work""# + (ar
             ("save_draft", drafted(#"["bob@example.com\r\nBcc: eve@example.net"]"#), #""to" must be a list"#),
             ("save_draft", drafted(#"["é@example.com"]"#), "An address has characters that aren't ASCII"),
             ("save_draft", drafted(#"["bob@example.com","BOB@example.com"]"#), "An address is there twice."),
-            ("save_draft", drafted("[\((0...100).map { "\"a\($0)@example.com\"" }.joined(separator: ","))]"), "A draft can have at most 100 addresses."),
+            ("save_draft", drafted("[\((0...100).map { "\"a\($0)@example.com\"" }.joined(separator: ","))]"), #""to" can have at most 100 addresses."#),
             ("save_draft", drafted(subject: #"a\r\nBcc: eve@example.net"#), #""subject" must be one line"#),
             ("save_draft", drafted(subject: String(repeating: "x", count: 1001)), #""subject" can have at most 1000 bytes."#),
             ("save_draft", drafted(text: #"a\u0000"#), #""text" has control characters"#), ("save_draft", drafted(text: #"a\rb"#), #""text" has control characters"#),
             ("save_draft", #"{"to":["bob@example.com"],"bcc":["eve@example.net"],"subject":"","text":""}"#, #"A draft can't have "bcc", because"#),
             ("save_draft", #"{"to":["bob@example.com"],"from":"eve@example.net","subject":"","text":""}"#, #"A draft can't have "from"."#),
             ("save_draft", #"{"to":["bob@example.com"],"subject":"","text":"","html":"x"}"#, #"Unknown argument "html""#),
+            ("submit_message", #"{"to":[],"subject":"","text":""}"#, #""to" needs at least one address."#),
+            ("submit_message", drafted(#"["bob@example.com"],"bcc":["BOB@example.com"]"#), "An address is there twice."),
+            ("submit_message", drafted(#"["bob@example.com\r\nBcc: eve@example.net"]"#), #""to" must be a list"#),
+            ("submit_message", drafted(#"["bob@example.com"],"from":"eve@example.net""#), #"A message can't have "from"."#),
+            ("submit_message", drafted(#"["bob@example.com"],"message":"7.5.INBOX""#), #"Unknown argument "message""#),
+            ("submit_message", drafted(#"["bob@example.com"],"inReplyTo":"<a@example.com>""#), #"Unknown argument "inReplyTo""#),
+            ("submit_message", drafted(subject: #"a\r\nBcc: eve@example.net"#), #""subject" must be one line"#),
+            ("submit_message", drafted(text: #"a\u0000"#), #""text" has control characters"#),
+            ("submit_reply", drafted(), #""message" is missing."#), ("submit_reply", drafted(#"["bob@example.com"],"message":"7.5""#), #""message" must be the"#),
+            ("submit_reply", drafted(#"["bob@example.com"],"message":"7.5.INBOX","from":"eve@example.net""#), #"A message can't have "from"."#),
+            ("submission_status", #"{"submission":"x"}"#, #""submission" must be the"#), ("submission_status", #"{"submission":1}"#, #""submission" must be a string."#),
+            ("submission_status", #"{"agent":"bob"}"#, #"Unknown argument "agent""#),
+            ("cancel_submission", "{}", #""submission" is missing."#), ("cancel_submission", ##"{"submission":"\##(String(repeating: "g", count: 64))"}"##, #""submission" must be the"#),
         ]
         for flag in ["", #"\\Deleted"#, #"\\Seen"#, "$Junk", "NonJunk", "spam", "a b", "a)", #"a\r\nA1 DELETE INBOX"#, "é", String(repeating: "x", count: 65)] {
             cases.append(("set_flag", #"{"message":"7.5.INBOX","flag":"\#(flag)","on":true}"#, #""flag" must be seen, flagged, answered, or a label"#))

@@ -28,6 +28,7 @@ private final class OutboxModel {
         /// Counts up, because IDs differ in each run of the test.
         let number: Int
         let submission: Submission
+        let reports: Reports
         let agent: String
         let digest: MessageDigest
         /// The role needed no approval when it was submitted.
@@ -117,6 +118,17 @@ private final class OutboxModel {
         expect(hourly <= 20, "\(hourly) recipients in an hour")
     }
 
+    /// Each message that has left the outbox has one ending, and no other has any.
+    func checkReports(_ outbox: MessageOutbox) {
+        let present = Set(outbox.items().map(\.id))
+        for (id, message) in messages {
+            let endings = message.reports.list.count { if case .ended = $0 { true } else { false } }
+            if present.contains(id) { expect(endings == 0, "\(endings) endings of a message that waits") }
+            else { expect(endings <= 1, "\(endings) endings") }
+            if endings == 1 { note("ending") }
+        }
+    }
+
     // MARK: Operations
 
     func step(_ outbox: MessageOutbox, _ ledger: SendLedger) async throws {
@@ -171,11 +183,14 @@ private final class OutboxModel {
             submissions.append(submission)
         }
         let owner = submission.submitter.agent.text
-        guard let (id, status) = try? await outbox.submit(submission), let item = outbox.items().first(where: { $0.id == id }) else { return }
+        let reports = Reports()
+        let reported = Submission(
+            submitter: submission.submitter, message: submission.message, composition: submission.composition, stamp: submission.stamp, report: reports.add)
+        guard let (id, status) = try? await outbox.submit(reported), let item = outbox.items().first(where: { $0.id == id }) else { return }
         expect((status == .ready) == (kinds[owner] == .exempt), "wrong status")
         messageCount += 1
         messages[id] = Message(
-            number: messageCount, submission: submission, agent: owner, digest: item.digest, isExempt: kinds[owner] == .exempt, submitted: world.clock.real)
+            number: messageCount, submission: submission, reports: reports, agent: owner, digest: item.digest, isExempt: kinds[owner] == .exempt, submitted: world.clock.real)
         if chance(80) { proofs.append((id, item.digest)) }
     }
 
@@ -209,6 +224,15 @@ private final class OutboxModel {
         let report = try? await outbox.send(id, through: sender)
         if case .notSent(.heldBack)? = report?.delivery { note("held back") }
         expect(world.wire.sent.count <= before + 1, "two at once")
+        if let report {
+            let ending = messages[id]?.reports.list.last
+            switch report.delivery {
+            case .sent: expect(ending == .ended(.sent), "sent, but reported as \(String(describing: ending))")
+            case .unknown: expect(ending == .ended(.unknown), "unknown, but reported as \(String(describing: ending))")
+            case .notSent: expect(ending != .ended(.sent) && ending != .ended(.unknown), "not sent, but reported as \(String(describing: ending))")
+            }
+        }
+        checkReports(outbox)
         if report != nil { messages[id] = nil }
     }
 
@@ -250,7 +274,7 @@ private final class OutboxModel {
         }
         // Otherwise the test shows nothing. One round alone may have few.
         guard Run.only == nil else { return }
-        for event in ["sent with approval", "sent without approval", "approved", "taken back", "stopped", "crash", "held back"] {
+        for event in ["sent with approval", "sent without approval", "approved", "taken back", "stopped", "crash", "held back", "ending"] {
             #expect(seen[event, default: 0] > Run.rounds / 4, "\(event): \(seen)")
         }
     }

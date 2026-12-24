@@ -414,12 +414,12 @@ func reference(_ uid: UInt32, in name: String = "INBOX", uidValidity: UInt32 = F
 /// A role that sees everything in the account, except as given.
 func makeRole(
     _ actions: Set<Policy.Action> = [.headers, .read, .attachments], folders: Role.Folders = .any, people: [String]? = nil,
-    age: Role.Age = .any, account: String = "work"
+    age: Role.Age = .any, account: String = "work", sending: SendLimits? = nil
 ) throws -> Role {
     let group = try people.map { [try PeopleGroup(name: "Boat Project", members: $0.map { address throws(RoleError) in try .address(address) })] }
     return try Role(
         name: "test", account: try AccountName(account), actions: actions, folders: folders, people: group.map { .only($0) } ?? .anyone, age: age,
-        sending: nil)
+        sending: sending)
 }
 
 /// Every text and all content anywhere in a value.

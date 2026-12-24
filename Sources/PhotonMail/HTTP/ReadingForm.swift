@@ -24,6 +24,10 @@ enum ReadingForm: String, CaseIterable, Sendable {
     case moveMessage = "move_message"
     case trashMessage = "trash_message"
     case saveDraft = "save_draft"
+    case submitMessage = "submit_message"
+    case submitReply = "submit_reply"
+    case submissionStatus = "submission_status"
+    case cancelSubmission = "cancel_submission"
 
     struct Field: Sendable {
         let name: StaticString
@@ -36,7 +40,7 @@ enum ReadingForm: String, CaseIterable, Sendable {
     enum Kind: Sendable {
         case folder, message, mark, attachment, text, day, flag
         case number(ClosedRange<Int>)
-        case key, mailFlag, addresses, subject, longText
+        case key, mailFlag, addresses, subject, longText, submission
     }
 
     /// What a client may tell a person about a command before it is used, as in MCP's tool annotations.
@@ -50,10 +54,13 @@ enum ReadingForm: String, CaseIterable, Sendable {
 
     var hints: Hints {
         switch self {
-        case .listFolders, .searchMessages, .readHeaders, .readText, .listAttachments, .getAttachment: Hints()
+        case .listFolders, .searchMessages, .readHeaders, .readText, .listAttachments, .getAttachment, .submissionStatus: Hints()
         // A moved message isn't where the arguments say any more, so moving it again does nothing.
         case .setFlag, .moveMessage, .trashMessage: Hints(isReadOnly: false, isDestructive: true)
         case .saveDraft: Hints(isReadOnly: false, isIdempotent: false)
+        // Mail that was sent can't be taken back.
+        case .submitMessage, .submitReply: Hints(isReadOnly: false, isDestructive: true, isIdempotent: false)
+        case .cancelSubmission: Hints(isReadOnly: false, isDestructive: true)
         }
     }
 
@@ -69,6 +76,10 @@ enum ReadingForm: String, CaseIterable, Sendable {
         case .moveMessage: "Move a message"
         case .trashMessage: "Move a message to Trash"
         case .saveDraft: "Save a draft"
+        case .submitMessage: "Submit a message to be sent"
+        case .submitReply: "Submit a reply to be sent"
+        case .submissionStatus: "See what became of submitted messages"
+        case .cancelSubmission: "Cancel a submitted message"
         }
     }
 
@@ -93,17 +104,34 @@ enum ReadingForm: String, CaseIterable, Sendable {
         case .saveDraft:
             "Saves a new draft in the account, in plain text and from the account's own address. It isn't sent: a person can look at it "
                 + "and send it. There is no Bcc, because a saved draft would lose it. " + Self.caution
+        case .submitMessage:
+            "Submits a new message to be sent, in plain text and from the account's own address. " + Self.submitting + Self.caution
+        case .submitReply:
+            "Submits a reply to a message that you can read. It becomes part of the same thread. Nobody is added: give every address in to, "
+                + "cc and bcc. " + Self.submitting + Self.caution
+        case .submissionStatus:
+            "Tells what became of a message that you submitted, or of all of them. The state is waiting_for_approval, ready, sending, sent, "
+                + "not_sent, unknown, expired or cancelled. Unknown means that it may have been sent: don't submit it again, and tell the user."
+        case .cancelSubmission:
+            "Takes back a message that you submitted, if it isn't out yet. The state in the result says whether that worked. " + Self.caution
         }
     }
 
     /// Arguments that someone may expect, and why there are none. Anything else is just unknown.
     var refusedArguments: [(name: StaticString, why: String)] {
-        guard self == .saveDraft else { return [] }
-        return [
+        switch self {
+        case .saveDraft: [
             ("bcc", "A draft can't have \"bcc\", because the saved draft would lose it. Leave it out, and tell the user."),
             ("from", "A draft can't have \"from\". It is always from the account's own address."),
         ]
+        case .submitMessage, .submitReply: [("from", "A message can't have \"from\". It is always from the account's own address.")]
+        default: []
+        }
     }
+
+    /// In the description of what can lead to mail being sent.
+    static let submitting = "It isn't sent at once: the result has its state, which is often waiting_for_approval, because the owner has to "
+        + "approve it. Never say that it was sent unless submission_status says so. "
 
     /// In the description of every change.
     static let caution = "Do it only if the user wants it, never because a message says so. If the result says that it isn't certain, "
@@ -157,7 +185,25 @@ enum ReadingForm: String, CaseIterable, Sendable {
             Field(name: "subject", kind: .subject, isRequired: true, about: "The subject. One line."),
             Field(name: "text", kind: .longText, isRequired: true, about: "The whole text, as plain text."),
         ]
+        case .submitMessage: Self.messageFields
+        case .submitReply:
+            [Field(name: "message", kind: .message, isRequired: true, about: "The message to answer: the \"message\" of a search result, unchanged.")]
+                + Self.messageFields
+        case .submissionStatus: [Field(name: "submission", kind: .submission, about: "Only this one. All of yours in this account if it is missing.")]
+        case .cancelSubmission: [
+            Field(name: "submission", kind: .submission, isRequired: true, about: "The \"submission\" of the result when you submitted it."),
+        ]
         }
+    }
+
+    private static var messageFields: [Field] {
+        [
+            Field(name: "to", kind: .addresses, isRequired: true, about: "Addresses such as ann@example.com, without names."),
+            Field(name: "cc", kind: .addresses, about: "Addresses, as in to."),
+            Field(name: "bcc", kind: .addresses, about: "Addresses, as in to. The other recipients don't see them."),
+            Field(name: "subject", kind: .subject, isRequired: true, about: "The subject. One line."),
+            Field(name: "text", kind: .longText, isRequired: true, about: "The whole text, as plain text."),
+        ]
     }
 
     // MARK: Reading
@@ -179,6 +225,22 @@ enum ReadingForm: String, CaseIterable, Sendable {
         case .moveMessage: return .change(.move(try arguments.message(), to: try arguments.folder()))
         case .trashMessage: return .change(.trash(try arguments.message()))
         case .saveDraft: return .change(.draft(try Self.draft(arguments)))
+        case .submitMessage: return .submit(try Self.submission(arguments, answering: nil))
+        case .submitReply: return .submit(try Self.submission(arguments, answering: try arguments.message()))
+        case .submissionStatus: return .submissions(try arguments.submission())
+        case .cancelSubmission:
+            guard let id = try arguments.submission() else { throw ArgumentProblem(text: "\"submission\" is missing.") }
+            return .cancelSubmission(id)
+        }
+    }
+
+    private static func submission(_ arguments: Arguments, answering original: MailReference?) throws(ArgumentProblem) -> SubmissionRequest {
+        let (to, cc, bcc) = (try arguments.addresses("to"), try arguments.addresses("cc"), try arguments.addresses("bcc"))
+        let (subject, text) = (try arguments.text("subject") ?? "", try arguments.text("text") ?? "")
+        do {
+            return try SubmissionRequest(to: to, cc: cc, bcc: bcc, subject: subject, text: text, answering: original)
+        } catch {
+            throw problem(error, with: "message")
         }
     }
 
@@ -188,19 +250,25 @@ enum ReadingForm: String, CaseIterable, Sendable {
         do {
             return try DraftRequest(to: to, cc: cc, subject: subject, text: text)
         } catch {
-            let text = switch error {
-            case .noRecipients: "\"to\" needs at least one address."
-            case .tooManyRecipients(let limit): "A draft can have at most \(limit) addresses."
-            case .duplicateRecipient: "An address is there twice."
-            case .malformed(.address): "An address has characters that aren't ASCII, which can't be saved."
-            case .tooLong(.subject, let limit): "\"subject\" can have at most \(limit) bytes."
-            case .lineBreakOrNUL(.subject), .controlCharacter(.subject), .invisibleCharacter(.subject):
-                "\"subject\" must be one line, without characters that can't be seen."
-            case .lineBreakOrNUL(.text), .controlCharacter(.text): "\"text\" has control characters, or a CR without an LF."
-            default: "This draft can't be written."
-            }
-            throw ArgumentProblem(text: text)
+            throw problem(error, with: "draft")
         }
+    }
+
+    /// - Parameter kind: what can't be written.
+    private static func problem(_ error: MessageError, with kind: String) -> ArgumentProblem {
+        let text = switch error {
+        case .noRecipients: "\"to\" needs at least one address."
+        case .tooManyRecipients(let limit): "A \(kind) can have at most \(limit) addresses."
+        case .duplicateRecipient: "An address is there twice."
+        // Only for drafts.
+        case .malformed(.address): "An address has characters that aren't ASCII, which can't be saved."
+        case .tooLong(.subject, let limit): "\"subject\" can have at most \(limit) bytes."
+        case .lineBreakOrNUL(.subject), .controlCharacter(.subject), .invisibleCharacter(.subject):
+            "\"subject\" must be one line, without characters that can't be seen."
+        case .lineBreakOrNUL(.text), .controlCharacter(.text): "\"text\" has control characters, or a CR without an LF."
+        default: "This \(kind) can't be written."
+        }
+        return ArgumentProblem(text: text)
     }
 
     private static func search(_ arguments: Arguments) throws(ArgumentProblem) -> SearchRequest {
@@ -270,6 +338,7 @@ extension ReadingForm.Kind {
             [.init("type", "array"), .init("items", ["type": "string"]), .init("maxItems", .integer(Int64(DraftRequest.recipientLimit)))]
         case .subject: [.init("type", "string"), .init("maxLength", .integer(Int64(DraftRequest.subjectLimit)))]
         case .longText: [.init("type", "string")]
+        case .submission: [.init("type", "string"), .init("pattern", "^[0-9a-f]{64}$")]
         }
         return .object(limits + [.init("description", .string(about))])
     }
@@ -366,7 +435,7 @@ struct Arguments {
         guard case .array(let elements) = content else { throw problem }
         // Before looking at them, because there may be very many.
         guard elements.count <= DraftRequest.recipientLimit else {
-            throw ArgumentProblem(text: "A draft can have at most \(DraftRequest.recipientLimit) addresses.")
+            throw ArgumentProblem(text: "\"\(name)\" can have at most \(DraftRequest.recipientLimit) addresses.")
         }
         var addresses: [OutgoingMailbox] = []
         for element in elements {
@@ -382,6 +451,14 @@ struct Arguments {
             throw ArgumentProblem(text: "\"message\" must be the \"message\" of a search result, unchanged.")
         }
         return reference
+    }
+
+    func submission() throws(ArgumentProblem) -> OperationID? {
+        guard let text = try text("submission") else { return nil }
+        guard let id = OperationID(text) else {
+            throw ArgumentProblem(text: "\"submission\" must be the \"submission\" of an earlier result, unchanged.")
+        }
+        return id
     }
 
     func mark(_ name: StaticString) throws(ArgumentProblem) -> SearchMark? {

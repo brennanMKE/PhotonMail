@@ -9,7 +9,7 @@ import sys
 import threading
 import time
 
-from check_rules import package_problems, source_problems, test_run_problems
+from check_rules import owner_problems, package_problems, source_problems, test_run_problems
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 DEADLINE = time.monotonic() + int(os.environ.get("CHECK_TIMEOUT", "900"))
@@ -61,7 +61,8 @@ def main():
     run(sys.executable, "scripts/test_rules.py")
     package = json.loads(run("swift", "package", "dump-package", quiet=True))
     sources = {str(p.relative_to(ROOT / "Sources")): p.read_text() for p in (ROOT / "Sources").rglob("*.swift")}
-    problems = package_problems(package) + source_problems(sources)
+    tests = {str(p.relative_to(ROOT / "Tests")): p.read_text() for p in (ROOT / "Tests").rglob("*.swift")}
+    problems = package_problems(package) + source_problems(sources) + owner_problems(sources) + owner_problems(tests)
     if not problems:
         # The rules are quick, so report them before spending time on a build.
         run("swift", "build", "-j", jobs, "--build-tests")

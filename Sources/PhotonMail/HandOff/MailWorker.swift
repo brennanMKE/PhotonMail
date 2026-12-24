@@ -94,6 +94,8 @@ package enum MailEvent<Reply: MailReply>: Sendable {
     /// The agent used the key of this operation for a different command, which was not carried
     /// out. The operation itself isn't affected.
     case keyReused(OperationID)
+    /// Something that an earlier command led to, after that was finished.
+    case news(Reply)
 
     package enum StreamRefusal: Hashable, Sendable {
         case tokenRefused

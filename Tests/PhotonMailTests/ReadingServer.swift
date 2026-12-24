@@ -9,6 +9,7 @@ import IMAP
 import MailCore
 import MailTestSupport
 import MailTransport
+@testable import Outbox
 import Policy
 import Testing
 @testable import PhotonMail
@@ -65,6 +66,7 @@ struct ReadingServer: Sendable {
     let clock = ManualClock()
     let roles: ReadingFixture.Roles
     let service: MailService<TestReadingWorker, ManualClock>
+    let background: MailBackground
     let tokens = TokenRegistry()
     /// The header with alice's token.
     let authorization: String
@@ -72,20 +74,23 @@ struct ReadingServer: Sendable {
     let listener = InMemoryListener()
     let server: Server<InMemoryListener, MailServer.MiddlewareHandler>
 
-    private init(_ mailbox: FakeMailbox, _ role: Role?, _ logFolder: String) throws {
+    /// - Parameter sending: `nil` if the accounts can't send. The ledger must be there then.
+    private init(_ mailbox: FakeMailbox, _ role: Role?, _ logFolder: String, _ sending: SendingWorld?) throws {
         (self.mailbox, self.logFolder) = (mailbox, logFolder)
         roles = ReadingFixture.Roles(role.map { [alice.id: $0] } ?? [:])
         authorization = try Self.issue(tokens, to: alice)
         let sender = try OutgoingMailbox(address: "ann@example.com")
         let open = { [clock] in
             MailAccount(
-                mailbox: IMAP.Mailbox(connector: mailbox, clock: clock) { try Credentials(user: "ann@example.com", password: "secret") }, sender: sender)
+                mailbox: IMAP.Mailbox(connector: mailbox, clock: clock) { try Credentials(user: "ann@example.com", password: "secret") }, sender: sender,
+                sending: sending?.account)
         }
-        let (mail, service) = try PhotonMail.serving(
-            [try AccountName("work"): open(), try AccountName("home"): open()], log: AuditLog(folder: logFolder), tokens: tokens, clock: clock,
-            now: { testNow }
+        let (mail, service, background) = try PhotonMail.serving(
+            [try AccountName("work"): open(), try AccountName("home"): open()], log: AuditLog(folder: logFolder),
+            ledger: sending.map { _ in SendLedger(folder: logFolder + "/ledger") }, tokens: tokens, clock: clock,
+            sending: sending?.settings ?? SendingSettings(), now: { testNow }
         ) { [roles] agent, account in roles[agent].flatMap { $0.account == account ? $0 : nil } }
-        self.service = service
+        (self.service, self.background) = (service, background)
         server = Server(listeners: [listener], protocols: [HTTP1()], handler: MailServer.MiddlewareHandler(mail: mail))
     }
 
@@ -96,25 +101,48 @@ struct ReadingServer: Sendable {
     }
     func issueToken(to agent: Agent) throws -> String { try Self.issue(tokens, to: agent) }
 
-    static func run(_ folders: [String: [FakeMail]], role: Role?, _ body: (ReadingServer) async throws -> Void) async throws {
+    /// - Parameter stopping: called while the server shuts down.
+    static func run(
+        _ folders: [String: [FakeMail]], role: Role?, sending: SendingWorld? = nil, stopping: (ReadingServer) async throws -> Void = { _ in },
+        _ body: (ReadingServer) async throws -> Void
+    ) async throws {
         let path = FileManager.default.temporaryDirectory.path + "/http-\(UUID().uuidString)"
         try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(atPath: path) }
         let mailbox = FakeMailbox(folders)
-        let mail = try ReadingServer(mailbox, role, path)
+        if sending != nil {
+            try FileManager.default.createDirectory(atPath: path + "/ledger", withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            try await SendLedger.create(folder: path + "/ledger")
+        }
+        let mail = try ReadingServer(mailbox, role, path, sending)
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask { await mailbox.run() }
-            defer { mailbox.stop() }
+            if let sending { group.addTask { await sending.server.run() } }
+            defer {
+                mailbox.stop()
+                sending?.server.stop()
+            }
             try await withThrowingTaskGroup(of: Void.self) { group in
-                group.addTask { try await mail.server.run() }
+                group.addTask { try await mail.background.run { try await mail.server.run() } }
                 defer { group.cancelAll() }
                 _ = try await mail.server.waitUntilRunning()
                 while !mail.service.handOff.isOpen { await Task.yield() }
                 try await body(mail)
                 mail.server.requestShutdown()
+                try await stopping(mail)
                 try await group.waitForAll()
             }
         }
+    }
+
+    /// The audit log so far.
+    func auditLines() throws -> [[String: Any]] {
+        guard let data = FileManager.default.contents(atPath: logFolder + "/audit.jsonl") else { return [] }
+        return try data.split(separator: 0x0A).map { try #require(try JSONSerialization.jsonObject(with: $0) as? [String: Any]) }
+    }
+    /// As "action result reason".
+    func auditSteps() throws -> [String] {
+        try auditLines().map { line in ["action", "result", "reason"].compactMap { line[$0] as? String }.joined(separator: " ") }
     }
 
     func connect() async -> TestClient { await TestClient(listener) }

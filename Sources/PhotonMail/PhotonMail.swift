@@ -4,17 +4,21 @@ public import HTTPCore
 package import IMAP
 package import MailCore
 import MailTransport
+package import Outbox
 package import Policy
 
 /// One account that agents can use.
 package struct MailAccount<Connector: MailConnector, C: Clock>: Sendable where C.Duration == Duration {
     package let mailbox: IMAP.Mailbox<Connector, C>
-    /// The account's own address, for the `From` of drafts.
+    /// The account's own address, for the `From` of drafts and messages.
     package let sender: OutgoingMailbox
+    /// `nil` if nothing can be sent from this account.
+    package let sending: SendingAccount?
 
-    package init(mailbox: IMAP.Mailbox<Connector, C>, sender: OutgoingMailbox) {
+    package init(mailbox: IMAP.Mailbox<Connector, C>, sender: OutgoingMailbox, sending: SendingAccount? = nil) {
         self.mailbox = mailbox
         self.sender = sender
+        self.sending = sending
     }
 }
 
@@ -34,7 +38,7 @@ package struct MailAccount<Connector: MailConnector, C: Clock>: Sendable where C
 ///    depends only on the connection and headers, never on the token.
 /// 2. The token: 401. Before the path is looked at, so it doesn't tell which paths exist.
 ///
-/// Agents read and change mail through REST or MCP, as docs/API.md describes. Accounts and roles can't be configured
+/// Agents read, change and submit mail through REST or MCP, as docs/API.md describes. Accounts and roles can't be configured
 /// through the public interface yet, so ``init(configuration:)`` accepts nobody.
 public struct PhotonMail: HTTPMiddleware, ServerComponent {
     public struct Configuration: Sendable {
@@ -79,23 +83,38 @@ public struct PhotonMail: HTTPMiddleware, ServerComponent {
         return (try PhotonMail(configuration: configuration, service: service), token)
     }
 
-    /// Reads and changes mail in these accounts. ``run(server:)`` runs their mailboxes and the log too, so nobody else may.
+    /// Reads and changes mail in these accounts, and sends from those that can. ``run(server:)`` runs their mailboxes too, so
+    /// nobody else may. **Run the server inside ``MailBackground/run(_:)``** of the returned background. It runs the log and the ledger.
     ///
     /// - Parameters:
+    ///   - ledger: without one, nothing is sent. Never make a new one here: see ``SendLedger/create(folder:)``.
     ///   - tokens: Revoke one with ``MailService/revoke(_:)`` of the returned service.
     ///   - now: seconds since 1970.
     ///   - role: the agent's role for an account, or `nil` if it has none. Asked for every request and
     ///     command, so it must be quick, and it may change. If tokens change too, use
     ///     ``MailService/replaceTokens(with:beforeNew:)`` for both.
     package static func serving<Connector: MailConnector, C: Clock>(
-        _ accounts: [Policy.AccountName: MailAccount<Connector, C>], log: AuditLog, tokens: TokenRegistry, clock: C,
-        configuration: Configuration = Configuration(), limits: ReadingLimits = ReadingLimits(), now: @escaping @Sendable () -> Int64,
+        _ accounts: [Policy.AccountName: MailAccount<Connector, C>], log: AuditLog, ledger: SendLedger? = nil, tokens: TokenRegistry,
+        clock: C, configuration: Configuration = Configuration(), limits: ReadingLimits = ReadingLimits(),
+        sending settings: SendingSettings = SendingSettings(), now: @escaping @Sendable () -> Int64,
         role: @escaping @Sendable (AgentID, Policy.AccountName) -> Role?
-    ) throws(ConfigurationError) -> (mail: PhotonMail, service: MailService<ReadingWorker<Connector, C>, C>) {
+    ) throws(ConfigurationError) -> (mail: PhotonMail, service: MailService<ReadingWorker<Connector, C>, C>, background: MailBackground) {
+        let sendingAccounts = accounts.compactMapValues(\.sending)
+        let start = clock.now
+        let desk = ledger.map { ledger in
+            SendingDesk(outbox: MessageOutbox(ledger: ledger, log: log, settings: settings.outbox) { submitter in
+                guard let account = sendingAccounts[submitter.account] else { return nil }
+                let agent = Agent(id: AgentID(submitter.agent.text), tokenID: submitter.tokenID)
+                let found = role(agent.id, submitter.account)
+                // Last, as below.
+                guard let found, tokens.isValid(agent) else { return nil }
+                return SendAuthority(role: found, accountLimit: account.limit)
+            }, submissions: Submissions { start.duration(to: clock.now) })
+        }
         var workers: [AccountID: ReadingWorker<Connector, C>] = [:]
         for (name, account) in accounts {
             workers[AccountID(name.description)] = ReadingWorker(
-                account: name, sender: account.sender, mailbox: account.mailbox, log: log, limits: limits, now: now
+                account: name, sender: account.sender, mailbox: account.mailbox, sending: account.sending == nil ? nil : desk, log: log, limits: limits, now: now
             ) { agent in
                 let found = role(agent.id, name)
                 // Last, because roles change after old tokens are revoked. The hand-off's check came before
@@ -111,25 +130,29 @@ public struct PhotonMail: HTTPMiddleware, ServerComponent {
         let service = MailService(handOff: handOff, tokens: tokens, clock: clock) { agent in
             names.filter { role(agent, $0)?.account == $0 }.map { AccountID($0.description) }
         }
-        let mail = try PhotonMail(configuration: configuration, service: service) { serve in
-            await withTaskGroup(of: Void.self) { logging in
-                logging.addTask { await log.run() }
-                await withTaskGroup(of: Void.self) { connections in
-                    for account in accounts.values { connections.addTask { await account.mailbox.run() } }
-                    await serve()
-                    connections.cancelAll()
-                }
-                // Last, so that it has a record of everything that the workers did.
-                logging.cancelAll()
+        let sender = desk.map { desk in
+            Sender(desk: desk, accounts: sendingAccounts, settings: settings, clock: clock) { news in
+                handOff.tell(.submission(news.report), to: news.agent, in: AccountID(news.account.description))
             }
         }
-        return (mail, service)
+        let mail = try PhotonMail(configuration: configuration, service: service) { server, serve in
+            await withTaskGroup(of: Void.self) { group in
+                for account in accounts.values { group.addTask { await account.mailbox.run() } }
+                group.addTask {
+                    await server.draining.wait()
+                    sender?.stop()
+                }
+                await serve()
+                group.cancelAll()
+            }
+        }
+        return (mail, service, MailBackground(log: log, ledger: ledger, sender: sender))
     }
 
-    /// - Parameter around: runs what the workers need while the service runs, which is its argument.
+    /// - Parameter around: runs what the workers need while the service runs, which is its last argument.
     package init<Worker, C>(
         configuration: Configuration = Configuration(), service: MailService<Worker, C>,
-        around: @escaping @Sendable (_ serve: () async -> Void) async -> Void = { await $0() }
+        around: @escaping @Sendable (_ server: ServerHandle, _ serve: () async -> Void) async -> Void = { await $1() }
     ) throws(ConfigurationError) {
         guard Self.isValid(configuration.path) else { throw .invalidPath(configuration.path) }
         let path = Array(configuration.path.utf8)
@@ -139,7 +162,7 @@ public struct PhotonMail: HTTPMiddleware, ServerComponent {
             guard access.allow(request, from: context.connection) else { return .mail(HTTPStatus(code: 403)) }
             return try await service.answer(request, below: path.count)
         }
-        work = { server in await around { await service.run(server: server) } }
+        work = { server in await around(server) { await service.run(server: server) } }
     }
 
     @inlinable

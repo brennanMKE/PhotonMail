@@ -2,7 +2,7 @@
 
 `MessageOutbox` in `Outbox` (#0042) holds an agent's message until the owner approved exactly that message,
 then sends it once. [PLAN.md](PLAN.md) section 5 has the rules, and [SEND-LEDGER.md](SEND-LEDGER.md) the
-limits and the stop switch. Nothing calls it yet.
+limits and the stop switch. `Sources/PhotonMail/Sending` calls it (#0045).
 
 ## The way of a message
 
@@ -61,6 +61,24 @@ taken once, so a second connection can't send it again.
 
 `SMTP` imports `Outbox`, never the reverse. The outbox knows only the protocol `MessageSender`.
 
+## Who calls it
+
+- **Submitting.** The worker of the account takes `submit_message` and `submit_reply` from the hand-off, so no request waits.
+  It looks up the message that a reply answers, and makes the stamp: `Message-ID` and boundary from a hash of the operation's
+  ID, and the time of the first try, which `Submissions` keeps. So a repeated command finds the first message.
+- **Sending.** `Sender` is one task for the service. It sends one message at a time for each account, the oldest first. It
+  opens the connection before it calls `send`. If that fails, or takes 30 seconds, it tries again after 10 seconds, then 20,
+  40, 80 and 120, until the message expires.
+- **`Submission.report`** tells what became of a message: `ready` at most once, and exactly one ending. `Submissions` keeps
+  the state for the agent, without any part of the message.
+- **What an agent is told:** the state, and the answer to a refusal by its own role. Not why the ledger, the log or the owner
+  stopped a message. One that the owner turns down is `not_sent`.
+- **Shutting down.** No new message is started once the server drains, and connections that aren't open yet are given up. A
+  message on its way has 10 seconds to get its result. Then it is broken off, and the result is written down as it is, often
+  *unknown*. The ledger and the audit log stop after that.
+  PhotonHTTP cancels its components as soon as the last connection is closed, so the sender, the ledger and the audit log aren't part of
+  PhotonMail's component. The program runs its server inside `MailBackground.run`, which `PhotonMail.serving` returns.
+
 ## Limits in memory
 
 | | All agents | One agent |
@@ -79,7 +97,7 @@ memory again. Times are measured with the ledger's clock, which nobody can set.
 - Make the `MessageStamp` from the operation's ID, so that a repeated request gives the same bytes and is
   recognized.
 - Open the connection first, then call `send`. Otherwise an unreachable server uses up the approval.
-- Call `removeExpired()` now and then, and tell the agents.
+- Call `removeExpired()` now and then. The agents hear of it through `report`.
 - A request over a limit counts towards the stop switch when it is submitted too.
 
 ## Tests
