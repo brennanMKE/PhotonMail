@@ -393,9 +393,9 @@ Each ends with passing tests. Automated tests use scripted servers, never a real
 - **M3 Roles and agents.** Policy, tokens, audit log, MCP tools, `photonmail check`.
   *Done when* every action is tested both granted and refused. **First useful release:** agents
   can read and search.
-- **M4 Organize and draft.** Label, move, Trash, and drafts saved to the account. Move uses
-  `MOVE`, or `COPY` with `UID EXPUNGE` (UIDPLUS). Without either it is refused: a plain `EXPUNGE`
-  permanently deletes every message marked deleted in the folder.
+- **M4 Organize and draft.** Label, move, Trash, and drafts saved to the account. A move needs the
+  server's `MOVE`; without it, it is refused. `COPY` and then deleting the original isn't used, not even
+  with `UID EXPUNGE`: where folders are labels on one message, that could delete both (#0039).
 - **M5 Send.** SMTP submission, approval, limits, the ledger and the stop switch.
   *Done when* tests cover a 100,000-recipient message, a loop of 100,000 single messages, a crash
   at each step of a send, a full disk and a clock moved back, and none exceeds the limits.
