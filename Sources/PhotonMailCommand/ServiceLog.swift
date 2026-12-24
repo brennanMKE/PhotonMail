@@ -88,7 +88,7 @@ final class ServiceLog: Sendable {
     }
 
     private static func takeOutput(_ file: Int32) {
-        fflush(stdout)
+        fflush(nil)
         dup2(file, STDOUT_FILENO)
         dup2(file, STDERR_FILENO)
     }

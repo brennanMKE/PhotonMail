@@ -30,14 +30,14 @@ enum CheckCommand {
                 }
             }
             let report = CheckReport(check, folderProblem: folderProblem, passwords: passwords)
-            print(report.text, terminator: "")
+            Output.say(report.text, terminator: "")
             if !TLSSupport.isAvailable, check.configuration?.listening?.tls != nil {
-                fputs("photonmail: \(TLSSupport.missing)\n", stderr)
+                Output.complain("photonmail: \(TLSSupport.missing)\n")
                 return 1
             }
             return report.isUsable ? 0 : 1
         } catch {
-            fputs("photonmail: \(CheckReport.shown(path)): \(error)\n", stderr)
+            Output.complain("photonmail: \(CheckReport.shown(path)): \(error)\n")
             return 1
         }
     }

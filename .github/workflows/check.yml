@@ -28,3 +28,21 @@ jobs:
         env:
           CHECK_TIMEOUT: 1500
           CHECK_JOBS: 3
+  linux:
+    runs-on: ubuntu-24.04
+    container: swift:6.4.4-noble
+    timeout-minutes: 45
+    steps:
+      - run: apt-get update && apt-get install -y --no-install-recommends libssl-dev openssl procps python3
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: swift --version
+      # Not as root, who may read every file: the tests check that others can't.
+      - run: |
+          useradd --create-home tester
+          chown -R tester .
+          runuser -u tester -- env HOME=/home/tester scripts/check.sh
+        env:
+          CHECK_TIMEOUT: 2400
+          CHECK_JOBS: 4
