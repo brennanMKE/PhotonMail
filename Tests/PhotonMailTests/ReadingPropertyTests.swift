@@ -80,10 +80,16 @@ private struct SeededGenerator: RandomNumberGenerator {
             for name in folders {
                 for limit in [1, 3, 50] { commands.append(.search(try SearchRequest(in: folder(name), limit: limit))) }
             }
-            for reference in references { commands += [.header(reference), .text(reference), .attachments(of: reference), .attachment([2], of: reference)] }
+            for reference in references {
+                commands += [.header(reference), .text(reference), .attachments(of: reference), .attachment([2], of: reference)]
+                commands.append(.change(.setFlag(.flagged, true, on: reference)))
+            }
             for command in commands { outcomes.append((command, await fixture.perform(command))) }
+            // A change that was made has two records, and only those reach the server.
+            let changed = outcomes.count { !$0.0.isRead && (try? $0.1.get()) != nil }
             let count = try fixture.records().count
-            #expect(count == commands.count)
+            #expect(count == commands.count + changed)
+            #expect(fixture.server.changes.count == changed)
         }
         return outcomes
     }
@@ -114,7 +120,8 @@ private struct SeededGenerator: RandomNumberGenerator {
             case .header(let reference): messages.first { $0.reference == reference }.map { allows(.headers, $0) }
             case .text(let reference): messages.first { $0.reference == reference }.map { allows(.read, $0) }
             case .attachments(let reference), .attachment(_, let reference): messages.first { $0.reference == reference }.map { allows(.attachments, $0) }
-            case .folders, .search: nil
+            case .change(.setFlag(_, _, let reference)): messages.first { $0.reference == reference }.map { allows(.label, $0) }
+            case .folders, .search, .change: nil
             }
             if let expected { #expect(((try? outcome.get()) != nil) == expected, "\(command)") }
             if case .search(let request) = command, case .success(.search(let results)) = outcome {
@@ -125,7 +132,7 @@ private struct SeededGenerator: RandomNumberGenerator {
         }
 
         // If the hidden mail had never been there, every answer would be the same.
-        let actions = [MessageRequest.headers, .read, .attachments].filter { role.actions.contains($0.action) }
+        let actions = [MessageRequest.headers, .read, .attachments, .label].filter { role.actions.contains($0.action) }
         let seen = messages.filter { message in actions.contains { allows($0, message) } }
         let without = try await Self.outcomes(of: seen, asking: references, role)
         for (before, after) in zip(all, without) { #expect(before.1 == after.1, "\(before.0)") }

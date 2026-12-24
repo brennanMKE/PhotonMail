@@ -1,15 +1,30 @@
 import HTTPCore
+import Synchronization
 
 /// An accepted command.
 struct Operation<Command: MailCommand>: Sendable {
     let id: OperationID
     let agent: Agent
     let command: Command
-    /// It has a stream of its own, so nobody else knows its ID.
-    var isFollowed = false
+    /// Set if it has a stream of its own.
+    var place: SharedPlace?
+    var isFollowed: Bool { place != nil }
 
     /// Its outcome goes to its stream only.
     var isPrivate: Bool { isFollowed && command.isRead }
+}
+
+/// The place of a command with a stream of its own. It is given back when the command no longer waits **and**
+/// its stream is gone. A change waits on without its stream, so without the first of the two, an agent that
+/// keeps leaving could queue changes without limit.
+final class SharedPlace: Sendable {
+    private let holders = Atomic(2)
+    private let release: @Sendable () -> Void
+
+    init(release: @escaping @Sendable () -> Void) { self.release = release }
+
+    /// Each of the two calls it once.
+    func leave() { if holders.subtract(1, ordering: .acquiringAndReleasing).newValue == 0 { release() } }
 }
 
 /// What a request puts in an account's queue.
@@ -109,6 +124,8 @@ final class Account<Worker: MailWorker, C: Clock>: Sendable where C.Duration == 
             switch error {
             case .refused(let reason): return .notDone(.refused(reason))
             case .failed(let reason): return .failed(reason)
+            case .notDone(let reason): return .notDone(.failed(reason))
+            case .uncertain(let reason): return .uncertain(reason)
             }
         }
     }
@@ -233,20 +250,41 @@ private struct AccountState<Worker: MailWorker, C: Clock> where C.Duration == Du
             store.releasePlace(of: subscriber.agent.id)
             addStream(subscriber, in: &tasks)
         case .perform(let operation):
-            if isNew(operation) {
-                waiting.append(operation)
-            } else {
-                store.releasePlace(of: operation.agent.id)
-            }
+            let earlier = earlier(operation)
+            if case .none = earlier { return waiting.append(operation) }
+            releasePlace(of: operation)
+            if let event = earlier.event(for: operation.id) { send(event, to: operation.agent.id) }
         case .follow(let operation, let subscriber):
-            // Its ID is random, so it can't have come before.
-            waiting.append(operation)
-            watch(Stream(subscriber: subscriber, isOpen: true, operation: operation.id), in: &tasks)
+            let earlier = earlier(operation)
+            if case .none = earlier { waiting.append(operation) } else { releasePlace(of: operation) }
+            if let event = earlier.event(for: operation.id) {
+                _ = subscriber.events.trySend(event)
+                subscriber.end()
+            } else {
+                watch(Stream(subscriber: subscriber, isOpen: true, operation: operation.id), in: &tasks)
+            }
         }
     }
 
-    /// Whether to carry out `operation`. If its key was used before, answers it instead.
-    private func isNew(_ operation: Operation<Command>) -> Bool {
+    /// What became of the command that used the same key before.
+    private enum Earlier {
+        /// There was none, or nothing was done.
+        case none
+        case unfinished
+        case finished(Outcome)
+        case otherCommand
+
+        /// What answers the new command at once.
+        func event(for id: OperationID) -> Event? {
+            switch self {
+            case .none, .unfinished: nil
+            case .finished(let outcome): .finished(id, outcome)
+            case .otherCommand: .keyReused(id)
+            }
+        }
+    }
+
+    private func earlier(_ operation: Operation<Command>) -> Earlier {
         let first: Command
         var outcome: Outcome?
         if let running, !running.isAbandoned, running.operation.id == operation.id {
@@ -257,19 +295,15 @@ private struct AccountState<Worker: MailWorker, C: Clock> where C.Duration == Du
             first = entry.command
             outcome = entry.outcome
         } else {
-            return true
+            return .none
         }
-        if first != operation.command {
-            send(.keyReused(operation.id), to: operation.agent.id)
-        } else if let outcome {
-            send(.finished(operation.id, outcome), to: operation.agent.id)
-        }
-        return false
+        if first != operation.command { return .otherCommand }
+        return outcome.map { .finished($0) } ?? .unfinished
     }
 
-    /// A followed command keeps its place. Its stream gives it back.
+    /// Call it once, when the command no longer waits. A followed one may keep its place for its stream.
     private func releasePlace(of operation: Operation<Command>) {
-        if !operation.isFollowed { store.releasePlace(of: operation.agent.id) }
+        if let place = operation.place { place.leave() } else { store.releasePlace(of: operation.agent.id) }
     }
 
     private mutating func startNext(in tasks: inout Tasks) {
@@ -284,16 +318,17 @@ private struct AccountState<Worker: MailWorker, C: Clock> where C.Duration == Du
     ///
     /// A read with a stream of its own goes there only, and is forgotten if that is gone.
     private mutating func report(_ outcome: Outcome, of operation: Operation<Command>) {
-        if let (number, stream) = streams.first(where: { $0.value.operation == operation.id }) {
+        if !operation.isPrivate {
+            let expires = account.clock.now.advanced(by: account.limits.resultLifetime)
+            store.keep(outcome, of: operation.command, as: operation.id, for: operation.agent.id, until: expires)
+            hasResults = true
+        }
+        for (number, stream) in streams where stream.operation == operation.id {
             streams[number] = nil
             _ = stream.subscriber.events.trySend(.finished(operation.id, outcome))
             stream.subscriber.end()
         }
-        if operation.isPrivate { return }
-        let expires = account.clock.now.advanced(by: account.limits.resultLifetime)
-        store.keep(outcome, of: operation.command, as: operation.id, for: operation.agent.id, until: expires)
-        hasResults = true
-        send(.finished(operation.id, outcome), to: operation.agent.id)
+        if !operation.isPrivate { send(.finished(operation.id, outcome), to: operation.agent.id) }
     }
 
     /// Stops the reads of `agent`, except those that somebody follows, or everyone's.

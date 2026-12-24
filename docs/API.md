@@ -1,16 +1,16 @@
 # Agent interface
 
-Agents list folders, search and read mail over HTTP, in one of two ways:
+Agents search and read mail, set flags, move messages and save drafts over HTTP, in one of two ways:
 
 - **MCP**, for models and the programs they run in: one address, `/mail/mcp`.
 - **REST**, for everything else. [openapi.json](openapi.json) has every path, status and field, and a test
   compares it with the program.
 
-Both do the same with the same arguments, roles and audit log. Nothing here changes mail.
+Both do the same with the same arguments, roles and audit log. Nothing here sends mail or deletes it for good.
 
-`photonmail serve --port` has a demo account with invented mail. With a [configuration](CONFIGURATION.md), the agents,
-tokens and accounts in it are used, but no mailbox is connected yet: every command ends with `not_done` and a
-`detail` that says so.
+`photonmail serve --port` has a demo account with invented mail that can't be changed. With a
+[configuration](CONFIGURATION.md), the agents, tokens and accounts in it are used, but no mailbox is connected yet:
+every command ends with `not_done` and a `detail` that says so.
 
 ## Rules for both
 
@@ -53,6 +53,10 @@ anyone who can create folders in the account.
 | `read_text` | `message` | `read` |
 | `list_attachments` | `message` | `attachments` |
 | `get_attachment` | `message`, `attachment` | `attachments` |
+| `set_flag` | `message`, `flag`, `on` | `label` |
+| `move_message` | `message`, `folder` | `move` |
+| `trash_message` | `message` | `trash` |
+| `save_draft` | `to`, `subject`, `text`, and `cc` if wanted | `draft` |
 
 - `message` is a text such as `7.42.INBOX` from a search. Send it back unchanged. It stops working if the mail
   server rebuilds the folder: then search again.
@@ -62,11 +66,35 @@ anyone who can create folders in the account.
 - `since` and `before` are days, such as `2026-12-23`.
 - Text is cut at 256 KB. Attachments can have up to 1,000,000 bytes.
 
+### Changes
+
+The last four commands change the mailbox. Their result is `"change": "done"`, with the message's `message` as it is
+now if that is known, and sometimes a `note`.
+
+- **There are three outcomes: done, not done and uncertain.** Uncertain means that the connection broke before the
+  mail server confirmed the change. **Don't repeat it.** Tell the user, who can look in the mailbox. PhotonMail never
+  repeats one by itself either.
+- **Use a key,** and repeating is safe if you lose the connection to PhotonMail: with the same key and arguments you get
+  the first result, and nothing is changed twice. In REST it is the header `Idempotency-Key`, and in MCP the
+  argument `idempotencyKey`. It is the same key in both. PhotonMail remembers it for up to 15 minutes, for your last 64
+  results in an account at most, and not after a restart.
+  A change that was refused or not done is tried again.
+- **A change goes on when you leave.** Only reads are stopped.
+- **`set_flag`** sets the flag if `on` is true, and removes it if false. `flag` is `seen`, `flagged`, `answered` or a
+  label of up to 64 letters, digits, `_`, `-` and dots. `$Forwarded` and `$Important` work too. Refused are
+  `deleted`, `draft`, `recent` and words that teach a spam filter. Results show only the first three, not labels.
+- **`move_message`** needs a folder that exists and that your role can see. Trash and spam aren't allowed: use
+  `trash_message`. The old `message` stops working.
+- **`trash_message`** finds Trash by the mark that the mail server gives it, never by its name. The server may
+  delete the message there later.
+- **`save_draft`** takes plain text, and up to 100 addresses such as `ann@example.com`, without names. The sender is always
+  the account's own address, so `from` is refused. So is `bcc`, because a saved draft would lose it. The draft isn't sent.
+
 ## REST
 
 1. Open the event stream of an account.
 2. Send a command. The answer is 202 with an operation ID: accepted, not done.
-3. The event `finished` has the outcome. It can also be fetched by ID for 15 minutes, by the same agent.
+3. The event `finished` has the outcome. It can also be fetched by ID for up to 15 minutes, by the same agent.
 
 | Method and path | Answer |
 |---|---|
@@ -91,15 +119,15 @@ event: finished
 data: {"operation":"93d1997e…","outcome":"done","result":{"notice":"…","messages":[{"message":"1.3.INBOX",…}]}}
 ```
 
-- **Outcomes** are `done` with a `result`; `failed`; `done_reply_too_large`; and `not_done` with a `reason`. All but
-  `done` have a `detail` in words. If it says what your role can see, pass that on instead of answering from
+- **Outcomes** are `done` with a `result`; `failed`; `done_reply_too_large`; `uncertain`, for a change that may have been
+  made; and `not_done` with a `reason`. All but `done` have a `detail` in words. If it says what your role can see, pass that on instead of answering from
   other mail.
 - **404 for an operation** means: not finished, unknown, forgotten or another agent's.
 - **Events** are `opened`, `finished`, `key_reused` and `refused`. An agent can have 4 streams for each account.
   When its last one ends, the reads it sent this way are stopped. Without any stream they aren't: fetch the
   outcome instead.
 - **`Idempotency-Key`** (at most 256 bytes) makes repeating safe: the same key and command give the same
-  operation. A failed read keeps its result too, so use a new key to try it again.
+  operation. A failed read and an uncertain change keep their result too. Use a new key to try a read again.
 - **Attachments** are never in the JSON. `content` gives them as a download, always as
   `application/octet-stream`, whatever the sender called them. The type and name in the outcome are untrusted.
 - Refusals have a body such as `{"error":"invalid_arguments","detail":"…"}`.
@@ -115,7 +143,8 @@ because many clients still start with `initialize`. Both are at the same address
 | Also | `tools/list`, `tools/call` | `ping`, `tools/list`, `tools/call` |
 | Each request | Version in the header and in `_meta`, `Mcp-Method`, and `Mcp-Name` for a call | `MCP-Protocol-Version` header |
 
-The tools are `list_accounts` and the commands above, with one more argument, `account`.
+The tools are `list_accounts` and the commands above, with one more argument, `account`. Changes also take
+`idempotencyKey`.
 
 ```bash
 curl -N -H "$auth" -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" \
@@ -127,12 +156,15 @@ curl -N -H "$auth" -H "Content-Type: application/json" -H "Accept: application/j
   one `message` event with the result follows when that is done. This is how MCP itself answers slow calls, so
   the rule that no request waits holds without polling. Comments keep the stream alive. Calls that need no
   mail work are answered with plain JSON.
-- **Closing the connection stops the call,** in both versions. PhotonMail notices when it next writes, after
+- **Closing the connection stops a read,** in both versions, but not a change. PhotonMail notices when it next writes, after
   15 seconds at most. `notifications/cancelled` is accepted and does nothing.
-- **A result is only on its own stream.** It isn't kept, and REST can't fetch it. An agent can have 8 calls
-  waiting, running or being delivered for each account.
+- **The result of a read is only on its own stream.** It isn't kept, and REST can't fetch it. That of a change is kept for
+  up to 15 minutes: call again with the same key. An agent can have 8 calls waiting, running or being delivered for each
+  account. A change that waits counts until it starts, even if you have left.
 - **The result is one text** with the same JSON as in REST. There is no `structuredContent`, which would repeat it.
   `get_attachment` adds the file as an embedded resource in base64.
+- **Annotations** say which tools only read. `set_flag`, `move_message` and `trash_message` are marked as destructive, so a
+  client may ask the user first, and as safe to repeat. `save_draft` only adds something, and each call without a key adds another draft.
 - **Refusals are results** with `isError`, so that the model reads them. JSON-RPC errors are for messages that
   break the protocol, and for unknown tools.
 - **Every agent gets the same list of tools.** What a role doesn't allow is refused with a reason, and nothing in
@@ -149,4 +181,9 @@ that only knows OAuth gets a 401 without the metadata it looks for, and can't co
 
 - The audit log has a record for every command that reached the account's worker. Requests refused earlier
   aren't in it: a wrong token or argument, an account without a role, a full queue.
+- A change has two records: `allowed` before it, and then `done`, `failed` or `unknown`. If `allowed` has nothing after
+  it, PhotonMail stopped or couldn't write, so treat it as `unknown`. A move's records name the folder it goes to. A
+  flag's don't name the flag.
+- Moving needs a mail server with `MOVE` that marks one folder as Trash. Otherwise PhotonMail can't tell whether
+  a folder is Trash, and refuses to move anything.
 - An unknown account in REST and MCP tells nothing, but `list_accounts` names every account that the agent has a role for.

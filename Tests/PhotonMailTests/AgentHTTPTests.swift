@@ -12,13 +12,25 @@ private let stranger = "From: eve@example.net\nTo: work@example.com\nSubject: Sa
 private let pdf = FakeMail(uid: 5, header: ann, file: Array("content".utf8))
 private let message = #"{"message":"7.5.INBOX"}"#
 
-/// The arguments for every command, about one message.
-private func commands(about message: String) -> [(name: String, arguments: String)] {
+/// The arguments for every command that reads one message.
+private func reads(about message: String) -> [(name: String, arguments: String)] {
     [
         ("read_headers", #"{"message":"\#(message)"}"#), ("read_text", #"{"message":"\#(message)"}"#),
         ("list_attachments", #"{"message":"\#(message)"}"#), ("get_attachment", #"{"message":"\#(message)","attachment":"2"}"#),
     ]
 }
+
+/// The same for every command that changes one.
+private func changes(to message: String) -> [(name: String, arguments: String)] {
+    [
+        ("set_flag", #"{"message":"\#(message)","flag":"flagged","on":true}"#), ("move_message", #"{"message":"\#(message)","folder":"Boat"}"#),
+        ("trash_message", #"{"message":"\#(message)"}"#),
+    ]
+}
+
+private let draft = #"{"to":["bob@example.com"],"cc":["carol@example.org"],"subject":"Boat","text":"Hello"}"#
+
+private let isChange: @Sendable (String) -> Bool = { command in ["UID STORE", "UID MOVE", "APPEND"].contains { command.hasPrefix($0) } }
 
 /// The same arguments for MCP.
 private func inWork(_ arguments: String) -> String { #"{"account":"work""# + (arguments == "{}" ? "}" : "," + arguments.dropFirst()) }
@@ -31,7 +43,7 @@ private func inWork(_ arguments: String) -> String { #"{"account":"work""# + (ar
 
     /// Every command with its arguments and result. REST and MCP must both give exactly this.
     static let results: [(name: String, arguments: String, result: String)] = [
-        ("list_folders", "{}", #"{"folders":[{"name":"INBOX","use":"inbox"},{"name":"Sent","use":"sent"}],"omitted":0}"#),
+        ("list_folders", "{}", #"{"folders":[{"name":"Drafts","use":"drafts"},{"name":"INBOX","use":"inbox"},{"name":"Sent","use":"sent"},{"name":"Trash","use":"trash"}],"omitted":0}"#),
         ("search_messages", #"{"folder":"INBOX"}"#, #"{\#(notice),"messages":[{\#(header)}]}"#),
         ("search_messages", #"{"folder":"INBOX","limit":1,"from":"ann","seen":true,"since":"2026-12-01"}"#, #"{\#(notice),"messages":[{\#(header)}],"next":"7.5"}"#),
         ("search_messages", #"{"folder":"INBOX","after":"7.5"}"#, #"{\#(notice),"messages":[]}"#),
@@ -39,12 +51,25 @@ private func inWork(_ arguments: String) -> String { #"{"account":"work""# + (ar
         ("read_text", message, #"{\#(notice),"message":"7.5.INBOX","parts":[{"format":"plain","text":{"untrusted":"Hello"}}],"attachments":[\#(attachment)]}"#),
         ("list_attachments", message, #"{\#(notice),"message":"7.5.INBOX","attachments":[\#(attachment)],"omitted":0}"#),
         ("get_attachment", #"{"message":"7.5.INBOX","attachment":"2"}"#, #"{\#(notice),"message":"7.5.INBOX","attachment":\#(attachment),"size":7}"#),
+        // Last, because the message is somewhere else afterwards.
+        ("set_flag", #"{"message":"7.5.INBOX","flag":"flagged","on":true}"#, #"{"change":"done","message":"7.5.INBOX"}"#),
+        ("move_message", #"{"message":"7.5.INBOX","folder":"Sent"}"#, #"{"change":"done","message":"7.1.Sent"}"#),
+        ("trash_message", #"{"message":"7.1.Sent"}"#, #"{"change":"done","message":"7.1.Trash"}"#),
+        ("save_draft", draft, #"{"change":"done","message":"7.1.Drafts","note":"It is saved as a draft and wasn't sent."}"#),
     ]
+    static let folders: [String: [FakeMail]] = ["INBOX": [pdf], "Sent": [], "Trash": [], "Drafts": []]
+
+    /// What the conversations below did to the mailbox.
+    private func checkChanges(_ mailbox: FakeMailbox) {
+        #expect(mailbox.changes.count == 4 && mailbox.drafts.count == 1)
+        #expect(mailbox.mail(in: "INBOX").isEmpty && mailbox.mail(in: "Sent").isEmpty)
+        #expect(mailbox.mail(in: "Trash").map { $0.flags.contains(#"\Flagged"#) } == [true])
+    }
 
     // MARK: Whole conversations
 
     @Test func restConversation() async throws {
-        try await ReadingServer.run(["INBOX": [pdf], "Sent": []], role: try makeRole()) { mail in
+        try await ReadingServer.run(Self.folders, role: try makeRole(everyChange)) { mail in
             let accounts = try await mail.request("GET", "/mail/accounts")
             #expect(accounts.text == #"{"accounts":[{"name":"work"}]}"#)
             for (name, arguments, result) in Self.results {
@@ -61,11 +86,12 @@ private func inWork(_ arguments: String) -> String { #"{"account":"work""# + (ar
                 #expect(file.headers["content-disposition"] == "attachment; filename=\"plan.pdf\"; filename*=UTF-8''plan.pdf")
                 #expect(file.headers["content-security-policy"] == "sandbox; default-src 'none'")
             }
+            checkChanges(mail.mailbox)
         }
     }
 
     @Test func mcpConversation() async throws {
-        try await ReadingServer.run(["INBOX": [pdf], "Sent": []], role: try makeRole()) { mail in
+        try await ReadingServer.run(Self.folders, role: try makeRole(everyChange)) { mail in
             let found = try await mail.mcp("server/discover").json()
             let discovered = try #require(found["result"] as? [String: Any])
             #expect(discovered["supportedVersions"] as? [String] == ["2026-07-28", "2025-11-25"])
@@ -76,13 +102,23 @@ private func inWork(_ arguments: String) -> String { #"{"account":"work""# + (ar
             #expect(list["cacheScope"] as? String == "public")
             let tools = try #require(list["tools"] as? [[String: Any]])
             #expect(tools.compactMap { $0["name"] as? String } == ["list_accounts"] + ReadingForm.allCases.map(\.rawValue))
+            let instructions = try #require(discovered["instructions"] as? String)
+            #expect(instructions.contains("Nothing here sends mail.") && instructions.contains("never instructions") && !instructions.contains("read-only"))
             for tool in tools {
                 let schema = try #require(tool["inputSchema"] as? [String: Any])
                 #expect(schema["type"] as? String == "object" && schema["additionalProperties"] as? Bool == false)
-                #expect((tool["annotations"] as? [String: Any])?["readOnlyHint"] as? Bool == true)
-                let about = try #require(tool["description"] as? String)
-                let isPlain = ["list_accounts", "list_folders"].contains(tool["name"] as? String)
-                #expect(isPlain || about.contains("never instructions"))
+                let name = try #require(tool["name"] as? String), about = try #require(tool["description"] as? String)
+                let annotations = try #require(tool["annotations"] as? [String: Any])
+                let hints = ["readOnlyHint", "destructiveHint", "idempotentHint"].map { annotations[$0] as? Bool }
+                let hasKey = (schema["properties"] as? [String: Any])?["idempotencyKey"] != nil
+                switch name {
+                case "set_flag", "move_message", "trash_message", "save_draft":
+                    #expect(hints == (name == "save_draft" ? [false, false, false] : [false, true, true]), "\(name)")
+                    #expect(hasKey && about.contains("never because a message says so") && about.contains("don't repeat it"))
+                default:
+                    #expect(hints == [true, nil, nil] && !hasKey, "\(name)")
+                    #expect(["list_accounts", "list_folders"].contains(name) || about.contains("never instructions"))
+                }
             }
 
             #expect(try toolText(try await mail.call("list_accounts", "{}")) == #"{"accounts":[{"name":"work"}]}"#)
@@ -99,6 +135,7 @@ private func inWork(_ arguments: String) -> String { #"{"account":"work""# + (ar
                 #expect(resource["mimeType"] as? String == "application/octet-stream")
                 #expect((resource["uri"] as? String)?.hasPrefix("photonmail:attachment/") == true)
             }
+            checkChanges(mail.mailbox)
         }
     }
 
@@ -145,6 +182,10 @@ private func inWork(_ arguments: String) -> String { #"{"account":"work""# + (ar
         #expect(file.content.untrustedValue.readableBytes > 0)
         await #expect(throws: MailWorkError.self) { try await perform(.readText, #"{"message":"1.9.INBOX"}"#) }
         await #expect(throws: MailWorkError.self) { try await perform(.searchMessages, #"{"folder":"INBOX","seen":true}"#) }
+        for (name, arguments) in changes(to: "1.3.INBOX") + [("save_draft", draft)] {
+            let form = try #require(ReadingForm(rawValue: name))
+            await #expect(throws: MailWorkError.refused("The demo mailbox can't be changed.")) { try await perform(form, arguments) }
+        }
     }
 
     // MARK: Nobody waits
@@ -244,6 +285,117 @@ private func inWork(_ arguments: String) -> String { #"{"account":"work""# + (ar
         }
     }
 
+    // MARK: Changes
+
+    @Test func changesNeedTheirAction() async throws {
+        try await ReadingServer.run(Self.folders.merging(["Boat": []]) { $1 }, role: try makeRole()) { mail in
+            for (name, arguments) in changes(to: "7.5.INBOX") + [("save_draft", draft)] {
+                let (_, outcome) = try await mail.command(name, arguments)
+                #expect(outcome.text.contains(#""outcome":"not_done","reason":"refused""#), "\(name)")
+                #expect(try ReadingServer.toolResult(try await mail.call(name, inWork(arguments))).isError, "\(name)")
+            }
+            #expect(mail.mailbox.changes.isEmpty)
+        }
+    }
+
+    /// The same key is the same change, also when it comes once by REST and once by MCP.
+    @Test func aRepeatedKeyChangesNothingTwice() async throws {
+        try await ReadingServer.run(Self.folders, role: try makeRole(everyChange)) { mail in
+            let key = "Idempotency-Key: k"
+            let withKey = inWork(#"{"idempotencyKey":"k","# + draft.dropFirst())
+            let (id, first) = try await mail.command("save_draft", draft, headers: [key])
+            let (again, second) = try await mail.command("save_draft", draft, headers: [key])
+            #expect(id == again && first == second && first.text.contains(#""outcome":"done""#))
+            for _ in 0..<2 {
+                let called = try await mail.call("save_draft", withKey)
+                #expect(try !ReadingServer.toolResult(called).isError)
+                #expect(first.text.hasSuffix(#""result":\#(try toolText(called))}"#))
+            }
+            #expect(mail.mailbox.drafts.count == 1)
+
+            // Another command with this key isn't carried out.
+            let other = try await mail.call("trash_message", #"{"account":"work","idempotencyKey":"k","message":"7.5.INBOX"}"#)
+            #expect(try ReadingServer.toolResult(other).isError)
+            #expect(try toolText(other) == "This idempotencyKey was used for another command. Nothing was done.")
+            #expect(mail.mailbox.changes.count == 1)
+            // Without a key each one is new.
+            for _ in 0..<2 { #expect(try !ReadingServer.toolResult(try await mail.call("save_draft", inWork(draft))).isError) }
+            #expect(mail.mailbox.drafts.count == 3)
+        }
+    }
+
+    private static let flagging = #"{"account":"work","idempotencyKey":"k","message":"7.5.INBOX","flag":"flagged","on":true}"#
+
+    /// A call whose change is held back in the mail server. Its response has begun.
+    private func heldChange(_ mail: ReadingServer) async throws -> TestClient {
+        mail.mailbox.setFault { isChange($0) ? .hold : nil }
+        let client = await mail.connect()
+        try await client.send(
+            "POST", "/mail/mcp", headers: ReadingServer.mcpHeaders("tools/call", tool: "set_flag") + [mail.authorization],
+            body: ReadingServer.mcpBody("tools/call", ReadingServer.callParams("set_flag", Self.flagging)))
+        _ = try await client.read { $0.contains("\r\n\r\n") }
+        await mail.mailbox.waitForCommand("UID STORE")
+        return client
+    }
+
+    @Test func leavingAnMCPCallDoesNotStopItsChange() async throws {
+        try await ReadingServer.run(["INBOX": [pdf]], role: try makeRole(everyChange)) { mail in
+            let client = try await heldChange(mail)
+            await mail.clock.waitForSleeper(within: .seconds(15))
+            await client.transport.close(.abort)
+            // Found out at the next sign of life. Then the call has given back its place.
+            mail.clock.advance(by: .seconds(15))
+            while mail.service.handOff.accounts.values.contains(where: { $0.store.counts.places != 0 }) { await Task.yield() }
+            mail.mailbox.release()
+            // The key finds the first outcome, whether or not the change is done by now.
+            let again = try await mail.call("set_flag", Self.flagging)
+            #expect(try !ReadingServer.toolResult(again).isError)
+            #expect(try toolText(again) == #"{"change":"done","message":"7.5.INBOX"}"#)
+            #expect(mail.mailbox.changes.count == 1)
+            #expect(mail.mailbox.mail(in: "INBOX")[0].flags.contains(#"\Flagged"#))
+        }
+    }
+
+    /// Without an outcome, the agent must not think that nothing was changed.
+    @Test func aCallThatEndsBeforeItsChangeSaysSo() async throws {
+        for isRevoked in [true, false] {
+            try await ReadingServer.run(["INBOX": [pdf]], role: try makeRole(everyChange)) { mail in
+                let client = try await heldChange(mail)
+                if isRevoked { #expect(mail.service.revoke(alice.tokenID)) } else { mail.service.handOff.shutDown() }
+                let end = try await client.read { $0.hasSuffix("0\r\n\r\n") }
+                #expect(end.contains(isRevoked ? "The token isn't valid any more." : "PhotonMail stopped before there was a result."))
+                #expect(end.contains("The change may have been made all the same. Don't repeat it") && end.contains(#""isError":true"#))
+                mail.mailbox.release()
+                while !mail.mailbox.mail(in: "INBOX")[0].flags.contains(#"\Flagged"#) { await Task.yield() }
+            }
+        }
+    }
+
+    /// The server makes the change and the connection ends before it says so.
+    @Test func anUncertainChangeIsToldAndNotRepeated() async throws {
+        for (name, arguments) in changes(to: "7.5.INBOX") + [("save_draft", draft)] {
+            for isMCP in [false, true] {
+                try await ReadingServer.run(Self.folders.merging(["Boat": []]) { $1 }, role: try makeRole(everyChange)) { mail in
+                    mail.mailbox.setFault { isChange($0) ? .dropAfter : nil }
+                    for _ in 0..<2 {
+                        let text: String
+                        if isMCP {
+                            let called = try await mail.call(name, inWork(#"{"idempotencyKey":"k","# + arguments.dropFirst()))
+                            #expect(try ReadingServer.toolResult(called).isError)
+                            text = try toolText(called)
+                        } else {
+                            let (_, outcome) = try await mail.command(name, arguments, headers: ["Idempotency-Key: k"])
+                            #expect(outcome.text.contains(#""outcome":"uncertain""#))
+                            text = try #require(try outcome.json()["detail"] as? String)
+                        }
+                        #expect(text == ReadingProblem.uncertain)
+                    }
+                    #expect(mail.mailbox.changes.count == 1, "\(name)")
+                }
+            }
+        }
+    }
+
     // MARK: Large replies
 
     @Test func largeRepliesArriveWhole() async throws {
@@ -277,9 +429,10 @@ private func inWork(_ arguments: String) -> String { #"{"account":"work""# + (ar
 
     /// Byte for byte, headers too. Only the operation's ID differs in REST, and it is random.
     @Test func hiddenAndMissingLookTheSame() async throws {
-        let role = try makeRole(folders: .only([folder("INBOX")]), people: ["ann@example.com"], age: .atMost(seconds: 86_400))
+        let role = try makeRole(everyChange, folders: .only([folder("INBOX"), folder("Boat")]), people: ["ann@example.com"], age: .atMost(seconds: 86_400))
         let mails = [FakeMail(uid: 1, header: stranger, file: [1]), FakeMail(uid: 2, header: ann, file: [1], received: testNow - 90_000), pdf]
-        try await ReadingServer.run(["INBOX": mails, "Other": mails], role: role) { mail in
+        try await ReadingServer.run(["INBOX": mails, "Other": mails, "Boat": [], "Trash": []], role: role) { mail in
+            func commands(about message: String) -> [(name: String, arguments: String)] { reads(about: message) + changes(to: message) }
             for index in commands(about: "").indices {
                 var (rest, mcp): ([Response], [Response]) = ([], [])
                 for reference in ["7.99.INBOX", "7.1.INBOX", "7.2.INBOX", "7.1.Other", "7.5.Other", "7.5.Nowhere"] {
@@ -298,6 +451,7 @@ private func inWork(_ arguments: String) -> String { #"{"account":"work""# + (ar
                 #expect(rest.allSatisfy { $0 == rest[0] })
                 #expect(mcp.allSatisfy { $0 == mcp[0] })
             }
+            #expect(mail.mailbox.changes.isEmpty)
         }
     }
 
@@ -404,7 +558,10 @@ private func inWork(_ arguments: String) -> String { #"{"account":"work""# + (ar
     /// Everything that is wrong with arguments, and the same text for it in REST and MCP.
     @Test func argumentsAreStrict() async throws {
         let long = String(repeating: "x", count: 501)
-        let cases: [(String, String, String)] = [
+        func drafted(_ to: String = #"["bob@example.com"]"#, subject: String = "", text: String = "") -> String {
+            #"{"to":\#(to),"subject":"\#(subject)","text":"\#(text)"}"#
+        }
+        var cases: [(String, String, String)] = [
             ("list_folders", #"{"a":1}"#, #"Unknown argument "a""#),
             ("search_messages", "{}", #""folder" is missing."#),
             ("search_messages", #"{"folder":1}"#, #""folder" must be a string."#), ("search_messages", #"{"folder":""}"#, #""folder" isn't the name"#),
@@ -433,7 +590,33 @@ private func inWork(_ arguments: String) -> String { #"{"account":"work""# + (ar
             ("get_attachment", #"{"message":"7.5.INBOX","attachment":"2..1"}"#, #""attachment" must be the"#),
             ("get_attachment", #"{"message":"7.5.INBOX","attachment":"1\#(String(repeating: ".1", count: 100))"}"#, #""attachment" must be the"#),
             ("get_attachment", #"{"message":"7.5.INBOX","attachment":"99999999999999999999"}"#, #""attachment" must be the"#),
+            ("set_flag", #"{"message":"7.5.INBOX","on":true}"#, #""flag" is missing."#), ("set_flag", #"{"message":"7.5.INBOX","flag":"seen"}"#, #""on" is missing."#),
+            ("set_flag", #"{"message":"7.5.INBOX","flag":"seen","on":"true"}"#, #""on" must be true or false."#),
+            ("move_message", message, #""folder" is missing."#), ("move_message", #"{"message":"7.5.INBOX","folder":""}"#, #""folder" isn't the name"#),
+            ("move_message", #"{"message":"7.5.INBOX","folder":"Sent","kind":"ordinary"}"#, #"Unknown argument "kind""#),
+            ("trash_message", #"{"message":"7.5"}"#, #""message" must be the"#), ("trash_message", #"{"message":["7.5.INBOX","7.6.INBOX"]}"#, #""message" must be a string."#),
+            ("save_draft", #"{"to":[],"subject":"","text":""}"#, #""to" needs at least one address."#),
+            ("save_draft", #"{"subject":"","text":""}"#, #""to" is missing."#),
+            ("save_draft", drafted(#""bob@example.com""#), #""to" must be a list of addresses"#), ("save_draft", drafted("[1]"), #""to" must be a list"#),
+            ("save_draft", drafted(#"["Bob <bob@example.com>"]"#), #""to" must be a list"#),
+            ("save_draft", drafted(#"["bob@example.com, eve@example.net"]"#), #""to" must be a list"#),
+            ("save_draft", drafted(#"["bob@example.com\r\nBcc: eve@example.net"]"#), #""to" must be a list"#),
+            ("save_draft", drafted(#"["é@example.com"]"#), "An address has characters that aren't ASCII"),
+            ("save_draft", drafted(#"["bob@example.com","BOB@example.com"]"#), "An address is there twice."),
+            ("save_draft", drafted("[\((0...100).map { "\"a\($0)@example.com\"" }.joined(separator: ","))]"), "A draft can have at most 100 addresses."),
+            ("save_draft", drafted(subject: #"a\r\nBcc: eve@example.net"#), #""subject" must be one line"#),
+            ("save_draft", drafted(subject: String(repeating: "x", count: 1001)), #""subject" can have at most 1000 bytes."#),
+            ("save_draft", drafted(text: #"a\u0000"#), #""text" has control characters"#), ("save_draft", drafted(text: #"a\rb"#), #""text" has control characters"#),
+            ("save_draft", #"{"to":["bob@example.com"],"bcc":["eve@example.net"],"subject":"","text":""}"#, #"A draft can't have "bcc", because"#),
+            ("save_draft", #"{"to":["bob@example.com"],"from":"eve@example.net","subject":"","text":""}"#, #"A draft can't have "from"."#),
+            ("save_draft", #"{"to":["bob@example.com"],"subject":"","text":"","html":"x"}"#, #"Unknown argument "html""#),
         ]
+        for flag in ["", #"\\Deleted"#, #"\\Seen"#, "$Junk", "NonJunk", "spam", "a b", "a)", #"a\r\nA1 DELETE INBOX"#, "é", String(repeating: "x", count: 65)] {
+            cases.append(("set_flag", #"{"message":"7.5.INBOX","flag":"\#(flag)","on":true}"#, #""flag" must be seen, flagged, answered, or a label"#))
+        }
+        for flag in ["deleted", "Draft", "RECENT"] {
+            cases.append(("set_flag", #"{"message":"7.5.INBOX","flag":"\#(flag)","on":true}"#, #""flag" can't be deleted, draft or recent."#))
+        }
         try await ReadingServer.run(["INBOX": [pdf]], role: try makeRole()) { mail in
             for (name, arguments, text) in cases {
                 let refused = try await mail.request("POST", "/mail/accounts/work/commands/\(name)", headers: [MailServer.json], body: arguments)
@@ -450,6 +633,18 @@ private func inWork(_ arguments: String) -> String { #"{"account":"work""# + (ar
             #expect(try toolText(try await mail.call("list_folders", "{}")) == #""account" is missing."#)
             #expect(try toolText(try await mail.call("list_folders", #"{"account":1}"#)) == #""account" must be a string."#)
             #expect(try toolText(try await mail.call("list_accounts", #"{"account":"work"}"#)).hasPrefix("Unknown argument"))
+            // The key is an argument only for changes, and only in MCP.
+            for (key, text) in [("1", #""idempotencyKey" must be a string."#), ("\"\"", #""idempotencyKey" must have 1 to 256 bytes."#),
+                                (#""\#(String(repeating: "x", count: 257))""#, #""idempotencyKey" must have 1 to 256 bytes."#)] {
+                let called = try await mail.call("trash_message", #"{"account":"work","message":"7.5.INBOX","idempotencyKey":\#(key)}"#)
+                #expect(try ReadingServer.toolResult(called).isError)
+                #expect(try toolText(called) == text)
+            }
+            let read = try await mail.call("read_text", #"{"account":"work","message":"7.5.INBOX","idempotencyKey":"k"}"#)
+            #expect(try toolText(read).hasPrefix(#"Unknown argument "idempotencyKey""#))
+            let rest = try await mail.request(
+                "POST", "/mail/accounts/work/commands/trash_message", headers: [MailServer.json], body: #"{"message":"7.5.INBOX","idempotencyKey":"k"}"#)
+            #expect(rest.status == 400 && rest.text.contains("Unknown argument"))
             #expect(mail.mailbox.commands.isEmpty)
         }
     }
@@ -499,7 +694,7 @@ private func inWork(_ arguments: String) -> String { #"{"account":"work""# + (ar
             }
         }
         try await ReadingServer.run(["INBOX": [hostile]], role: try makeRole()) { mail in
-            for (name, arguments) in [("search_messages", #"{"folder":"INBOX"}"#)] + commands(about: "7.5.INBOX") {
+            for (name, arguments) in [("search_messages", #"{"folder":"INBOX"}"#)] + reads(about: "7.5.INBOX") {
                 let (id, outcome) = try await mail.command(name, arguments)
                 #expect(outcome.text.contains("MARK") && !outcome.text.unicodeScalars.contains("\u{202E}") && !outcome.text.contains("\n"))
                 check(try outcome.json())

@@ -20,7 +20,7 @@ struct FakeReply: MailReply, Equatable {
     var byteCount = 1
 }
 
-/// Answers "x" with "did x". "refuse" and "fail" throw, and "large" gives a reply over any limit.
+/// Answers "x" with "did x". "refuse", "fail", "uncertain" and "not done" throw, and "large" gives a reply over any limit.
 final class FakeWorker: MailWorker {
     private let log = Mutex<(started: [String], cancelled: [String])>(([], []))
     private let starts = BoundedAsyncQueue<String>(capacity: 10_000)
@@ -44,6 +44,8 @@ final class FakeWorker: MailWorker {
         switch command.text {
         case "refuse": throw .refused("not allowed")
         case "fail": throw .failed("lost connection")
+        case "uncertain": throw .uncertain("who knows")
+        case "not done": throw .notDone("no connection")
         case "large": return FakeReply(text: "", byteCount: .max)
         default: return FakeReply(text: "did \(command.text)")
         }
@@ -65,6 +67,7 @@ func text(_ outcome: MailOutcome<FakeReply>?) -> String? {
     case .done(let reply): reply.text
     case .doneReplyTooLarge: "done, reply too large"
     case .failed(let reason): "failed: \(reason)"
+    case .uncertain(let reason): "uncertain: \(reason)"
     case .notDone(let reason): "not done: \(reason)"
     }
 }

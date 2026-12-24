@@ -5,7 +5,7 @@ An email service for AI agents, written in Swift. It runs as middleware in
 credentials and connects to the provider over IMAP and SMTP. Each agent gets its own token with
 a scoped role, so it can do its job without ever having the password.
 
-**Status: early development.** It can't read or send mail yet. The design and milestones are in
+**Status: early development.** It can't be connected to a real mail account or send mail yet. The design and milestones are in
 [docs/PLAN.md](docs/PLAN.md), and the work in progress in [issues/](issues/Issues.md).
 
 PhotonMail is a client of your existing mail provider, not a mail server: it doesn't receive

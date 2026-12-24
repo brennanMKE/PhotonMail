@@ -32,12 +32,19 @@ import Testing
         let line = try text(send)
         #expect(line.hasSuffix(#""reason":"recipientNotAllowed:1","recipients":["ann@example.com","\"a \\\" b\"@example.com"],"recipientCount":2}"# + "\n"))
         #expect(send.mustReachDisk)
-        for action: AuditRecord.Action in [.folders, .search, .headers, .read, .attachments, .label, .move, .trash, .draft] {
+        for action: AuditRecord.Action in [.folders, .search, .headers, .read, .attachments, .label, .move(to: try .init("Boat")), .trash, .draft] {
             let record = try makeRecord(action: action)
             let line = try text(record)
             #expect(!line.contains("recipient"))
             #expect(!record.mustReachDisk)
         }
+    }
+
+    @Test func aMoveSaysWhereTo() throws {
+        let line = try text(try makeRecord(action: .move(to: try .init("a\"\u{202E}")), result: .done))
+        #expect(line.hasSuffix(#""action":"move","folder":"INBOX","uidValidity":7,"uid":42,"result":"done","reason":null,"destination":"a\"\u202e"}"# + "\n"))
+        let other = try text(try makeRecord(action: .trash))
+        #expect(!other.contains("destination"))
     }
 
     @Test(arguments: [

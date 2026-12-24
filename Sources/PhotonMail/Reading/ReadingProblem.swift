@@ -1,5 +1,6 @@
 import AuditLog
 import IMAP
+import MailCore
 import MailTransport
 import Policy
 
@@ -18,6 +19,8 @@ struct ReadingProblem: Error, Equatable {
         case mailServerRefused
         case mailServerUnavailable
         case stopped
+        /// Why a change to a message that the role can see wasn't made, in our own words.
+        case notChanged(String)
         /// Something here is broken, such as the audit log.
         case internalError
     }
@@ -42,6 +45,8 @@ struct ReadingProblem: Error, Equatable {
         case is CancellationError: self.init(result: .failed(.cancelled), answer: .stopped)
         // The server lacks something, or a value can't be sent to it.
         case is CommandRefusal, is CommandValueError: self.init(result: .failed(.mailServerRefused), answer: .mailServerRefused)
+        // Only the account's own address or the clock can cause this: the rest was checked before.
+        case is MessageError: self.init(result: .failed(.unreadable), answer: .internalError)
         default: self.init(result: .failed(.mailServerUnavailable), answer: .mailServerUnavailable)
         }
     }
@@ -90,6 +95,7 @@ struct ReadingProblem: Error, Equatable {
         case .mailServerRefused: .failed("The mail server refused this.")
         case .mailServerUnavailable: .failed("The mail server can't be used now. Try again later.")
         case .stopped: .failed("This was stopped before it was done.")
+        case .notChanged(let text): .failed(text)
         case .internalError: .failed("PhotonMail can't do this now. The owner has to look at it.")
         }
     }

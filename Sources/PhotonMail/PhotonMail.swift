@@ -2,8 +2,21 @@ package import AgentInterface
 package import AuditLog
 public import HTTPCore
 package import IMAP
+package import MailCore
 import MailTransport
 package import Policy
+
+/// One account that agents can use.
+package struct MailAccount<Connector: MailConnector, C: Clock>: Sendable where C.Duration == Duration {
+    package let mailbox: IMAP.Mailbox<Connector, C>
+    /// The account's own address, for the `From` of drafts.
+    package let sender: OutgoingMailbox
+
+    package init(mailbox: IMAP.Mailbox<Connector, C>, sender: OutgoingMailbox) {
+        self.mailbox = mailbox
+        self.sender = sender
+    }
+}
 
 /// Mail for agents, inside a PhotonHTTP server.
 ///
@@ -21,7 +34,7 @@ package import Policy
 ///    depends only on the connection and headers, never on the token.
 /// 2. The token: 401. Before the path is looked at, so it doesn't tell which paths exist.
 ///
-/// Agents read mail through REST or MCP, as docs/API.md describes. Accounts and roles can't be configured
+/// Agents read and change mail through REST or MCP, as docs/API.md describes. Accounts and roles can't be configured
 /// through the public interface yet, so ``init(configuration:)`` accepts nobody.
 public struct PhotonMail: HTTPMiddleware, ServerComponent {
     public struct Configuration: Sendable {
@@ -66,36 +79,36 @@ public struct PhotonMail: HTTPMiddleware, ServerComponent {
         return (try PhotonMail(configuration: configuration, service: service), token)
     }
 
-    /// Reads mail from these mailboxes. ``run(server:)`` runs them and the log too, so nobody else may.
+    /// Reads and changes mail in these accounts. ``run(server:)`` runs their mailboxes and the log too, so nobody else may.
     ///
     /// - Parameters:
     ///   - tokens: Revoke one with ``MailService/revoke(_:)`` of the returned service.
     ///   - now: seconds since 1970.
     ///   - role: the agent's role for an account, or `nil` if it has none. Asked for every request and
     ///     command, so it must be quick, and it may change.
-    package static func reading<Connector: MailConnector, C: Clock>(
-        _ mailboxes: [Policy.AccountName: IMAP.Mailbox<Connector, C>], log: AuditLog, tokens: TokenRegistry, clock: C,
+    package static func serving<Connector: MailConnector, C: Clock>(
+        _ accounts: [Policy.AccountName: MailAccount<Connector, C>], log: AuditLog, tokens: TokenRegistry, clock: C,
         configuration: Configuration = Configuration(), limits: ReadingLimits = ReadingLimits(), now: @escaping @Sendable () -> Int64,
         role: @escaping @Sendable (AgentID, Policy.AccountName) -> Role?
     ) throws(ConfigurationError) -> (mail: PhotonMail, service: MailService<ReadingWorker<Connector, C>, C>) {
         var workers: [AccountID: ReadingWorker<Connector, C>] = [:]
-        for (account, mailbox) in mailboxes {
-            workers[AccountID(account.description)] = ReadingWorker(
-                account: account, mailbox: mailbox, log: log, limits: limits, now: now, role: { role($0, account) })
+        for (name, account) in accounts {
+            workers[AccountID(name.description)] = ReadingWorker(
+                account: name, sender: account.sender, mailbox: account.mailbox, log: log, limits: limits, now: now, role: { role($0, name) })
         }
         // In a fixed order, so that agents get the same list every time.
-        let accounts = mailboxes.keys.sorted { $0.description < $1.description }
+        let names = accounts.keys.sorted { $0.description < $1.description }
         let handOff = MailHandOff(workers: workers, secret: .random(), clock: clock, isTokenValid: { tokens.isValid($0) })
         let service = MailService(handOff: handOff, tokens: tokens, clock: clock) { agent in
-            accounts.filter { role(agent, $0)?.account == $0 }.map { AccountID($0.description) }
+            names.filter { role(agent, $0)?.account == $0 }.map { AccountID($0.description) }
         }
         let mail = try PhotonMail(configuration: configuration, service: service) { serve in
             await withTaskGroup(of: Void.self) { logging in
                 logging.addTask { await log.run() }
-                await withTaskGroup(of: Void.self) { reading in
-                    for mailbox in mailboxes.values { reading.addTask { await mailbox.run() } }
+                await withTaskGroup(of: Void.self) { connections in
+                    for account in accounts.values { connections.addTask { await account.mailbox.run() } }
                     await serve()
-                    reading.cancelAll()
+                    connections.cancelAll()
                 }
                 // Last, so that it has a record of everything that the workers did.
                 logging.cancelAll()

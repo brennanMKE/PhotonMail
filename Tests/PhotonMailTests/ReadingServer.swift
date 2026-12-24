@@ -6,6 +6,7 @@ import HTTPCore
 import HTTPServer
 import HTTPTestSupport
 import IMAP
+import MailCore
 import MailTestSupport
 import MailTransport
 import Policy
@@ -75,8 +76,12 @@ struct ReadingServer: Sendable {
         (self.mailbox, self.logFolder) = (mailbox, logFolder)
         roles = ReadingFixture.Roles(role.map { [alice.id: $0] } ?? [:])
         authorization = try Self.issue(tokens, to: alice)
-        let open = { [clock] in IMAP.Mailbox(connector: mailbox, clock: clock) { try Credentials(user: "ann@example.com", password: "secret") } }
-        let (mail, service) = try PhotonMail.reading(
+        let sender = try OutgoingMailbox(address: "ann@example.com")
+        let open = { [clock] in
+            MailAccount(
+                mailbox: IMAP.Mailbox(connector: mailbox, clock: clock) { try Credentials(user: "ann@example.com", password: "secret") }, sender: sender)
+        }
+        let (mail, service) = try PhotonMail.serving(
             [try AccountName("work"): open(), try AccountName("home"): open()], log: AuditLog(folder: logFolder), tokens: tokens, clock: clock,
             now: { testNow }
         ) { [roles] agent, account in roles[agent].flatMap { $0.account == account ? $0 : nil } }
@@ -127,9 +132,11 @@ struct ReadingServer: Sendable {
     // MARK: REST
 
     /// Sends a command and asks for its outcome until it is there. Returns the ID and the last response.
-    func command(_ name: String, _ arguments: String = "{}", as authorization: String? = nil) async throws -> (id: String, outcome: Response) {
+    func command(
+        _ name: String, _ arguments: String = "{}", headers: [String] = [], as authorization: String? = nil
+    ) async throws -> (id: String, outcome: Response) {
         let accepted = try await request(
-            "POST", "/mail/accounts/work/commands/\(name)", headers: [MailServer.json], body: arguments, as: authorization)
+            "POST", "/mail/accounts/work/commands/\(name)", headers: [MailServer.json] + headers, body: arguments, as: authorization)
         try #require(accepted.status == 202, "\(accepted.text)")
         let id = try #require(try accepted.json()["operation"] as? String)
         while true {

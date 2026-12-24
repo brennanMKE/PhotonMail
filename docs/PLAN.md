@@ -89,8 +89,10 @@ request ──> check ──> bounded queue ──> mail system (tasks) ──> 
   while the result is kept: afterwards the key is forgotten too, so preventing a second send for
   longer is the ledger's job. A command that was refused or not done can be repeated.
 - **Following one command.** An MCP call opens a stream for just that command (#0034). Its outcome goes there
-  only. If the stream is left, the read is stopped, whatever other streams the agent has. The command keeps its
-  place until the stream is gone, so results that nobody collects stay few.
+  only. If the stream is left, a read is stopped, whatever other streams the agent has. The command keeps its
+  place until the stream is gone, so results that nobody collects stay few. A change goes on, and its outcome is
+  kept like any other, so the same key finds it (#0041). It keeps its place until it starts, so an agent can't queue
+  more changes by leaving.
 - **Slow agents.** When an agent's buffer is full its stream is closed. The mail system never waits
   for an agent.
 - **Inside.** One task owns each account's connections, and one task owns the ledger. Policy and
@@ -225,6 +227,22 @@ text or file and decide again, write one audit record, answer.
   UIDs. That number is the mark, so it names no message. It looks at about 2,000 at most.
 - **Mail is marked** with the type `Untrusted`. Replies say what was cut off, doubtful or invisible.
 - **Sizes.** 256 KB of text, and files up to 1,000,000 bytes, because a result is kept in memory.
+
+### Changing mail
+
+The same worker makes changes (#0041), so one account's reads and changes never overtake each other. In order: find the
+role as it is now and refuse what needs no mailbox; then, in one `Mailbox.change`, look at the header, decide, write
+the record `allowed`, and make the change; write the outcome; answer.
+
+- **Hidden is missing,** as for reading. A destination is looked up only once the role may see the message.
+- **No record, no change.** If only the record of the outcome can't be written, the agent still gets the true
+  answer. `allowed` with nothing after it means unknown.
+- **Three outcomes:** done, not done and uncertain. Nothing repeats an uncertain change, and its key gives the same
+  answer again.
+- **Kinds of folders come from the server's list.** If it marks no folder as Trash, every destination is unknown, and
+  moves are refused.
+- **What the server says stays here.** Agents get PhotonMail's own words for each reason.
+- **Drafts** are plain text from the account's address, with at least one recipient and no Bcc.
 
 ### REST and MCP
 
