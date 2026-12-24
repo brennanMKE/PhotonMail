@@ -43,9 +43,12 @@ package enum DataFolder {
     }
 
     /// It blocks.
-    package static func inspect(_ path: String) throws(Problem) {
+    package static func inspect(_ path: String) throws(Problem) { _ = try open(path) }
+
+    /// The folder, if it is fine. It blocks.
+    static func open(_ path: String) throws(Problem) -> Descriptor {
         // Without waiting, or opening a named pipe would hang.
-        let file = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        let file = systemOpen(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard file >= 0 else {
             let code = errno
             throw switch code {
@@ -54,13 +57,20 @@ package enum DataFolder {
             default: .cannotOpen(code: code)
             }
         }
-        defer { close(file) }
-        // Of what is open, so it can't be exchanged in between.
-        var status = stat()
-        guard fstat(file, &status) == 0 else { throw .cannotInspect(code: errno) }
+        let folder = Descriptor(raw: file)
+        try check(folder) { $0.st_uid == geteuid() }
+        return folder
+    }
+
+    /// Checks what is open, so it can't be exchanged in between.
+    static func check(_ folder: borrowing Descriptor, hasRightOwner: (stat) -> Bool) throws(Problem) {
+        let status: stat
+        do { status = try folder.status() } catch { throw .cannotInspect(code: error.code) }
         guard status.st_mode & S_IFMT == S_IFDIR else { throw .notAFolder }
-        guard status.st_uid == geteuid() else { throw .otherOwner }
-        guard status.st_mode & 0o077 == 0, !AccessList.opens(file) else { throw .openToOthers }
+        guard hasRightOwner(status) else { throw .otherOwner }
+        guard status.st_mode & 0o077 == 0, !AccessList.opens(folder.raw) else { throw .openToOthers }
         guard status.st_mode & 0o700 == 0o700 else { throw .notWritable }
     }
 }
+
+private func systemOpen(_ path: String, _ flags: Int32) -> Int32 { open(path, flags) }

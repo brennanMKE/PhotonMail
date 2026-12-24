@@ -10,7 +10,7 @@ photonmail serve --config photonmail.json
 
 `check` explains in words what each role can and can't do, and warns about risky roles. Without a path
 it reads `photonmail.json` in the current folder. It never changes anything and connects to nothing. Of the paths
-in the file it looks only at `dataFolder`.
+in the file it looks only at `dataFolder`, and there at which accounts have a password.
 
 | Exit status | Meaning |
 |---:|---|
@@ -89,7 +89,7 @@ which means every address there. With `true` it includes the domains below it.
 
 ### Limits on sending
 
-**No mail can be sent yet,** because [no mailbox can be connected](#serving-over-https). The limits hold as soon as it can.
+**Only roles that need no approval can send,** because nothing can approve a message yet (#0055).
 
 - To, Cc and Bcc count together, for the role, for the account's `recipientsPerDay`, and for the whole service: 500 in a
   day, fixed in the code. The lowest one wins. A message that then can't be sent counts too.
@@ -99,7 +99,7 @@ which means every address there. With `true` it includes the domains below it.
 - **A message that needs your approval** waits at most 24 hours, and is dropped then. After the approval it is sent within
   15 minutes or dropped. A restart drops all of them.
 
-**`dataFolder`** is for files that PhotonMail writes itself: `audit.jsonl`, the record of what agents did, and `ledger/ledger`, the
+**`dataFolder`** is for files that PhotonMail writes itself: `audit.jsonl`, the record of what agents did, [`passwords`](PASSWORDS.md), and `ledger/ledger`, the
 [count of recipients](SEND-LEDGER.md). Without the folder no account can be connected, because nothing is done that can't be recorded.
 
 ```bash
@@ -113,7 +113,8 @@ photonmail create-ledger photonmail.json     # once, before the first mail is se
   until you have fixed it and started `serve` again.
 
 - It must be an absolute path, without `~`, `.` or `..`. It doesn't start at the folder of the configuration, because then
-  moving that file would mean another folder, without the count.
+  moving that file would mean another folder, without the count. On macOS write `/private/var` instead of `/var`, which is a link:
+  [commands with `sudo`](PASSWORDS.md#who-may-run-the-commands) follow none.
 - It must be a folder and not a symbolic link, and belong to the user that runs PhotonMail. Nobody else may have any
   access, also not through an access control list. Folders above it aren't checked.
 - `check` looks at it and says what is wrong, and `serve` doesn't start with one that it can't use. Neither makes or
@@ -190,15 +191,13 @@ standard error what it did.
 photonmail serve --config photonmail.json
 ```
 
-**No mailbox can be connected yet,** because PhotonMail has no place for the password of an account (#0010). `serve` says so when it
-starts. Agents can connect and see the names of their accounts, but every mail command is refused, saying that the account isn't
-connected. These refusals aren't in the audit log. The account `demo` with invented mail exists only without a
-configuration.
+Each account needs a [password](PASSWORDS.md), which `photonmail set-password` stores. `serve` starts without one, and says which accounts
+have none. The account `demo` with invented mail exists only without a configuration.
 
-The rest is built and tested with invented passwords and servers (#0049). Once there is a place for passwords:
+**No real mail server was tried yet:** all of this is tested with invented passwords and servers.
 
 - An account is connected when an agent first needs it, always with TLS and a certificate for the server's name.
-- The password is asked for each new connection, and must come within 20 seconds.
+- The password is read again for each new connection, before anything is connected.
 - **An account that fails doesn't affect the others.** Standard error says which account, which server and why, once until the
   reason changes, and again when it works. It never has the server's own words, because a server could repeat a password.
 - Stopping `serve` gives a message on its way 10 seconds to get its result.

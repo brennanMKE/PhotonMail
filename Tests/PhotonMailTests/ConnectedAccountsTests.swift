@@ -106,17 +106,19 @@ private struct World {
     }
 
     /// - Parameters:
+    ///   - source: makes another source of passwords for the data folder.
     ///   - prepare: gets the data folder before anything uses it.
     ///   - stopping: called while the server shuts down.
     static func run(
         limit: Int? = 10, actions: String = #""headers", "read", "send""#, passwords: FakePasswords? = nil,
+        source: ((String) -> any PasswordSource)? = nil,
         prepare: (String) async throws -> Void = { try await ReadingServer.makeLedger(in: $0) },
         stopping: (World) async throws -> Void = { _ in }, _ body: (World) async throws -> Void
     ) async throws {
         let folder = try ReadingServer.makeFolder()
         defer { try? FileManager.default.removeItem(atPath: folder) }
         try await prepare(folder)
-        let world = try await World(folder, limit, actions, passwords ?? FakePasswords(Self.passwords.mapValues { .password($0) }))
+        let world = try await World(folder, limit, actions, passwords ?? FakePasswords(Self.passwords.mapValues { .password($0) }), source?(folder))
         let server = Server(listeners: [world.listener], protocols: [HTTP1()], handler: MailServer.MiddlewareHandler(mail: world.mail.mail))
         let all = [world.work, world.home]
         try await withThrowingTaskGroup(of: Void.self) { group in
@@ -144,13 +146,13 @@ private struct World {
         try world.expectNoSecret()
     }
 
-    private init(_ folder: String, _ limit: Int?, _ actions: String, _ passwords: FakePasswords) async throws {
+    private init(_ folder: String, _ limit: Int?, _ actions: String, _ passwords: FakePasswords, _ source: (any PasswordSource)?) async throws {
         let (work, home) = (Servers(), Servers())
         (self.folder, self.work, self.home, self.passwords) = (folder, work, home, passwords)
         (clock, token, listener) = (ManualClock(), AgentToken.random(), InMemoryListener())
         for servers in [work, home] { servers.imap.setFault { [logins = servers.logins] in Self.note($0, logins) } }
         mail = try await ConfiguredMail.connected(
-            Self.configuration(folder, tokens: [("h1", token)], actions: actions, limit: limit), passwords: passwords, clock: clock,
+            Self.configuration(folder, tokens: [("h1", token)], actions: actions, limit: limit), passwords: source ?? passwords, clock: clock,
             now: { testNow }, report: { [reports] in reports.add($0) }
         ) { server in
             FakeConnector {
@@ -288,6 +290,35 @@ private let search = #"{"folder":"INBOX"}"#
         }
     }
 
+    /// The real file, with an invented password. One account has none, then gets one, and then it is for another server.
+    @Test func passwordsFromTheFile() async throws {
+        try await World.run(source: { PasswordFile(dataFolder: $0) }) { (mail: World) async throws in
+            let file = PasswordFile(dataFolder: mail.folder)
+            let accounts = try mail.configuration().accounts
+            let (work, home) = (try #require(accounts.first { $0.name.description == "work" }), try #require(accounts.first { $0.name.description == "home" }))
+            try file.store("hunter2-home", for: home, owner: geteuid())
+            #expect(try await mail.command("list_folders").contains(unavailable))
+            #expect(mail.work.imap.connections == 0 && mail.reports.all.count == 1 && mail.reports.all[0].contains("there is no password for it"))
+            #expect(try await mail.command("list_folders", in: "home").contains("INBOX"))
+            #expect(mail.home.logins.all == [World.login("home", "hunter2-home")])
+
+            // Without a restart.
+            try file.store("hunter2-work", for: work, owner: geteuid())
+            mail.clock.advance(by: .seconds(60))
+            #expect(try await mail.command("list_folders").contains("INBOX"))
+            #expect(mail.work.logins.all == [World.login("work", "hunter2-work")])
+
+            // The connection for sending is a new one, and asks again.
+            let other = MailConfiguration.Account(
+                name: work.name, address: work.address, user: work.user, imap: work.imap, smtp: .init(name: "smtp.example.org", port: 465), limit: work.limit)
+            try file.store("hunter2-other", for: other, owner: geteuid())
+            _ = try await mail.start("submit_message", World.message)
+            await mail.waitForReports(3)
+            #expect(mail.reports.all.last?.contains("its password was stored for another server or user name") == true)
+            #expect(mail.work.smtp.logins == [])
+        }
+    }
+
     // MARK: Accounts that fail
 
     @Test func anAccountThatFailsDoesNotAffectTheOther() async throws {
@@ -357,7 +388,8 @@ private let search = #"{"folder":"INBOX"}"#
     }
 
     @Test(arguments: [
-        (.problem(.missing), "there is no password for it"), (.problem(.accessDenied), "PhotonMail may not read its password"),
+        (.problem(.missing), PasswordProblem.missing.description), (.problem(.storedForOther), PasswordProblem.storedForOther.description),
+        (.problem(.notPrivate), PasswordProblem.notPrivate.description), (.problem(.damaged), PasswordProblem.damaged.description),
         (.problem(.unavailable), "its password can't be read now"), (.password(""), "its password is empty, too long or has a line break"),
         (.password("hunter2\r\nA1 LOGOUT"), "its password is empty, too long or has a line break"),
         (.password(String(repeating: "hunter2", count: 200)), "its password is empty, too long or has a line break"),
@@ -374,8 +406,9 @@ private let search = #"{"folder":"INBOX"}"#
             }
             #expect(try await mail.outcome(id).contains(unavailable))
             #expect(mail.reports.all.count == 1 && mail.reports.all.first?.contains(": \(words). It is tried") == true, "\(mail.reports.all)")
-            #expect(mail.work.logins.all == [] && mail.work.imap.commands == [])
-            #expect(try await mail.command("list_folders", in: "home").contains("INBOX"))
+            #expect(mail.work.logins.all == [] && mail.work.imap.commands == [] && mail.work.imap.connections == 0)
+            let other = try await mail.command("list_folders", in: "home")
+            #expect(other.contains("INBOX"), "\(other) \(mail.reports.all)")
         }
     }
 

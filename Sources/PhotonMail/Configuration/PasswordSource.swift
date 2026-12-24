@@ -1,8 +1,7 @@
 import HTTPCore
 package import MailTransport
 
-/// Where the passwords of the accounts come from. **Nothing implements it yet** except tests: where PhotonMail keeps
-/// passwords is the owner's decision (#0010, #0030).
+/// Where the passwords of the accounts come from: ``PasswordFile``, except in tests.
 ///
 /// Never put a password in an error, a log or a description. The error can't hold one.
 package protocol PasswordSource: Sendable {

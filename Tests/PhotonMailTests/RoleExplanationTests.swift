@@ -158,14 +158,15 @@ private func decides(_ ability: RoleExplanation.Ability, _ role: Role) throws ->
             """))
         #expect(report.text.contains("""
             PhotonMail's own files
-              Belong in the folder "/var/lib/photonmail", such as the audit log and the count of recipients. This check only looks at the folder.
+              Belong in the folder "/var/lib/photonmail", such as the passwords, the audit log and the count of recipients.
+              This check changes nothing there, and never shows a password.
 
             Sending
-              This version of PhotonMail can't send mail yet. These limits hold as soon as one can.
               All accounts together can send to at most 500 recipients in a day. Nothing in the file can change that.
               Every recipient counts, also if the message then can't be sent.
               A day is the last 24 hours, not a date. Time while this machine is off doesn't count, so the limits may last longer.
               A message over a limit is refused. It doesn't wait for a better time, and too many of them stop all sending.
+              This version of PhotonMail has no way to approve a message yet, so only roles that need no approval can send.
               A message that needs your approval waits at most 24 hours for it, and is dropped then.
               After your approval it is sent within 15 minutes, or dropped.
               A restart drops all messages that wait.

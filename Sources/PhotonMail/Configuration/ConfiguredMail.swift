@@ -26,7 +26,7 @@ extension ConfiguredMail {
 ///
 /// With a ``PasswordSource``, ``connected(_:passwords:clock:sending:now:report:connector:)`` connects its accounts. Without one,
 /// ``init(_:)`` connects none: agents see the accounts that they have a role for, and every command says that the
-/// account isn't connected. PhotonMail has no source yet (#0010, #0030).
+/// account isn't connected.
 ///
 /// **Run the server inside ``run(_:)``.**
 package struct ConfiguredMail: Sendable {

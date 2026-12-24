@@ -61,13 +61,15 @@ private final class ServerFolder: Sendable {
     ) throws {
         try FileManager.default.createDirectory(
             atPath: path, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        try FileManager.default.createDirectory(
+            atPath: path + "/files", withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         try write(certificate.certificatePEM, to: "cert.pem", mode: 0o644)
         try write(certificate.keyPEM, to: "key.pem")
         let tokens = tokens ?? """
             {"id": "h2", "sha256": "\(token.hash)"}, {"id": "h1", "sha256": "\(revoked.hash)", "revoked": true}
             """
         try write("""
-            {"version": 1, "groups": {}, "listen": {\(listen)},
+            {"version": 1, "groups": {}, "listen": {\(listen)}, "dataFolder": "\(path)/files",
              "accounts": {"work": {"address": "me@example.com", "user": "me",
                "imap": {"server": "imap.example.com", "port": 993}, "smtp": {"server": "smtp.example.com", "port": 465}}},
              "roles": {"reader": {"account": "work", "actions": ["headers"], "folders": "any", "people": "anyone", "age": {"days": 1}}},
@@ -199,13 +201,12 @@ private final class Reports: Sendable {
 
     @Test func aFolderForItsOwnFilesThatOthersCanEnterIsRefused() async throws {
         let folder = try ServerFolder(try await TestCertificate.named(mailName), listen: Self.address + Self.names + Self.files)
-        let data = folder.path + "/data"
-        let text = try String(contentsOfFile: folder.configuration, encoding: .utf8)
-        try folder.write(text.replacingOccurrences(of: #""version": 1,"#, with: #""version": 1, "dataFolder": "\#(data)","#), to: "c.json")
+        let data = folder.path + "/files"
+        try FileManager.default.removeItem(atPath: data)
         try await Self.expectRefusal(folder, "\"dataFolder\", \"\(data)\": there is no such folder")
         try FileManager.default.createDirectory(atPath: data, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o755])
         try await Self.expectRefusal(folder, "other users have access to the folder")
-        try folder.setMode(0o700, of: "data")
+        try folder.setMode(0o700, of: "files")
         _ = try await ConfiguredServer.prepare(path: folder.configuration)
         #expect(try FileManager.default.contentsOfDirectory(atPath: data) == [])
     }
@@ -270,7 +271,7 @@ private final class Reports: Sendable {
         for output in [child.stdout, child.stderr] {
             #expect(!output.contains("pmail_") && !output.contains(folder.token.hash.description) && !output.contains("PRIVATE KEY"))
         }
-        #expect(child.stdout.contains("no mailbox is connected yet") && child.stdout.contains("certificate valid until "))
+        #expect(child.stdout.contains("each account is connected when an agent first needs it") && child.stdout.contains("certificate valid until "))
     }
     #endif
 

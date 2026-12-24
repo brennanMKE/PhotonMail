@@ -12,8 +12,12 @@ import Musl
 package enum PasswordProblem: Error, Sendable, Hashable, CustomStringConvertible {
     /// None is stored for this account.
     case missing
-    /// It is there, but PhotonMail may not have it.
-    case accessDenied
+    /// It was stored for another server or user name than the account has now.
+    case storedForOther
+    /// Others could read or change it, so it isn't used.
+    case notPrivate
+    /// Where it is stored can't be understood.
+    case damaged
     /// Where it is stored can't be reached now.
     case unavailable
     /// It didn't come in time.
@@ -23,8 +27,12 @@ package enum PasswordProblem: Error, Sendable, Hashable, CustomStringConvertible
 
     package var description: String {
         switch self {
-        case .missing: "there is no password for it"
-        case .accessDenied: "PhotonMail may not read its password"
+        case .missing: "there is no password for it. Store one with photonmail set-password"
+        case .storedForOther:
+            "its password was stored for another server or user name, so it isn't sent there. If the configuration is right, store it again "
+                + "with photonmail set-password"
+        case .notPrivate: "no password is used, because others may have access to the file with the passwords. photonmail check says what is wrong"
+        case .damaged: "the file with the passwords is damaged. photonmail check says what to do"
         case .unavailable: "its password can't be read now"
         case .timedOut: "its password didn't come in time"
         case .unusable: "its password is empty, too long or has a line break"
