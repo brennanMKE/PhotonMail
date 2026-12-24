@@ -1,6 +1,7 @@
 import AuditLog
 import HTTPCore
 import IMAP
+import MailTransport
 import MailCore
 import MailTestSupport
 import Policy

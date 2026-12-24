@@ -1,4 +1,5 @@
 package import IMAP
+package import MailTransport
 package import Policy
 
 /// One message, as agents name it. An agent can make one up, so it proves nothing: the message is

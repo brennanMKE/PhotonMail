@@ -3,6 +3,7 @@ import Foundation
 import HTTPCore
 import HTTPTestSupport
 import IMAP
+import MailTransport
 import MailCore
 import MailTestSupport
 import Policy
