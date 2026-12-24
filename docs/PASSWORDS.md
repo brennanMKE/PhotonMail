@@ -16,6 +16,7 @@ this name in your `PATH`, which an agent may have put there.
   type. If standard input isn't a terminal, it reads the password from there, up to the end.
 - **Never put a password in the command line.** Other programs can see that, and the shell remembers it. PhotonMail has no option for it.
 - It replaces an older password. A running `serve` uses the new one from the next connection on, without a restart.
+  After failed logins that can take up to 15 minutes, because PhotonMail then waits longer each time. A restart ends the wait.
 - `remove-password` also works for an account that isn't in the configuration any more. An open connection goes on until it ends.
 - Only type passwords in a terminal that no agent uses, and only into a `photonmail` that only root can change.
 

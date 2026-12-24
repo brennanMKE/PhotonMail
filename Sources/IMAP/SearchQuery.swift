@@ -36,14 +36,25 @@ package struct SearchQuery: Sendable, Equatable {
     }
 
     package let keys: [Key]
+    /// Only messages at these places in the open folder.
+    let positions: Positions?
     /// Some text in it isn't ASCII.
     let needsUTF8: Bool
 
+    /// Counted from 1, which is the oldest message. Without `last`, up to the newest.
+    struct Positions: Sendable, Equatable {
+        let first: UInt32
+        let last: UInt32?
+    }
+
     /// No keys means every message.
-    package init(_ keys: [Key]) throws(CommandValueError) {
+    package init(_ keys: [Key]) throws(CommandValueError) { try self.init(keys, at: nil) }
+
+    init(_ keys: [Key], at positions: Positions?) throws(CommandValueError) {
         var checker = Checker()
         for key in keys { try checker.check(key, depth: 1) }
         self.keys = keys
+        self.positions = positions
         needsUTF8 = checker.needsUTF8
     }
 

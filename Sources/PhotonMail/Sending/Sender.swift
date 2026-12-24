@@ -40,6 +40,10 @@ package struct SendingSettings: Sendable {
     /// The wait after a failed connection, doubled each time up to the longest.
     package var firstWait = Duration.seconds(10)
     package var longestWait = Duration.seconds(120)
+    /// The same after a refused login, because servers lock accounts that try too often. Each message has only one
+    /// attempt, so this holds back the next ones.
+    package var firstLoginWait = Duration.seconds(60)
+    package var longestLoginWait = Duration.seconds(15 * 60)
     /// How often it looks for messages that expired or may be tried again. Never, if there are none.
     package var checkTime = Duration.seconds(10)
     /// How long a message on its way may take when the server stops. The same as PhotonHTTP's own limit.
@@ -60,10 +64,13 @@ final class Sender<C: Clock>: Sendable where C.Duration == Duration {
         /// Something has changed, or the task was cancelled.
         case changed(Bool)
         case checkTime
-        /// An attempt has ended. Whether the server could be reached.
-        case tried(Policy.AccountName, Bool)
+        /// An attempt has ended.
+        case tried(Policy.AccountName, Finding)
         case outOfTime
     }
+
+    /// What an attempt showed about the server.
+    private enum Finding: Sendable { case works, fails, refusesLogin, nothing }
 
     /// One account's connections. Only the task in ``run()`` touches it.
     private struct Line {
@@ -71,6 +78,8 @@ final class Sender<C: Clock>: Sendable where C.Duration == Duration {
         /// Set while a message is being sent. Finishing it gives up a connection that isn't open yet.
         var giveUp: BoundedAsyncQueue<Void>?
         var failures = 0
+        /// The last failure was a refused login.
+        var isLogin = false
         var notBefore: C.Instant?
     }
 
@@ -141,7 +150,7 @@ final class Sender<C: Clock>: Sendable where C.Duration == Duration {
                 // Cancelled, and so is everything on its way.
                 case .changed(false): isStopping.store(true, ordering: .sequentiallyConsistent)
                 case .checkTime: isChecking = false
-                case .tried(let name, let wasReached): end(name, &lines, wasReached: wasReached)
+                case .tried(let name, let finding): end(name, &lines, finding)
                 case .outOfTime: tasks.cancelAll()
                 case nil: return
                 }
@@ -160,16 +169,20 @@ final class Sender<C: Clock>: Sendable where C.Duration == Duration {
         tasks.addTask { .tried(name, await self.send(message, line.account, over: line.account.connector, unless: giveUp)) }
     }
 
-    private func end(_ name: Policy.AccountName, _ lines: inout [Policy.AccountName: Line], wasReached: Bool) {
-        lines[name]?.giveUp = nil
-        guard !wasReached else {
-            lines[name]?.failures = 0
-            lines[name]?.notBefore = nil
-            return
+    private func end(_ name: Policy.AccountName, _ lines: inout [Policy.AccountName: Line], _ finding: Finding) {
+        guard var line = lines[name] else { return }
+        line.giveUp = nil
+        switch finding {
+        case .nothing: break
+        case .works: (line.failures, line.notBefore) = (0, nil)
+        case .fails, .refusesLogin:
+            let isLogin = finding == .refusesLogin
+            if line.isLogin != isLogin { (line.failures, line.isLogin) = (0, isLogin) }
+            let (first, longest) = isLogin ? (settings.firstLoginWait, settings.longestLoginWait) : (settings.firstWait, settings.longestWait)
+            line.notBefore = clock.now.advanced(by: min(longest, first * (1 << min(line.failures, 16))))
+            line.failures += 1
         }
-        let failures = lines[name]?.failures ?? 0
-        lines[name]?.failures = failures + 1
-        lines[name]?.notBefore = clock.now.advanced(by: min(settings.longestWait, settings.firstWait * (1 << min(failures, 16))))
+        lines[name] = line
     }
 
     // MARK: One attempt
@@ -180,25 +193,33 @@ final class Sender<C: Clock>: Sendable where C.Duration == Duration {
         case unwanted
     }
 
-    /// Returns whether there was a connection. What became of the message comes from the outbox.
+    /// Returns what it showed about the server. What became of the message comes from the outbox.
     private func send<Connector: MailConnector>(
         _ message: Submissions.Ready, _ account: SendingAccount, over connector: Connector, unless giveUp: BoundedAsyncQueue<Void>
-    ) async -> Bool {
+    ) async -> Finding {
         do {
-            guard let (transport, credentials) = await connect(account, connector, unless: giveUp) else { return false }
+            guard let (transport, credentials) = await connect(account, connector, unless: giveUp) else { return .fails }
             return try await MailConnection.run(over: transport, clock: clock) { input, output in
                 // It may have been cancelled meanwhile.
-                guard !hasStopped, desk.submissions.startSending(message.id) else { return true }
+                guard !hasStopped, desk.submissions.startSending(message.id) else { return .nothing }
                 let delivery = MessageDelivery(input: input, output: output, clock: clock, name: account.name, credentials: credentials)
                 // The outbox reports the result, also if it refuses.
                 _ = try? await desk.outbox.send(message.outboxID, through: delivery)
-                delivery.result?.tell(account.report)
-                return true
+                var finding = Finding.nothing
+                delivery.result?.tell { problem in
+                    account.report(problem)
+                    finding = switch problem {
+                    case nil: .works
+                    case .loginRefused: .refusesLogin
+                    default: .fails
+                    }
+                }
+                return finding
             }
         } catch {
             // Not a TLS connection.
             account.report(ConnectionProblem(error))
-            return false
+            return .fails
         }
     }
 

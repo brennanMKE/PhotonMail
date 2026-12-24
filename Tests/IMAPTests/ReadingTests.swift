@@ -69,6 +69,42 @@ import Testing
         #expect(commands.count == 3)
     }
 
+    /// Opens a folder with `count` messages.
+    private static func openLarge(_ count: Int) -> [Step] {
+        [.expectTagged("EXAMINE \"Work\""), .send("* \(count) EXISTS"), .send("* OK [UIDVALIDITY 9] ok"), .reply("OK [READ-ONLY] opened")]
+    }
+
+    /// With gaps between the numbers, one answer for the whole folder would be longer than what is read.
+    @Test func aLargeFolderIsSearchedInParts() async throws {
+        let all = (1...10_000).map { String(4_000_000_000 + $0 * 2) }.joined(separator: ",")
+        let script = Self.openLarge(50_000) + [
+            .expectTagged("UID SEARCH RETURN (COUNT ALL) 40001:* UNSEEN"), .send(#"* ESEARCH (TAG "A3") UID COUNT 10000 ALL "# + all), .reply("OK"),
+        ]
+        let (page, _) = try await Self.run(script, opened: false) { try await $0.search([.unseen], in: Self.work, limit: 2) }
+        #expect(page.uids == [4_000_020_000, 4_000_019_998] && page.hasMore)
+    }
+
+    /// It goes on until it has enough, and a message that is found twice counts once.
+    @Test func searchingInPartsGoesOnToTheFirstMessage() async throws {
+        let script = Self.openLarge(20_001) + [
+            .expectTagged("UID SEARCH RETURN (COUNT ALL) 10002:* UNSEEN UID 1:99"), .send(#"* ESEARCH (TAG "A3") UID COUNT 1 ALL 90"#), .reply("OK"),
+            .expectTagged("UID SEARCH RETURN (COUNT ALL) 2:10001 UNSEEN UID 1:99"), .send(#"* ESEARCH (TAG "A4") UID COUNT 2 ALL 80,90"#), .reply("OK"),
+            .expectTagged("UID SEARCH RETURN (COUNT ALL) 1:1 UNSEEN UID 1:99"), .send(#"* ESEARCH (TAG "A5") UID COUNT 0"#), .reply("OK"),
+        ]
+        let (page, _) = try await Self.run(script, opened: false) { try await $0.search([.unseen], in: Self.work, limit: 2, before: 100) }
+        #expect(page.uids == [90, 80] && !page.hasMore)
+    }
+
+    /// What the server answers for a folder that isn't searched in parts always fits.
+    @Test func theLongestAnswerOfOnePartIsRead() async throws {
+        let all = (1...10_000).map { String(UInt32.max - UInt32($0) * 2) }.joined(separator: ",")
+        for answer in [#"* ESEARCH (TAG "A3") UID COUNT 10000 ALL "# + all, "* SEARCH " + all.replacing(",", with: " ")] {
+            let script = Self.openLarge(10_000) + [.expectTagged("UID SEARCH RETURN (COUNT ALL) UNSEEN"), .send(answer), .reply("OK")]
+            let (page, _) = try await Self.run(script, opened: false) { try await $0.search([.unseen], in: Self.work, limit: 1) }
+            #expect(page.uids == [.max - 2])
+        }
+    }
+
     @Test func aMissingFolderIsNotFound() async throws {
         _ = try await Self.run([.expectTagged("EXAMINE \"Work\""), .reply("NO [NONEXISTENT] no")], opened: false) { client in
             await #expect(throws: ReadingError.notFound) { _ = try await client.search([], in: Self.work, limit: 3) }

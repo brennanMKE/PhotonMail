@@ -90,6 +90,23 @@ extension Mailbox {
     }
 }
 
+/// Allows a number of connections in any period.
+struct StartLimit<Instant: InstantProtocol>: Sendable {
+    let limit: Int
+    let period: Instant.Duration
+    private var starts: [Instant] = []
+
+    init(limit: Int, period: Instant.Duration) { (self.limit, self.period) = (limit, period) }
+
+    /// `nil` if one may start now, which counts it, or when to ask again.
+    mutating func start(at now: Instant) -> Instant? {
+        starts.removeAll { [period] in $0.advanced(by: period) <= now }
+        if starts.count >= limit { return starts[0].advanced(by: period) }
+        starts.append(now)
+        return nil
+    }
+}
+
 /// Holds back the connections for watching of one account, so that neither a wrong password nor an agent that
 /// comes and goes leads to many logins.
 final class WatchGate<Instant: InstantProtocol>: Sendable where Instant.Duration == Duration {
@@ -98,7 +115,7 @@ final class WatchGate<Instant: InstantProtocol>: Sendable where Instant.Duration
     static var period: Duration { .seconds(5 * 60) }
 
     private struct State {
-        var starts: [Instant] = []
+        var starts = StartLimit<Instant>(limit: limit, period: period)
         var refusals = 0
         var refusedAt: Instant?
         var closedUntil: Instant?
@@ -110,9 +127,7 @@ final class WatchGate<Instant: InstantProtocol>: Sendable where Instant.Duration
     func start(at now: Instant, _ settings: WatchSettings) -> Instant? {
         state.withLock { state in
             if let instant = state.closedUntil, now < instant { return instant }
-            state.starts.removeAll { $0.advanced(by: Self.period) <= now }
-            if state.starts.count >= Self.limit { return state.starts[0].advanced(by: Self.period) }
-            state.starts.append(now)
+            if let instant = state.starts.start(at: now) { return instant }
             // Only one tries whether the login works again.
             if state.refusals > 0 { state.closedUntil = now.advanced(by: settings.firstLoginWait) }
             return nil

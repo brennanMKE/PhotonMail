@@ -74,6 +74,7 @@ package struct CommandEncoder: Sendable, Equatable {
             if hasExtendedSearch { output.add(" RETURN (COUNT ALL)") }
             // Not allowed once UTF-8 is enabled (RFC 6855 section 3).
             if query.needsUTF8, !isUTF8 { output.add(" CHARSET UTF-8") }
+            if let positions = query.positions { output.add(" \(positions.first):\(positions.last.map { String($0) } ?? "*")") }
             if query.keys.isEmpty { output.add(" ALL") }
             for key in query.keys {
                 output.add(" ")

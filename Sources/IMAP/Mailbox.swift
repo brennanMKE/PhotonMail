@@ -77,10 +77,16 @@ package final class Mailbox<Connector: MailConnector, C: Clock>: Sendable where 
         case idle
     }
 
+    /// Most connections for commands that are opened in ``connectionPeriod``. Each needs a login, and a request that is
+    /// given up or a broken answer ends one. Servers lock accounts that log in too often.
+    static var connectionLimit: Int { 30 }
+    static var connectionPeriod: Duration { .seconds(5 * 60) }
+
     /// What happened to the last connections. Used only by ``run()``.
     private struct Failures {
         var count = 0
         var isLogin = false
+        var starts = StartLimit<C.Instant>(limit: connectionLimit, period: connectionPeriod)
     }
 
     private let connector: Connector
@@ -191,6 +197,10 @@ package final class Mailbox<Connector: MailConnector, C: Clock>: Sendable where 
 
     /// Returns a job that has to be repeated, because the connection broke during it.
     private func connectAndServe(_ first: Job, _ failures: inout Failures) async -> Job? {
+        if let instant = failures.starts.start(at: clock.now) {
+            first.fail(MailboxError.waiting(clock.now.duration(to: instant)))
+            return nil
+        }
         // Every job must get exactly one answer. This one has none yet.
         var current: Job? = first
         var loginText: String?
@@ -205,7 +215,7 @@ package final class Mailbox<Connector: MailConnector, C: Clock>: Sendable where 
                     loginText = login.serverText
                     throw MailboxError.loginFailed(serverText: login.serverText)
                 }
-                failures = Failures()
+                failures.count = 0
                 report(nil)
                 while let job = current {
                     current = nil
@@ -222,7 +232,8 @@ package final class Mailbox<Connector: MailConnector, C: Clock>: Sendable where 
                 return nil
             }
         } catch {
-            failures = Failures(count: (failures.isLogin == (loginText != nil) ? failures.count : 0) + 1, isLogin: loginText != nil)
+            failures.count = (failures.isLogin == (loginText != nil) ? failures.count : 0) + 1
+            failures.isLogin = loginText != nil
             let reason: MailboxError = Task.isCancelled ? .closed : loginText.map { .loginFailed(serverText: $0) } ?? .cannotConnect
             // One that ends because PhotonMail stops isn't a problem.
             if !Task.isCancelled { report(Self.problem(error)) }
