@@ -313,9 +313,9 @@ Milestones and their goals are defined in `docs/PLAN.md` section 9. Work them in
 | M0 | Foundations | #0001–#0015, #0024 | `scripts/check.sh` passes from a clean clone, a test drives a scripted server over the in-memory transport, the middleware runs in a PhotonHTTP server and refuses requests from outside, and the efficiency measures exist |
 | M1 | Messages | #0016–#0023 | Malformed fixtures never crash or exceed limits |
 | M2 | IMAP, read-only | #0026–#0030 | A test proves no command that changes the mailbox can be sent |
-| M3 | Roles and agents | #0025, #0031–#0035, #0037; people and their mailboxes not filed | Every action is tested both granted and refused |
-| M4 | Organize and draft | #0039, #0041 | Tests pass for label, move, Trash and saved drafts |
-| M5 | Send | #0036, #0038; the rest not filed | No abuse, crash, full-disk or clock test exceeds the send limits |
+| M3 | Roles and agents | #0025, #0031–#0035, #0037, #0044; people and their mailboxes not filed | Every action is tested both granted and refused |
+| M4 | Organize and draft | #0039, #0041, #0043 | Tests pass for label, move, Trash and saved drafts |
+| M5 | Send | #0036, #0038, #0042; the rest not filed | No abuse, crash, full-disk or clock test exceeds the send limits |
 | M6 | Release | not filed | Linux, packages, service files and install guide are ready |
 
 To list one milestone's issues:
