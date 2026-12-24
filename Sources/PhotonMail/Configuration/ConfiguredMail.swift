@@ -21,7 +21,7 @@ package struct ConfiguredMail: Sendable {
         package var description: String {
             var parts: [String] = []
             for (words, names) in [("revoked", revoked), ("new", added)] where !names.isEmpty {
-                parts.append("\(words) \(names.count == 1 ? "token" : "tokens"): \(ConfiguredMail.list(names))")
+                parts.append("\(words) \(ConfiguredMail.tokens(names))")
             }
             if !agents.isEmpty { parts.append("other roles for \(ConfiguredMail.list(agents))") }
             if parts.isEmpty { parts.append("no token or role is different") }
@@ -30,8 +30,8 @@ package struct ConfiguredMail: Sendable {
         }
     }
 
-    /// Why ``apply(_:)`` changed nothing.
-    package enum Refusal: Error, Equatable, CustomStringConvertible {
+    /// Why ``apply(_:)`` did no more than revoke tokens.
+    package enum Reason: Equatable, Sendable, CustomStringConvertible {
         /// The keys of what can't change while PhotonMail runs.
         case needsRestart([String])
         case token(TokenRegistry.Problem)
@@ -52,6 +52,32 @@ package struct ConfiguredMail: Sendable {
         }
     }
 
+    /// ``apply(_:)`` couldn't use the configuration. Only what it takes away counts: its missing tokens are
+    /// revoked, and everything else is as before.
+    package struct Refusal: Error, Equatable, CustomStringConvertible {
+        package let reason: Reason
+        /// IDs. These tokens don't work any more.
+        package let revoked: [String]
+        /// IDs of tokens in the configuration that don't work, because they are new or were revoked before.
+        package let unusedTokens: [String]
+        /// The names of agents that would have other roles, but don't.
+        package let unchangedAgents: [String]
+        /// No token works, so nobody can connect.
+        package let isClosed: Bool
+
+        package var description: String {
+            var text = revoked.isEmpty
+                ? "no token had to be revoked" : "revoked \(ConfiguredMail.tokens(revoked))"
+            if isClosed { text += "; no token works now, so nobody can connect" }
+            text += ". Nothing else was applied"
+            var parts: [String] = []
+            if !unusedTokens.isEmpty { parts.append("the \(unusedTokens.count == 1 ? "token" : "tokens") \(ConfiguredMail.list(unusedTokens))") }
+            if !unchangedAgents.isEmpty { parts.append("other roles for \(ConfiguredMail.list(unchangedAgents))") }
+            if !parts.isEmpty { text += ", also not \(parts.joined(separator: " and "))" }
+            return text + ": \(reason)"
+        }
+    }
+
     /// The roles of each agent, at most one for each account.
     private final class Roles: Sendable {
         private let agents: Mutex<[AgentID: [Role]]>
@@ -68,6 +94,7 @@ package struct ConfiguredMail: Sendable {
 
     package let mail: PhotonMail
     private let service: MailService<UnconnectedWorker, ContinuousClock>
+    private let tokens: TokenRegistry
     private let roles: Roles
     /// These never change.
     private let listening: MailConfiguration.Listening?
@@ -88,27 +115,44 @@ package struct ConfiguredMail: Sendable {
         settings.access.allowsRemoteConnections = configuration.listening?.isLoopback == false
         settings.access.hostNames = configuration.listening?.names ?? []
         mail = try PhotonMail(configuration: settings, service: service)
+        self.tokens = tokens
         self.roles = roles
         listening = configuration.listening
         accounts = configuration.accounts
     }
 
-    /// Uses the tokens and roles of `new` from now on, or throws and changes nothing. Only one task may
-    /// call it.
+    /// Uses the tokens and roles of `new` from now on. Only one task may call it.
+    ///
+    /// If something in `new` can't be used, it throws, and does one thing all the same: every token that isn't
+    /// valid in `new` is revoked. That can only take access away, so it needs nothing else from `new`, and
+    /// a token that leaked must not wait. New tokens and other roles could give access, so they count only
+    /// together with everything else.
     ///
     /// Tokens that aren't in `new` any more are revoked, then roles change, then new tokens are accepted.
     /// What agents can connect to stays as it is, so what was checked at the start for other machines
     /// still holds: TLS and names. A token was needed too, but without any, nobody gets in.
     package func apply(_ new: MailConfiguration) throws(Refusal) -> Change {
-        let keys = keysThatNeedARestart(new)
-        guard keys.isEmpty else { throw .needsRestart(keys) }
-
         let (old, newRoles) = (roles.all, Self.roles(in: new))
-        let tokens = new.agents.flatMap(\.tokens)
-        let change: TokenRegistry.Change
-        do { change = try service.replaceTokens(with: tokens) { roles.all = newRoles } } catch { throw .token(error) }
         let agents = Set(old.keys).union(newRoles.keys).filter { !Self.areSame(old[$0] ?? [], newRoles[$0] ?? []) }
-        return Change(added: change.added, revoked: change.revoked, agents: agents.map(\.name).sorted(), isClosed: tokens.isEmpty)
+            .map(\.name).sorted()
+        let stored = new.agents.flatMap(\.tokens)
+
+        let reason: Reason
+        let keys = keysThatNeedARestart(new)
+        if keys.isEmpty {
+            do throws(TokenRegistry.Problem) {
+                let change = try service.replaceTokens(with: stored) { roles.all = newRoles }
+                return Change(added: change.added, revoked: change.revoked, agents: agents, isClosed: tokens.isClosed)
+            } catch {
+                reason = .token(error)
+            }
+        } else {
+            reason = .needsRestart(keys)
+        }
+        let revoked = service.revokeTokens(except: stored)
+        throw Refusal(
+            reason: reason, revoked: revoked, unusedTokens: stored.map(\.agent).filter { !tokens.isValid($0) }.map(\.tokenID),
+            unchangedAgents: agents, isClosed: tokens.isClosed)
     }
 
     private static func roles(in configuration: MailConfiguration) -> [AgentID: [Role]] {
@@ -136,6 +180,8 @@ package struct ConfiguredMail: Sendable {
         if !changed.isEmpty { keys.append("accounts (\(Self.list(changed.map(\.description))))") }
         return keys
     }
+
+    private static func tokens(_ ids: [String]) -> String { "\(ids.count == 1 ? "token" : "tokens"): \(list(ids))" }
 
     /// Names from the file, in quotes.
     private static func list(_ names: [String]) -> String {

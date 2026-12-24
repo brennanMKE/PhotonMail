@@ -366,7 +366,7 @@ private final class Reports: Sendable {
             try folder.write(original.replacingOccurrences(of: old, with: new), to: "c.json")
         }
 
-        /// The file isn't used: that is reported once, and the token works on.
+        /// The file has a mistake or isn't safe: that is reported once, and the token works on.
         func expectNoChange(_ message: String, sourceLocation: SourceLocation = #_sourceLocation) async throws {
             let reported = await look()
             #expect(reported.count == 1 && reported.first?.contains(message) == true, "\(reported)", sourceLocation: sourceLocation)
@@ -414,18 +414,23 @@ private final class Reports: Sendable {
             #expect(try await server.status(new) == "200")
             #expect(await server.look() == [])
 
-            // The old file again.
+            // The old file again. The old token can't come back, and the new one isn't in it.
             try server.folder.write(server.original, to: "c.json")
             let reported = await server.look()
             #expect(reported.count == 1 && reported.first?.contains(#"the token "h2" was revoked or taken out since PhotonMail started"#) == true, "\(reported)")
             #expect(await server.look() == [])
-            #expect(try await server.status(server.folder.token) == "401")
-            #expect(try await server.status(new) == "200")
+            #expect(reported.first?.contains(#"revoked token: "h3"; no token works now, so nobody can connect. Nothing else was applied"#) == true)
+            for token in [server.folder.token, new] { #expect(try await server.status(token) == "401") }
 
-            // The last token.
+            // Without a token that works, and then with one again.
             try server.write(replacing: entry, with: entry.dropLast() + #", "revoked": true}"#)
-            #expect(await server.look() == [#"the changed configuration is in use: revoked token: "h3"; no token works now, so nobody can connect"#])
-            #expect(try await server.status(new) == "401")
+            #expect(await server.look() == [
+                "the changed configuration is in use: no token or role is different; no token works now, so nobody can connect",
+            ])
+            let next = AgentToken.random()
+            try server.write(replacing: entry, with: #"{"id": "h4", "sha256": "\#(next.hash)"}"#)
+            #expect(await server.look() == [#"the changed configuration is in use: new token: "h4""#])
+            #expect(try await server.status(next) == "200")
         }
     }
 
@@ -445,20 +450,46 @@ private final class Reports: Sendable {
             try await server.expectNoChange("line ")
             try server.write(replacing: #""address": "127.0.0.1""#, with: #""address": "0.0.0.0""#)
             try await server.expectNoChange("\"names\" is needed")
-            try server.write(replacing: #""port": 0"#, with: #""port": 8443"#)
-            try await server.expectNoChange("these changes need a restart: listen.port")
 
             try server.folder.write(withoutToken, to: "c.json", mode: 0o620)
             try await server.expectNoChange("other users may write to the file")
             try FileManager.default.removeItem(atPath: server.folder.configuration)
             try await server.expectNoChange("can't open it")
             // Back again: nothing to say, and the next change counts.
-            try server.write(replacing: #""port": 0"#, with: #""port": 8443"#)
+            try server.write(replacing: #""address": "127.0.0.1""#, with: #""address": "0.0.0.0""#)
             #expect(await server.look() == [])
             try server.folder.write(server.original, to: "c.json")
             #expect(await server.look() == ["the changed configuration is in use: no token or role is different"])
             try server.folder.write(server.original.replacingOccurrences(of: #""id": "h2""#, with: #""id": "h2", "revoked": true"#), to: "c.json")
             #expect(await server.look().count == 1)
+            #expect(try await server.status(server.folder.token) == "401")
+        }
+    }
+
+    /// With a mistake in the same file, the token works on. With a change that needs a restart, it doesn't.
+    @Test func aRevokedTokenStopsAlsoIfARestartIsNeeded() async throws {
+        try await Self.run { server in
+            let new = AgentToken.random()
+            let entry = #"{"id": "h2", "sha256": "\#(server.folder.token.hash)"}"#
+            let tokens = entry.dropLast() + #", "revoked": true}, {"id": "h3", "sha256": "\#(new.hash)"}"#
+            let good = server.original.replacingOccurrences(of: entry, with: tokens)
+            try server.folder.write(good.replacingOccurrences(of: #""port": 0"#, with: #""port": "hunter2""#), to: "c.json")
+            try await server.expectNoChange("listen.port: must be a number")
+
+            try server.folder.write(good.replacingOccurrences(of: #""port": 0"#, with: #""port": 8443"#), to: "c.json")
+            let reported = await server.look()
+            #expect(reported.count == 1)
+            let report = try #require(reported.first)
+            #expect(report.hasPrefix("the changed configuration \"") && report.hasSuffix(
+                #"c.json" can't be used as a whole: revoked token: "h2"; no token works now, so nobody can connect. "#
+                    + #"Nothing else was applied, also not the token "h3": these changes need a restart: listen.port"#), "\(report)")
+            for secret in ["pmail_", server.folder.token.hash.description, new.hash.description] { #expect(!report.contains(secret)) }
+            #expect(await server.look() == [])
+            for token in [server.folder.token, new] { #expect(try await server.status(token) == "401") }
+
+            try server.folder.write(good, to: "c.json")
+            #expect(await server.look() == [#"the changed configuration is in use: new token: "h3""#])
+            #expect(try await server.status(new) == "200")
             #expect(try await server.status(server.folder.token) == "401")
         }
     }

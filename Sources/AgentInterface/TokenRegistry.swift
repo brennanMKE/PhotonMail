@@ -111,6 +111,31 @@ package final class TokenRegistry: Sendable {
         return change
     }
 
+    /// Revokes every token that isn't one of `tokens`, and accepts no new one. So it can only take access away.
+    /// Returns the IDs of the revoked ones.
+    ///
+    /// It is for a list that ``replace(with:beforeNew:)`` can't take. A token that is there for the same
+    /// agent with another ID stays valid under its old one: nobody took it away.
+    ///
+    /// This alone doesn't end open streams. `MailService.revokeTokens` does both.
+    package func revokeAll(except tokens: [StoredToken]) -> [String] {
+        var agents: [TokenHash: AgentID] = [:]
+        for token in tokens { agents[token.hash] = token.agent.id }
+        return entries.withLock { entries in
+            var revoked: [String] = []
+            for index in entries.indices where entries[index].state != .revoked {
+                let token = entries[index].token
+                if agents[token.hash] == token.agent.id { continue }
+                entries[index].state = .revoked
+                revoked.append(token.agent.tokenID)
+            }
+            return revoked
+        }
+    }
+
+    /// No token is valid, so nobody gets in.
+    package var isClosed: Bool { !entries.withLock { $0 }.contains(where: \.isValid) }
+
     /// Whether the token that `agent` came with is still valid.
     package func isValid(_ agent: Agent) -> Bool {
         entries.withLock { $0 }.contains { $0.token.agent == agent && $0.isValid }

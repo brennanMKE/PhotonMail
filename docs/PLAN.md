@@ -186,7 +186,9 @@ Rules:
   (401), then the path. Each refusal is the same for every path, so it doesn't tell what exists.
 - Revoking a token refuses its new requests and waiting commands, and ends its open streams. A change
   that is already running is finished.
-- **A changed configuration is used without a restart** (#0044), as a whole or not at all: tokens and roles only. Old tokens
+- **A changed configuration is used without a restart** (#0044, #0046): tokens and roles only. New tokens and changed roles
+  count only if the whole file can be used. Revoking only takes access away, so it counts at once in every file without
+  a mistake, also if the rest needs a restart. Old tokens
   are refused first, then roles change, then new tokens are accepted. Whoever needs both looks up the role first and then
   asks whether the token is valid, so a revoked token never gets what a new role allows. A revoked token can't come
   back until a restart. If no token is left, nobody gets in.

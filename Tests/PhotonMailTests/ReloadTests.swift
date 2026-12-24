@@ -87,6 +87,15 @@ private struct Running {
         return try mail.apply(draft.configuration())
     }
 
+    /// Why the change can't be used as a whole, and what it did all the same.
+    func refusal(_ change: (inout Draft) -> Void, sourceLocation: SourceLocation = #_sourceLocation) throws -> ConfiguredMail.Refusal {
+        try #require(throws: ConfiguredMail.Refusal.self, sourceLocation: sourceLocation) { try apply(change) }
+    }
+
+    func expectRefused(_ tokens: AgentToken..., sourceLocation: SourceLocation = #_sourceLocation) async throws {
+        for token in tokens { TokenTests.expectRefusal(try await request("GET /mail/accounts", token), sourceLocation: sourceLocation) }
+    }
+
     func send(_ request: String, _ token: AgentToken, _ headers: [String] = [], body: String? = nil) async throws -> TestClient {
         let parts = request.split(separator: " ")
         let client = await TestClient(listener)
@@ -139,12 +148,12 @@ private let json = "Content-Type: application/json"
                 (.revoked("h1"), [("h1", mail.one.hash, false)]), (.sameToken("h3"), [("h3", mail.one.hash, false)]),
                 (.idInUse("h1"), [("h1", AgentToken.random().hash, false)]),
             ] as [(TokenRegistry.Problem, [(id: String, hash: TokenHash, isRevoked: Bool)])] {
-                #expect(throws: ConfiguredMail.Refusal.token(refusal)) {
-                    try mail.apply { draft in
-                        draft.agents[0].tokens = tokens + [("new", new.hash, false)]
-                        draft.agents[1].roles = ["private"]
-                    }
+                let result = try mail.refusal { draft in
+                    draft.agents[0].tokens = tokens + [("h2", mail.two.hash, false), ("new", new.hash, false)]
+                    draft.agents[1].roles = ["private"]
                 }
+                #expect(result == .init(
+                    reason: .token(refusal), revoked: [], unusedTokens: [tokens[0].id, "new"], unchangedAgents: ["other"], isClosed: false))
                 for token in [mail.one, new] { #expect(try await mail.request("GET /mail/status", token).hasPrefix("HTTP/1.1 401 ")) }
                 for token in [mail.two, mail.other] { #expect(try await mail.accounts(token) == onlyWork) }
             }
@@ -252,7 +261,7 @@ private let json = "Content-Type: application/json"
         }
     }
 
-    @Test func whatNeedsARestartIsNamedAndNothingIsApplied() async throws {
+    @Test func whatNeedsARestartIsNamedAndNothingElseIsApplied() async throws {
         try await Running.run { mail in
             for (keys, change) in [
                 (["listen.address"], { $0.address = "127.0.0.1" }), (["listen.address"], { $0.address = "0.0.0.0" }),
@@ -262,15 +271,18 @@ private let json = "Content-Type: application/json"
                 ([#"accounts ("third")"#], { $0.accounts.append("third") }),
                 (["listen.port", "listen.names", #"accounts ("work")"#], { ($0.port, $0.names, $0.workUser) = (1, ["x.example.com"], "you") }),
             ] as [([String], (inout Draft) -> Void)] {
-                #expect(throws: ConfiguredMail.Refusal.needsRestart(keys)) {
-                    try mail.apply { draft in
-                        change(&draft)
-                        draft.agents[0].tokens.removeFirst()
-                    }
+                let new = AgentToken.random()
+                let refusal = try mail.refusal { draft in
+                    change(&draft)
+                    draft.agents[0].tokens.append(("h3", new.hash, false))
+                    draft.agents[1].roles = []
                 }
-                #expect(try await mail.accounts(mail.one) == onlyWork, "\(keys)")
+                #expect(refusal == .init(
+                    reason: .needsRestart(keys), revoked: [], unusedTokens: ["h3"], unchangedAgents: ["other"], isClosed: false))
+                try await mail.expectRefused(new)
+                for token in [mail.one, mail.two, mail.other] { #expect(try await mail.accounts(token) == onlyWork, "\(keys)") }
             }
-            #expect("\(ConfiguredMail.Refusal.needsRestart(["a", "b"]))" == "these changes need a restart: a, b")
+            #expect("\(ConfiguredMail.Reason.needsRestart(["a", "b"]))" == "these changes need a restart: a, b")
             // The order means nothing.
             let change = try mail.apply { draft in
                 draft.accounts.reverse()
@@ -278,6 +290,74 @@ private let json = "Content-Type: application/json"
                 draft.agents.reverse()
             }
             #expect(change == .init(added: [], revoked: [], agents: [], isClosed: false) && "\(change)" == "no token or role is different")
+        }
+    }
+
+    /// What only takes access away doesn't wait for a restart. What gives it does.
+    @Test(arguments: [true, false]) func revokedTokensStopAlsoIfARestartIsNeeded(isListed: Bool) async throws {
+        try await Running.run { mail in
+            let (events, kept, others) = (try await mail.openEvents(mail.one), try await mail.openEvents(mail.two), try await mail.openEvents(mail.other))
+            let (new, third) = (AgentToken.random(), AgentToken.random())
+            func change(_ draft: inout Draft) {
+                if isListed { draft.agents[0].tokens[0].isRevoked = true } else { draft.agents[0].tokens.removeFirst() }
+                draft.agents[0].tokens.append(("h3", new.hash, false))
+                draft.agents[0].roles = ["work", "private"]
+                draft.agents.append(("third", ["private"], [("t1", third.hash, false)]))
+            }
+            let refusal = try mail.refusal { draft in
+                change(&draft)
+                draft.port = 1
+            }
+            #expect(refusal == .init(
+                reason: .needsRestart(["listen.port"]), revoked: ["h1"], unusedTokens: ["h3", "t1"], unchangedAgents: ["helper", "third"],
+                isClosed: false))
+            #expect("\(refusal)" == #"revoked token: "h1". Nothing else was applied, also not the tokens "h3", "t1" and other roles for "helper", "third": "#
+                + "these changes need a restart: listen.port")
+            #expect(try await events.read { $0.hasSuffix("0\r\n\r\n") }.contains(#"{"reason":"token_refused"}"#))
+            try await mail.expectRefused(mail.one, new, third)
+            for (client, token) in [(kept, mail.two), (others, mail.other)] {
+                #expect(try await mail.accounts(token) == onlyWork)
+                _ = try await mail.send("POST /mail/accounts/work/commands/list_folders", token, [json, "Connection: close"], body: "{}").read()
+                _ = try await client.read { $0.contains("event: finished") }
+            }
+
+            // The same without what needs a restart: all of it counts now.
+            #expect(try mail.apply(change) == .init(added: ["h3", "t1"], revoked: [], agents: ["helper", "third"], isClosed: false))
+            for token in [mail.two, new] { #expect(try await mail.accounts(token) == #"{"accounts":[{"name":"work"},{"name":"private"}]}"#) }
+            #expect(try await mail.accounts(third) == onlyPrivate)
+            try await mail.expectRefused(mail.one)
+        }
+    }
+
+    @Test func revokedTokensStopAlsoIfTheTokensCannotBeUsed() async throws {
+        try await Running.run { mail in
+            _ = try mail.apply { $0.agents[0].tokens.removeFirst() }
+            let events = try await mail.openEvents(mail.two)
+            // The first token comes back, and the second one goes.
+            let new = AgentToken.random()
+            let refusal = try mail.refusal { draft in
+                draft.agents[0].tokens = [("h1", mail.one.hash, false), ("h3", new.hash, false)]
+                draft.agents[1].roles = ["private"]
+            }
+            #expect(refusal == .init(
+                reason: .token(.revoked("h1")), revoked: ["h2"], unusedTokens: ["h1", "h3"], unchangedAgents: ["other"], isClosed: false))
+            _ = try await events.read { $0.hasSuffix("0\r\n\r\n") }
+            try await mail.expectRefused(mail.one, mail.two, new)
+            #expect(try await mail.accounts(mail.other) == onlyWork)
+
+            // The last one that works.
+            let last = try mail.refusal { draft in
+                draft.agents[0].tokens = [("h1", mail.one.hash, false)]
+                draft.agents[1].tokens = []
+            }
+            #expect(last.isClosed && last.revoked == ["o1"])
+            #expect("\(last)".hasPrefix(
+                #"revoked token: "o1"; no token works now, so nobody can connect. Nothing else was applied, also not the token "h1": the token "h1" was revoked"#))
+            try await mail.expectRefused(mail.one, mail.two, mail.other)
+
+            let change = try mail.apply { $0.agents = [("helper", ["private"], [("h3", new.hash, false)])] }
+            #expect(change == .init(added: ["h3"], revoked: [], agents: ["helper", "other"], isClosed: false))
+            #expect(try await mail.accounts(new) == onlyPrivate)
         }
     }
 

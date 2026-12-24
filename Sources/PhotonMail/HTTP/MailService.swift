@@ -59,6 +59,14 @@ where C.Duration == Duration, Worker.Command == ReadingCommand, Worker.Reply == 
         return change
     }
 
+    /// Revokes each token that isn't one of `tokens`, as by ``revoke(_:)``, and changes nothing else. Returns
+    /// their IDs. See ``TokenRegistry/revokeAll(except:)``.
+    package func revokeTokens(except tokens: [StoredToken]) -> [String] {
+        let revoked = self.tokens.revokeAll(except: tokens)
+        handOff.recheckStreams()
+        return revoked
+    }
+
     // MARK: The component
 
     /// Returns when the mail system has ended: after draining, on cancellation, or on a failure.

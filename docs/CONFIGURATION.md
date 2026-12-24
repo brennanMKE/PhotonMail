@@ -122,7 +122,7 @@ others can see it.
 - **`id`** is your name for the token. An ID and a token can each be in the file only once, in all agents together.
 - **Replacing one:** add the new token, give it to the agent, then revoke the old one.
 - **Revoking one:** write `"revoked": true`. A running `serve` refuses it about 5 seconds later. **Read what `serve` writes
-  to standard error:** if anything in the file is wrong, the token still works. Leave the entry there, so that its ID
+  to standard error:** if the file has a mistake, the token still works. Leave the entry there, so that its ID
   isn't used again. Taking out a token or its agent has the same effect.
 - `serve --config` never prints a token.
 
@@ -131,14 +131,17 @@ others can see it.
 `serve` looks at the file every 5 seconds, and uses changed tokens, agents, roles and groups without a restart. It says on
 standard error what it did.
 
-- **All or nothing.** If the file has an error, can't be read safely, or changes something that needs a restart, nothing in
-  it is applied. The old tokens and roles stay in use, **also a token that the file revokes.** The reason is written once
-  for each change of the file.
-- **A restart is needed** for changes to `listen` and `accounts`. To revoke a token quickly, change only that.
+- **A file with an error changes nothing,** nor one that can't be read safely, because what it means isn't certain. The
+  old tokens and roles stay in use, **also a token that the file revokes.**
+- **A restart is needed** for changes to `listen` and `accounts`. If a file has any, its new tokens and changed roles aren't
+  used. **But every token that isn't valid in it is revoked at once,** because that only takes access away. The same
+  holds if its tokens can't be used, for example because one was revoked before. The next good file is used in full.
+- **Putting an old file back** therefore revokes the tokens that were added since, and doesn't bring the revoked ones back.
+- What was revoked, what wasn't used, and why, is written once for each change of the file.
 - **A revoked token** is refused from then on. Its open streams end, and its commands that haven't started aren't done.
   A change of the mailbox that is already running is finished. A request whose body is still arriving gets 401.
-- **It can't come back** until a restart, not even with another ID or for another agent. A file that tries is refused as a
-  whole. So is a file that uses an old ID for a new token.
+- **It can't come back** until a restart, not even with another ID or for another agent. Of a file that
+  tries, only what it revokes counts. The same goes for a file that uses an old ID for a new token.
 - **Roles:** old tokens stop first, then roles change, then new tokens work. If an agent has no role for an account any more,
   its streams there end. A command that is already running goes on with the old role. Results that an agent has already
   can be fetched for up to 15 minutes, as long as it has some role for the account.

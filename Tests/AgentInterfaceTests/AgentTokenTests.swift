@@ -187,6 +187,34 @@ extension TokenRegistry {
         #expect(accepted() == [false, false, false, false])
     }
 
+    /// Only takes access away, whatever is in the list.
+    @Test func revokingAllButTheListedTokens() throws {
+        let registry = TokenRegistry()
+        let agents = (1...6).map { agent("agent \($0)", "\($0)") }
+        let tokens = agents.map { _ in AgentToken.random() }
+        let stored = zip(agents, tokens).map { StoredToken(agent: $0, hash: $1.hash) }
+        _ = try registry.replace(with: stored)
+        #expect(registry.revoke("6"))
+        let (new, changed) = (AgentToken.random(), AgentToken.random())
+        let list = [
+            stored[0], StoredToken(agent: agent("new", "n"), hash: new.hash),
+            // Another token with the ID, the token for another agent, and the token with another ID.
+            StoredToken(agent: agents[1], hash: changed.hash), StoredToken(agent: agent("other", "3"), hash: tokens[2].hash),
+            StoredToken(agent: agent("agent 4", "x"), hash: tokens[3].hash), stored[5],
+        ]
+        #expect(registry.revokeAll(except: list) == ["2", "3", "5"])
+        #expect(registry.revokeAll(except: list) == [])
+        #expect(tokens.map { registry.agent(for: $0) } == [agents[0], nil, nil, agents[3], nil, nil])
+        for token in [new, changed] { #expect(registry.agent(for: token) == nil) }
+        #expect(!registry.isClosed)
+
+        // They can't come back, and the new one is still unknown, so it can.
+        #expect(throws: TokenRegistry.Problem.revoked("5")) { try registry.replace(with: [stored[0], stored[4]]) }
+        #expect(try registry.replace(with: [stored[0], stored[3], list[1]]) == .init(added: ["n"], revoked: []))
+        #expect(registry.agent(for: new) == agent("new", "n"))
+        #expect(registry.revokeAll(except: []) == ["1", "4", "n"] && registry.isClosed)
+    }
+
     /// Revoked tokens keep their places, or their IDs could be used again.
     @Test func replacingHoldsToTheLimit() throws {
         let registry = TokenRegistry()

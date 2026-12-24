@@ -145,18 +145,29 @@ import Testing
         }
     }
 
-    @Test func revokingEndsStreamsAndRefusesWaitingCommands() async throws {
+    /// One token by its ID, and all that aren't in a list.
+    @Test(arguments: [false, true]) func revokingEndsStreamsAndRefusesWaitingCommands(byList: Bool) async throws {
         try await MailServer.run { mail in
-            let other = try mail.issueToken(to: "other", id: "o1")
+            let otherToken = AgentToken.random()
+            let other = "Authorization: Bearer \(otherToken.reveal())"
+            let otherStored = StoredToken(agent: Agent(id: AgentID("other"), tokenID: "o1"), hash: otherToken.hash)
+            try mail.tokens.add(otherStored)
             let theirs = try await mail.openEvents(as: other)
             let busy = try await mail.submit("stall", as: other)
             let events = try await mail.openEvents()
             // Keeps the agent waiting for its read after the old token is gone.
-            let new = try mail.issueToken(to: "tester", id: "t2")
+            let next = AgentToken.random()
+            let new = "Authorization: Bearer \(next.reveal())"
+            let stored = StoredToken(agent: Agent(id: AgentID("tester"), tokenID: "t2"), hash: next.hash)
+            try mail.tokens.add(stored)
             let newEvents = try await mail.openEvents(as: new)
             let waiting = try await mail.submit("waiting")
 
-            #expect(mail.service.revoke("t1"))
+            if byList {
+                #expect(mail.service.revokeTokens(except: [otherStored, stored]) == ["t1"])
+            } else {
+                #expect(mail.service.revoke("t1"))
+            }
             // The proper end of the response, after the reason.
             let ending = try await events.read { $0.hasSuffix("0\r\n\r\n") }
             #expect(ending.contains("event: refused\ndata: {\"reason\":\"token_refused\"}\n\n"))
