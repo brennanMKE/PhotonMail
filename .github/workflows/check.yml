@@ -3,6 +3,12 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      xcode:
+        description: Version of Xcode
+        type: choice
+        options: ["27.3", "27.2", "27.1"]
 permissions:
   contents: read
 jobs:
@@ -12,7 +18,7 @@ jobs:
     timeout-minutes: 30
     env:
       # Not the default of the image, Xcode 27.1: the tests crash there (#0056).
-      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_${{ inputs.xcode || '27.3' }}.app/Contents/Developer
     steps:
       - uses: actions/checkout@v7
         with:
