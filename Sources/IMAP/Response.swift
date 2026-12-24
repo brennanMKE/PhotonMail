@@ -55,6 +55,12 @@ package struct Status: Sendable, Equatable {
         case authenticationFailed, authorizationFailed, expired, privacyRequired, contactAdmin
         case noPermission, inUse, expungeIssued, limit, overQuota, nonexistent, alreadyExists
         case unavailable, serverBug, clientBug, cannot
+        /// The message is larger than the server takes (RFC 7889).
+        case tooBig
+        /// Where an added message is now (RFC 4315).
+        case appendUID(uidValidity: UInt32, uid: UInt32)
+        /// Where copied or moved messages were, and where they are now. `uidValidity` is the new folder's.
+        case copyUID(uidValidity: UInt32, from: [ClosedRange<UInt32>], to: [ClosedRange<UInt32>])
         /// A code this client doesn't know.
         case other
     }

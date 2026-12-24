@@ -7,6 +7,8 @@ package import MailTransport
 /// is opened with `EXAMINE`, which is read-only, and bodies are fetched with `BODY.PEEK`, which
 /// doesn't mark a message as read. `CLOSE` is missing because it can delete messages.
 ///
+/// Changes are a separate type, ``ChangeCommand``, which other modules can't name.
+///
 /// The values check themselves when they are made, so any command that exists is safe to send.
 package enum Command: Sendable, Equatable {
     case capability

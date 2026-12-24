@@ -70,7 +70,11 @@ import Testing
     static let codes: [(String, Status.Code?)] = [
         ("* OK ready", nil), ("* NO [AUTHENTICATIONFAILED] no", .authenticationFailed), ("* OK [UIDVALIDITY 3857529045] ok", .uidValidity(3_857_529_045)),
         ("* OK [uidnext 4392] ok", .uidNext(4392)), ("* OK [UNSEEN 12] ok", .unseen(12)), ("* BYE [UNAVAILABLE]", .unavailable),
-        ("* OK [X-NEW \"a\" (b)] ok", .other), ("* OK [UIDNEXT x] ok", .other), ("* OK [no end", nil), ("* OK", nil), ("* BAD ", nil),
+        ("* OK [X-NEW \"a\" (b)] ok", .other), ("* OK [UIDNEXT x] ok", .other),
+        ("* NO [TOOBIG] no", .tooBig), ("* OK [APPENDUID 38505 3955] ok", .appendUID(uidValidity: 38505, uid: 3955)),
+        ("* OK [COPYUID 7 304,319:320 3958:3956] ok", .copyUID(uidValidity: 7, from: [304...304, 319...320], to: [3956...3958])),
+        ("* OK [COPYUID 7 5] ok", .other), ("* OK [COPYUID 7 0 1] ok", .other), ("* OK [COPYUID] ok", .other), ("* OK [APPENDUID 7 *] ok", .other),
+        ("* OK [no end", nil), ("* OK", nil), ("* BAD ", nil),
     ]
 
     @Test(arguments: codes) func responseCodes(_ line: String, _ code: Status.Code?) throws {

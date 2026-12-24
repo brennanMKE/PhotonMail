@@ -12,6 +12,10 @@ package struct Session: Sendable {
         /// The server closed the connection.
         case ended
         case failed(ConnectionFailure)
+        /// The last bytes weren't sent, or perhaps only in part.
+        case sendFailed(MailSendError)
+        /// The draft's content was sent, except for these last bytes.
+        case contentEnds(ByteBuffer)
     }
 
     /// Why there will be no more responses.
@@ -25,6 +29,8 @@ package struct Session: Sendable {
         case wait
         /// Send these bytes, then wait. They can hold a password.
         case send(ByteBuffer)
+        /// The server waits for the draft's content. Send it, and then say ``Event/contentEnds(_:)``.
+        case sendContent
         /// The server's greeting came: commands can start.
         case ready
         /// The response answers the current command. Then wait.
@@ -45,6 +51,25 @@ package struct Session: Sendable {
         /// The next new message has at least this UID.
         package var uidNext: UInt32?
         package var messageCount: UInt32
+        /// It was opened for changing, with `SELECT`. Nothing is read from it like this.
+        package internal(set) var isForChanging = false
+        /// The server doesn't let this folder be changed.
+        var isReadOnly = false
+        /// The flags that can be changed and are kept, in lower case. `nil` if the server didn't say, which
+        /// means all of them (RFC 3501 section 7.1).
+        var permanentFlags: Set<String>?
+    }
+
+    /// What the server said about the message of a ``ChangeCommand``, while that was running.
+    struct Evidence: Sendable {
+        /// The message is in the open folder.
+        var isThere = false
+        /// Its flags, in lower case.
+        var flags: Set<String>?
+        /// Some message left the open folder.
+        var hasExpunged = false
+        /// Where the message is now.
+        var newPlace: (uidValidity: UInt32, uid: UInt32)?
     }
 
     package enum State: Sendable, Equatable {
@@ -63,21 +88,42 @@ package struct Session: Sendable {
     /// A command is running, or stopped in the middle of its answer.
     package var isBusy: Bool { current != nil }
 
+    /// From the last ``ChangeCommand``.
+    private(set) var evidence = Evidence()
+    /// The end of the last change was handed to the transport, so the server may have done it. Before that
+    /// it can't have: the command wasn't complete.
+    private(set) var isHandedOver = false
+    /// The message that the last command found in the open folder. A change needs it, and uses it up.
+    private var foundUID: UInt32?
+
     private let isSecure: Bool
     private var encoder = CommandEncoder()
     private var current: Running?
     private var lastNumber: UInt32 = 0
 
     private struct Running: Sendable {
-        var command: Command
+        /// Exactly one of these.
+        var command: Command?
+        var change: ChangeCommand?
         var tag: String
         /// What to send each time the server says `+`.
         var pieces: ArraySlice<ByteBuffer>
         var capabilities: Capabilities?
-        // For `EXAMINE`.
+        /// The draft's content is still to be sent.
+        var needsContent = false
+        // For `EXAMINE` and `SELECT`.
         var messageCount: UInt32?
         var uidValidity: UInt32?
         var uidNext: UInt32?
+        var isReadOnly = false
+        var hasLastingUIDs = true
+        var permanentFlags: Set<String>?
+
+        var opensFolder: Bool {
+            if case .examine = command { return true }
+            if case .select = change { return true }
+            return false
+        }
     }
 
     /// - Parameter isSecure: the connection uses TLS. Without it, a login is refused.
@@ -90,6 +136,8 @@ package struct Session: Sendable {
         case .response(let response): receive(response)
         case .ended: Action.close(.connectionLost)
         case .failed(let failure): Action.close(Self.error(for: failure))
+        case .sendFailed(let error): sendFailed(error)
+        case .contentEnds(let bytes): endContent(with: bytes)
         }
         if case .close = action { end() }
         return action
@@ -99,6 +147,7 @@ package struct Session: Sendable {
         state = .closed
         current = nil
         capabilities = nil
+        foundUID = nil
     }
 
     private static func error(for failure: ConnectionFailure) -> SessionError {
@@ -115,15 +164,85 @@ package struct Session: Sendable {
 
     private mutating func start(_ command: Command) -> Action {
         if let refusal = refusal(of: command) { return .refuse(refusal) }
-        lastNumber += 1
-        encoder.hasShortLiterals = capabilities?.has("LITERAL-") == true || capabilities?.has("LITERAL+") == true
+        prepareEncoder()
         encoder.hasInitialResponse = capabilities?.has("SASL-IR") == true
         encoder.hasExtendedSearch = capabilities?.has("ESEARCH") == true || capabilities?.has("IMAP4rev2") == true
         let pieces = encoder.encode(command, number: lastNumber).pieces
         // The server closes the open folder first, whether or not it can open the new one.
         if case .examine = command { state = .authenticated }
+        foundUID = nil
         current = Running(command: command, tag: CommandEncoder.tag(lastNumber), pieces: pieces.dropFirst())
         return .send(pieces[0])
+    }
+
+    private mutating func prepareEncoder() {
+        lastNumber += 1
+        encoder.hasShortLiterals = capabilities?.has("LITERAL-") == true || capabilities?.has("LITERAL+") == true
+    }
+
+    // MARK: Changes
+
+    /// Starts a command that only a ``Changer`` may use. It isn't an ``Event``, so that other modules can't
+    /// give it.
+    mutating func start(_ change: ChangeCommand) -> Action {
+        guard state != .closed else { return .close(.closed) }
+        if let refusal = refusal(of: change) { return .refuse(refusal) }
+        prepareEncoder()
+        let pieces = encoder.encode(change, number: lastNumber).pieces
+        if case .select = change { state = .authenticated }
+        evidence = Evidence()
+        foundUID = nil
+        var running = Running(change: change, tag: CommandEncoder.tag(lastNumber), pieces: pieces.dropFirst())
+        if case .addDraft = change { running.needsContent = true }
+        current = running
+        isHandedOver = change.changesMail && isComplete(running)
+        return .send(pieces[0])
+    }
+
+    private func isComplete(_ running: Running) -> Bool { running.pieces.isEmpty && !running.needsContent }
+
+    private func refusal(of change: ChangeCommand) -> CommandRefusal? {
+        guard current == nil else { return .busy }
+        guard state != .waitingForGreeting, state != .notAuthenticated else { return .wrongState }
+        switch change {
+        case .select, .addDraft:
+            return nil
+        case .look(let message):
+            return refusal(in: message)
+        case .setFlag(_, _, let message):
+            return refusal(in: message) ?? (foundUID == message.uid ? nil : .wrongState)
+        case .move(let message, let folder):
+            guard canMove else { return .notSupported }
+            guard folder != message.folder else { return .wrongState }
+            return refusal(in: message) ?? (foundUID == message.uid ? nil : .wrongState)
+        }
+    }
+
+    /// Refuses unless the message's folder is the open one, opened for changing, and still has the same UIDs.
+    private func refusal(in message: MessageReference) -> CommandRefusal? {
+        guard case .open(let folder) = state, folder.isForChanging, !folder.isReadOnly, folder.name == message.folder else { return .wrongState }
+        return folder.uidValidity == message.uidValidity ? nil : .folderRebuilt
+    }
+
+    /// The size of the draft being added.
+    var draftSize: Int? { if case .addDraft(_, let size)? = current?.change { size } else { nil } }
+
+    /// The server has `MOVE` (RFC 6851).
+    var canMove: Bool { capabilities?.has("MOVE") == true || capabilities?.has("IMAP4rev2") == true }
+    /// The server says where moved and added messages are (RFC 4315).
+    var givesNewUIDs: Bool { capabilities?.has("UIDPLUS") == true || capabilities?.has("IMAP4rev2") == true }
+
+    private mutating func sendFailed(_ error: MailSendError) -> Action {
+        // Then the end of the command didn't leave either.
+        if error.delivery == .nothingSent { isHandedOver = false }
+        return .close(Self.error(for: .connection(error.reason)))
+    }
+
+    private mutating func endContent(with bytes: ByteBuffer) -> Action {
+        guard current?.needsContent == true, current?.pieces.isEmpty == true else { return .close(.protocolViolation) }
+        current?.needsContent = false
+        isHandedOver = true
+        return .send(bytes)
     }
 
     private func refusal(of command: Command) -> CommandRefusal? {
@@ -149,10 +268,11 @@ package struct Session: Sendable {
             guard case .open = state else { return .wrongState }
             return capabilities?.has("UNSELECT") == true || capabilities?.has("IMAP4rev2") == true ? nil : .notSupported
         case .search:
-            guard case .open = state else { return .wrongState }
+            // Reading needs a folder that was opened only for reading.
+            guard case .open(let folder) = state, !folder.isForChanging else { return .wrongState }
             return nil
         case .fetch(_, _, let uidValidity):
-            guard case .open(let folder) = state else { return .wrongState }
+            guard case .open(let folder) = state, !folder.isForChanging else { return .wrongState }
             return folder.uidValidity == uidValidity ? nil : .folderRebuilt
         }
     }
@@ -163,12 +283,14 @@ package struct Session: Sendable {
         if state == .waitingForGreeting { return greet(response) }
         switch response.content {
         case .tagged(let tag, let status):
-            guard let running = current, response.text(tag) == running.tag, running.pieces.isEmpty || status.condition != .ok else {
+            guard let running = current, response.text(tag) == running.tag, isComplete(running) || status.condition != .ok else {
                 return .close(.protocolViolation)
             }
             return finish(running, status, in: response)
         case .continuation:
-            guard let piece = current?.pieces.popFirst() else { return .close(.protocolViolation) }
+            guard let running = current, !isComplete(running) else { return .close(.protocolViolation) }
+            guard let piece = current?.pieces.popFirst() else { return .sendContent }
+            if let current, let change = current.change { isHandedOver = change.changesMail && isComplete(current) }
             return .send(piece)
         case .status(let status):
             return note(status, in: response)
@@ -179,8 +301,9 @@ package struct Session: Sendable {
                 encoder.isUTF8 = true
             }
         case .exists(let count):
-            if case .examine = current?.command { current?.messageCount = count } else { updateFolder { $0.messageCount = count } }
+            if current?.opensFolder == true { current?.messageCount = count } else { updateFolder { $0.messageCount = count } }
         case .expunge:
+            evidence.hasExpunged = true
             updateFolder { if $0.messageCount > 0 { $0.messageCount -= 1 } }
         case .list:
             if case .list = current?.command { return .deliver(response) }
@@ -225,34 +348,67 @@ package struct Session: Sendable {
         case .capabilities(let names)?:
             learn(Capabilities(names, in: response))
         case .uidValidity(let value)?:
-            if case .examine = current?.command {
+            if current?.opensFolder == true {
                 current?.uidValidity = value
             } else if case .open(let folder) = state, folder.uidValidity != value {
                 return .close(.folderRebuilt)
             }
         case .uidNext(let value)?:
-            if case .examine = current?.command { current?.uidNext = value } else { updateFolder { $0.uidNext = value } }
+            if current?.opensFolder == true { current?.uidNext = value } else { updateFolder { $0.uidNext = value } }
+        case .permanentFlags(let flags)?:
+            let names = Set(flags.map { response.text($0).lowercased() })
+            if current?.opensFolder == true { current?.permanentFlags = names } else { updateFolder { $0.permanentFlags = names } }
+        case .readOnly?:
+            if current?.opensFolder == true { current?.isReadOnly = true } else { updateFolder { $0.isReadOnly = true } }
+        case .uidNotSticky?:
+            current?.hasLastingUIDs = false
+        case .copyUID?:
+            noteNewPlace(status.code, of: current?.change)
         default:
             break
         }
         return .wait
     }
 
+    /// Remembers where the message of the current change is now, if `code` is about that
+    /// message alone.
+    private mutating func noteNewPlace(_ code: Status.Code?, of change: ChangeCommand?) {
+        switch (code, change) {
+        case (.copyUID(let uidValidity, let from, let to)?, .move(let message, _)?):
+            guard from == [message.uid...message.uid], to.count == 1, to[0].count == 1, uidValidity > 0 else { return }
+            evidence.newPlace = (uidValidity, to[0].lowerBound)
+        case (.appendUID(let uidValidity, let uid)?, .addDraft?):
+            guard uidValidity > 0, uid > 0 else { return }
+            evidence.newPlace = (uidValidity, uid)
+        default: break
+        }
+    }
+
     /// Accepts a message only if it was asked for. Anything else is news about flags, which nobody needs.
-    private func receive(_ message: FetchedMessage, in response: Response) -> Action {
+    private mutating func receive(_ message: FetchedMessage, in response: Response) -> Action {
         if case .fetch(let uids, _, _) = current?.command, let uid = message.uid, uids.ranges.contains(where: { $0.contains(uid) }) {
             return .deliver(response)
         }
         // Its bytes were already handed on, for a message that they don't belong to.
         let hasHandedOn = message.sections.contains { if case .handedOn = $0.content { true } else { false } }
-        return hasHandedOn ? .close(.protocolViolation) : .wait
+        if hasHandedOn { return .close(.protocolViolation) }
+        if let uid = current?.change?.message?.uid, message.uid == uid {
+            evidence.isThere = true
+            if let flags = message.flags { evidence.flags = Set(flags.map { response.text($0).lowercased() }) }
+        }
+        return .wait
     }
 
     private mutating func finish(_ running: Running, _ status: Status, in response: Response) -> Action {
         current = nil
         let isOK = status.condition == .ok
         var result = CommandResult(
-            condition: isOK ? .ok : status.condition == .no ? .no : .bad, reason: status.code?.reason, serverText: response.text(status.text))
+            condition: isOK ? .ok : status.condition == .no ? .no : .bad, reason: status.code?.reason, serverText: response.text(status.text),
+            isTooBig: status.code == .tooBig)
+        if let change = running.change {
+            noteNewPlace(status.code, of: change)
+            if case .look(let message) = change, isOK, evidence.isThere { foundUID = message.uid }
+        }
         switch running.command {
         case .login, .authenticate:
             guard isOK else { break }
@@ -261,20 +417,38 @@ package struct Session: Sendable {
             if case .capabilities(let names)? = status.code { capabilities = Capabilities(names, in: response) }
         case .examine(let name):
             guard isOK else { break }
-            // Without it, UIDs can't be trusted from one connection to the next.
-            guard let uidValidity = running.uidValidity, uidValidity > 0, let count = running.messageCount else {
-                result.condition = .unusableFolder
-                break
-            }
-            state = .open(Folder(name: name, uidValidity: uidValidity, uidNext: running.uidNext, messageCount: count))
+            open(name, running, &result)
         case .unselect:
             if isOK { state = .authenticated }
         case .logout:
             end()
         case .capability, .noop, .enableUTF8, .list, .status, .search, .fetch:
             break
+        case nil:
+            guard isOK, case .select(let name)? = running.change else { break }
+            open(name, running, &result)
+            let isReadOnly = running.isReadOnly || status.code == .readOnly
+            // Its UIDs may mean other messages the next time, whatever its UIDVALIDITY.
+            if !running.hasLastingUIDs {
+                state = .authenticated
+                result.condition = .unusableFolder
+            }
+            updateFolder {
+                $0.isForChanging = true
+                $0.isReadOnly = isReadOnly
+                $0.permanentFlags = running.permanentFlags
+            }
         }
         return .finished(result)
+    }
+
+    private mutating func open(_ name: FolderName, _ running: Running, _ result: inout CommandResult) {
+        // Without it, UIDs can't be trusted from one connection to the next.
+        guard let uidValidity = running.uidValidity, uidValidity > 0, let count = running.messageCount else {
+            result.condition = .unusableFolder
+            return
+        }
+        state = .open(Folder(name: name, uidValidity: uidValidity, uidNext: running.uidNext, messageCount: count))
     }
 
     /// What the server says during a login may be about the time before it or after it. It counts once
@@ -300,6 +474,12 @@ package struct Capabilities: Sendable, Equatable {
     init(_ views: [ByteView], in response: Response) { names = Set(views.map { response.text($0).uppercased() }) }
 
     package func has(_ name: String) -> Bool { names.contains(name.uppercased()) }
+
+    /// The number in a capability such as `APPENDLIMIT=35651584`.
+    func number(_ name: String) -> UInt64? {
+        // The lowest one, if there are more.
+        names.compactMap { $0.hasPrefix(name + "=") ? UInt64($0.dropFirst(name.utf8.count + 1)) : nil }.min()
+    }
 }
 
 /// How a command ended.
@@ -318,6 +498,8 @@ package struct CommandResult: Sendable, Equatable {
     package let reason: FailureReason?
     /// The server's own words. For the owner only, never for an agent: it is text from outside.
     package let serverText: String
+    /// The draft is larger than the server takes.
+    var isTooBig = false
 }
 
 /// Why the server said no, as far as it matters here.
@@ -379,7 +561,8 @@ package enum SessionError: Error, Sendable, Equatable {
     /// It ended before.
     case closed
 
-    /// Whether to try again. Every command here only reads, so repeating one does no harm.
+    /// Whether to try again. That does no harm for a ``Command``, which only reads. **It doesn't hold for a
+    /// change:** ask its ``ChangeResult``.
     package var retry: Retry {
         switch self {
         case .connectionLost, .closed, .folderRebuilt: .now

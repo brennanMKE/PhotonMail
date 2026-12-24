@@ -83,6 +83,31 @@ package struct CommandEncoder: Sendable, Equatable {
         return output
     }
 
+    func encode(_ command: ChangeCommand, number: UInt32) -> Encoded {
+        var output = Encoded()
+        output.add(Self.tag(number) + " ")
+        switch command {
+        case .select(let folder):
+            output.add("SELECT ")
+            add(folder.bytes, to: &output)
+        case .look(let message):
+            output.add("UID FETCH \(message.uid) (UID FLAGS)")
+        case .setFlag(let flag, let isSet, let message):
+            // Not `.SILENT`: the server then answers with the message's flags, which proves the change.
+            output.add("UID STORE \(message.uid) \(isSet ? "+" : "-")FLAGS (\(flag.text))")
+        case .move(let message, let folder):
+            output.add("UID MOVE \(message.uid) ")
+            add(folder.bytes, to: &output)
+        case .addDraft(let folder, let size):
+            output.add("APPEND ")
+            add(folder.bytes, to: &output)
+            // Never the short kind of literal, so that a server that refuses the draft doesn't get it.
+            output.add(#" (\Draft \Seen) {\#(size)}"#)
+        }
+        output.add("\r\n")
+        return output
+    }
+
     // MARK: Parts of commands
 
     /// Adds a string, quoted if it can be and as a literal if not.

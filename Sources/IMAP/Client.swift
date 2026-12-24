@@ -10,6 +10,10 @@ package final class Client<Transport: ByteStreamTransport, C: Clock> where C.Dur
         package var silence: Duration = .seconds(60)
         /// Longest time for one command.
         package var command: Duration = .seconds(300)
+        /// Longest wait for the answer to a change. Giving up early is what makes a change uncertain.
+        package var change: Duration = .seconds(300)
+        /// Longest time to send a whole draft.
+        package var draft: Duration = .seconds(30 * 60)
 
         package init() {}
     }
@@ -67,11 +71,80 @@ package final class Client<Transport: ByteStreamTransport, C: Clock> where C.Dur
         return result
     }
 
+    // MARK: Changes
+
+    /// How a ``ChangeCommand`` went.
+    enum ChangeOutcome {
+        /// The server answered.
+        case finished(CommandResult)
+        /// It wasn't sent.
+        case refused(CommandRefusal)
+        /// The connection ended without an answer. It is closed.
+        case interrupted(SessionError)
+        /// The draft's content wasn't right, or didn't come. The connection is closed.
+        case badContent(ChangeResult.Reason)
+    }
+
+    /// Runs one command of a ``Changer``. After any outcome without an answer nothing more can be sent on
+    /// this connection. `session.isHandedOver` says whether the server may have done it.
+    nonisolated(nonsending) func perform(
+        _ change: ChangeCommand, content: nonisolated(nonsending) () async throws -> ByteBuffer? = { nil }
+    ) async -> ChangeOutcome {
+        do {
+            // Only a change waits longer.
+            let limit = change.changesMail ? timeouts.change : timeouts.silence
+            guard let result = try await exchange(session.start(change), silence: limit, limit: limit, content: content, { _ in }) else {
+                throw SessionError.protocolViolation
+            }
+            return .finished(result)
+        } catch let refusal as CommandRefusal {
+            return .refused(refusal)
+        } catch {
+            // A command that stopped halfway must not be followed by anything.
+            _ = session.handle(.failed(.connection(.connectionLost)))
+            await output.abort()
+            if let reason = error as? ChangeResult.Reason { return .badContent(reason) }
+            return .interrupted(error as? SessionError ?? .connectionLost)
+        }
+    }
+
+    /// Sends a draft's content in pieces, all but its last byte. Until that is sent, the server can't have
+    /// the draft, because it counts the bytes.
+    private nonisolated(nonsending) func sendContent(
+        _ size: Int, _ nextChunk: nonisolated(nonsending) () async throws -> ByteBuffer?
+    ) async throws -> Session.Action {
+        var content = DraftContent(size: size)
+        let end = clock.now.advanced(by: timeouts.draft)
+        while true {
+            let next: ByteBuffer?
+            do { next = try await nextChunk() } catch { throw ChangeResult.Reason.draftUnavailable }
+            guard clock.now < end else { return session.handle(.sendFailed(MailSendError(reason: .timedOut, delivery: .nothingSent))) }
+            guard var chunk = next else { return session.handle(.contentEnds(try content.end())) }
+            while !chunk.isEmpty {
+                let piece = ByteView(offset: chunk.readerIndex, length: min(chunk.readableBytes, DraftContent.pieceSize))
+                let bytes = try content.add(piece, in: chunk)
+                chunk.moveReaderIndex(forwardBy: piece.length)
+                guard !bytes.isEmpty else { continue }
+                do throws(MailSendError) {
+                    try await output.send(bytes, deadline: deadline(before: end))
+                } catch {
+                    return session.handle(.sendFailed(error))
+                }
+            }
+        }
+    }
+
+    // MARK: Steps
+
     /// Does `first` and what follows from it. Returns `nil` when the greeting came.
     private nonisolated(nonsending) func exchange(
-        _ first: Session.Action, _ receive: nonisolated(nonsending) (Delivery) async throws -> Void
+        _ first: Session.Action, silence: Duration? = nil, limit: Duration? = nil,
+        content: nonisolated(nonsending) () async throws -> ByteBuffer? = { nil },
+        _ receive: nonisolated(nonsending) (Delivery) async throws -> Void
     ) async throws -> CommandResult? {
-        let end = clock.now.advanced(by: timeouts.command)
+        let limit = limit ?? timeouts.command
+        let silence = silence ?? timeouts.silence
+        var end = clock.now.advanced(by: limit)
         var action = first
         while true {
             switch action {
@@ -81,21 +154,26 @@ package final class Client<Transport: ByteStreamTransport, C: Clock> where C.Dur
             case .close(let error): throw error
             case .send(let bytes):
                 do throws(MailSendError) {
-                    try await output.send(bytes, deadline: deadline(before: end))
+                    try await output.send(bytes, deadline: deadline(before: end, silence))
                 } catch {
-                    action = session.handle(.failed(.connection(error.reason)))
+                    action = session.handle(.sendFailed(error))
                     continue
                 }
+            case .sendContent:
+                guard let size = session.draftSize else { throw SessionError.protocolViolation }
+                action = try await sendContent(size, content)
+                end = clock.now.advanced(by: limit)
+                continue
             case .deliver(let response): try await receive(.response(response))
             case .wait: break
             }
-            action = session.handle(try await nextEvent(before: end, receive))
+            action = session.handle(try await nextEvent(before: end, silence, receive))
         }
     }
 
     /// Reads up to the next complete response, handing on body sections on the way.
     private nonisolated(nonsending) func nextEvent(
-        before end: C.Instant, _ receive: nonisolated(nonsending) (Delivery) async throws -> Void
+        before end: C.Instant, _ silence: Duration, _ receive: nonisolated(nonsending) (Delivery) async throws -> Void
     ) async throws -> Session.Event {
         while true {
             let next: ResponseReader.Output?
@@ -105,7 +183,7 @@ package final class Client<Transport: ByteStreamTransport, C: Clock> where C.Dur
             case .sectionStart(_, let size)?: try await receive(.sectionStart(size: size))
             case .sectionPiece(let view)?: try await receive(.sectionPiece(view, in: reader.buffer))
             case nil:
-                let deadline = deadline(before: end)
+                let deadline = deadline(before: end, silence)
                 let count: Int
                 do throws(MailConnectionError) {
                     count = try await reader.fill { [input] (buffer, room) async throws(MailConnectionError) in
@@ -117,5 +195,7 @@ package final class Client<Transport: ByteStreamTransport, C: Clock> where C.Dur
         }
     }
 
-    private func deadline(before end: C.Instant) -> C.Instant { min(end, clock.now.advanced(by: timeouts.silence)) }
+    private func deadline(before end: C.Instant, _ silence: Duration? = nil) -> C.Instant {
+        min(end, clock.now.advanced(by: silence ?? timeouts.silence))
+    }
 }

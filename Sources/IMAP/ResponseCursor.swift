@@ -161,6 +161,14 @@ struct ResponseCursor {
         if matches(name, "UIDNEXT") { return .uidNext(try spacedNumber()) }
         if matches(name, "UIDVALIDITY") { return .uidValidity(try spacedNumber()) }
         if matches(name, "UNSEEN") { return .unseen(try spacedNumber()) }
+        if matches(name, "APPENDUID") { return .appendUID(uidValidity: try spacedNumber(), uid: try spacedNumber()) }
+        if matches(name, "COPYUID") {
+            let uidValidity = try spacedNumber()
+            try space()
+            let source = try numberSet()
+            try space()
+            return .copyUID(uidValidity: uidValidity, from: source, to: try numberSet())
+        }
         return Self.plainCodes.first { matches(name, $0.name) }?.code ?? .other
     }
 
@@ -171,6 +179,7 @@ struct ResponseCursor {
         ("CONTACTADMIN", .contactAdmin), ("NOPERM", .noPermission), ("INUSE", .inUse), ("EXPUNGEISSUED", .expungeIssued),
         ("LIMIT", .limit), ("OVERQUOTA", .overQuota), ("NONEXISTENT", .nonexistent), ("ALREADYEXISTS", .alreadyExists),
         ("UNAVAILABLE", .unavailable), ("SERVERBUG", .serverBug), ("CLIENTBUG", .clientBug), ("CANNOT", .cannot),
+        ("TOOBIG", .tooBig),
     ]
 
     // MARK: Folders and searches

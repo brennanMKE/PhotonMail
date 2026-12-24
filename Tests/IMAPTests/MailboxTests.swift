@@ -6,7 +6,7 @@ import Synchronization
 import Testing
 
 /// Gives out connections to scripted servers, one after the other.
-private final class ScriptedConnector: MailConnector {
+final class ScriptedConnector: MailConnector {
     struct NoServer: Error {}
 
     let connections: [TestConnection]
@@ -28,12 +28,12 @@ private final class ScriptedConnector: MailConnector {
 
 @Suite(.timeLimit(.minutes(1))) struct MailboxTests {
     typealias Step = ScriptedServer.Step
-    private typealias TestMailbox = Mailbox<ScriptedConnector, ManualClock>
+    typealias TestMailbox = Mailbox<ScriptedConnector, ManualClock>
 
     static let noop: [Step] = [.expectTagged("NOOP"), .reply("OK")]
 
     /// Runs a mailbox against `scripts`, one for each connection.
-    private static func run(
+    static func run(
         _ scripts: [[Step]], clock: ManualClock = ManualClock(), _ body: (TestMailbox, ScriptedConnector) async throws -> Void
     ) async throws {
         let connector = ScriptedConnector(scripts.count)

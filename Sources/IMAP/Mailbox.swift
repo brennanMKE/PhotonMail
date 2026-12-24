@@ -47,6 +47,8 @@ package final class Mailbox<Connector: MailConnector, C: Clock>: Sendable where 
         let perform: @Sendable (MailClient) async throws -> Void
         let fail: @Sendable (any Error) -> Void
         let canRepeat: Bool
+        /// It may change the mailbox. Then it isn't stopped halfway because its caller went away.
+        var isChange = false
         let cancellation: Cancellation
         /// The connection broke once during it.
         var isRepeat = false
@@ -101,12 +103,33 @@ package final class Mailbox<Connector: MailConnector, C: Clock>: Sendable where 
     package func use<Result: Sendable>(
         canRepeat: Bool = true, _ body: @escaping @Sendable (MailClient) async throws -> Result
     ) async throws -> Result {
+        try await enqueue(canRepeat: canRepeat, isChange: false, body)
+    }
+
+    /// Runs `body` with a ``Changer``, the only thing that can change the mailbox. This is the only way to
+    /// get one.
+    ///
+    /// **`body` runs at most once,** whatever happens to the connection. Return the ``ChangeResult``, and do
+    /// nothing after a change that can throw, or its result is lost.
+    ///
+    /// Cancelling the caller has no effect once `body` runs, because stopping a change halfway would only
+    /// make it uncertain. If this throws ``MailboxError/cannotConnect``, `loginFailed`, `waiting` or `busy`,
+    /// `body` didn't run.
+    package func change<Result: Sendable>(
+        _ body: @escaping @Sendable (Changer<Connector.Transport, C>) async throws -> Result
+    ) async throws -> Result {
+        try await enqueue(canRepeat: false, isChange: true) { try await body(Changer($0)) }
+    }
+
+    private func enqueue<Result: Sendable>(
+        canRepeat: Bool, isChange: Bool, _ body: @escaping @Sendable (MailClient) async throws -> Result
+    ) async throws -> Result {
         let cancellation = Cancellation()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Result, any Error>) in
                 let job = Job(
                     perform: { continuation.resume(returning: try await body($0)) }, fail: { continuation.resume(throwing: $0) },
-                    canRepeat: canRepeat, cancellation: cancellation)
+                    canRepeat: canRepeat, isChange: isChange, cancellation: cancellation)
                 if !messages.trySend(.job(job)) { continuation.resume(throwing: MailboxError.busy) }
             }
         } onCancel: {
@@ -193,15 +216,16 @@ package final class Mailbox<Connector: MailConnector, C: Clock>: Sendable where 
     private nonisolated(nonsending) func perform(_ job: Job, _ client: MailClient, _ transport: Connector.Transport) async -> Outcome {
         await withTaskGroup(of: Void.self) { group in
             // A command can't be stopped halfway, so the connection goes with it.
-            group.addTask { if await job.cancellation.signal.next() != nil { await transport.close(.abort) } }
+            if !job.isChange { group.addTask { if await job.cancellation.signal.next() != nil { await transport.close(.abort) } } }
             defer { group.cancelAll() }
             do {
                 try await job.perform(client)
-                return .canGoOn
+                // The work can end well although the connection didn't, such as with an uncertain change.
+                return client.session.state == .closed || client.session.isBusy ? .mustClose : .canGoOn
             } catch let error as SessionError {
                 if Task.isCancelled {
                     job.fail(MailboxError.closed)
-                } else if job.isCancelled {
+                } else if job.isCancelled, !job.isChange {
                     job.fail(CancellationError())
                 } else if job.canRepeat, !job.isRepeat, isWorthRepeating(error) {
                     return .mustRepeat
