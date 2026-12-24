@@ -316,7 +316,7 @@ Milestones and their goals are defined in `docs/PLAN.md` section 9. Work them in
 | M3 | Roles and agents | #0025, #0031–#0035, #0037, #0044, #0046 | Every action is tested both granted and refused |
 | M4 | Organize and draft | #0039, #0041, #0043, #0053 | Tests pass for label, move, Trash and saved drafts |
 | M5 | Send | #0036, #0038, #0042, #0045, #0047–#0049, #0051, #0054, #0055 | No abuse, crash, full-disk or clock test exceeds the send limits |
-| M6 | Release | #0050, #0052; Linux service and packages not filed | Linux, packages, service files and install guide are ready |
+| M6 | Release | #0050, #0052, #0056; Linux service and packages not filed | Linux, packages, service files and install guide are ready |
 
 To list one milestone's issues:
 

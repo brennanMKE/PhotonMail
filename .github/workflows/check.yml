@@ -10,6 +10,9 @@ jobs:
     # The image with Xcode 27: Package.swift needs Swift tools 6.4.
     runs-on: xcode-27
     timeout-minutes: 30
+    env:
+      # Not the default of the image, Xcode 27.1: the tests crash there (#0056).
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
     steps:
       - uses: actions/checkout@v7
         with:
