@@ -115,9 +115,11 @@ extension Client {
             guard attributes.isDisjoint(with: [#"\noselect"#, #"\nonexistent"#]),
                   let name = try? FolderName(folder.name, in: response.bytes, encoding: self.nameEncoding), let text = name.text else { return }
             guard folders.count < Self.folderLimit else { throw ReadingError.tooMany(limit: Self.folderLimit) }
+            // A folder can have several. Those whose mail may be deleted come first, because moving mail there
+            // needs more permission.
             let uses: [(String, FolderInfo.Use)] = [
-                (#"\all"#, .all), (#"\archive"#, .archive), (#"\drafts"#, .drafts), (#"\flagged"#, .flagged), (#"\junk"#, .junk),
-                (#"\sent"#, .sent), (#"\trash"#, .trash),
+                (#"\trash"#, .trash), (#"\junk"#, .junk), (#"\all"#, .all), (#"\archive"#, .archive), (#"\drafts"#, .drafts),
+                (#"\flagged"#, .flagged), (#"\sent"#, .sent),
             ]
             let use = text == "INBOX" ? .inbox : uses.first { attributes.contains($0.0) }?.1
             folders.append(FolderInfo(name: name, delimiter: folder.delimiter, use: use))

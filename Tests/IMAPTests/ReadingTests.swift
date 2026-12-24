@@ -42,6 +42,14 @@ import Testing
         #expect(folders.map(\.use) == [.inbox, .sent])
     }
 
+    @Test func trashAndSpamWinOverOtherUses() async throws {
+        let (folders, _) = try await Self.run([
+            .expectTagged(#"LIST "" "*""#), .send(#"* LIST (\Archive \Trash) "/" Old"#), .send(#"* LIST (\All \Junk) "/" Spam"#),
+            .send(#"* LIST (\Archive) "/" Archive"#), .reply("OK"),
+        ], opened: false) { try await $0.folders() }
+        #expect(folders.map(\.use) == [.trash, .junk, .archive])
+    }
+
     static let searches: [(String, UInt32?, [UInt32], Bool)] = [
         (#"* ESEARCH (TAG "A3") UID COUNT 5 ALL 1,3:5,9"#, nil, [9, 5, 4], true), (#"* ESEARCH (TAG "A3") UID COUNT 0"#, nil, [], false),
         ("* SEARCH 9 1 5", nil, [9, 5, 1], false), (#"* ESEARCH (TAG "A3") UID ALL 1:4294967295"#, nil, [.max, .max - 1, .max - 2], true),
