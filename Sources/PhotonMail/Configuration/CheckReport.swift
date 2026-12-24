@@ -12,13 +12,22 @@ package struct CheckReport: Sendable, Equatable {
     /// The file can be used. Warnings don't change that.
     package let isUsable: Bool
 
+    /// What ``PasswordFile/states(of:)`` said.
+    package enum Passwords: Sendable, Equatable {
+        /// This user may not look, or there is no folder.
+        case unknown
+        /// In the order of the accounts.
+        case states([PasswordState])
+        case problem(PasswordFile.Problem)
+    }
+
     /// - Parameter folderProblem: what ``DataFolder/check(_:)`` found, if the file names a folder.
-    package init(_ check: ConfigurationCheck, folderProblem: DataFolder.Problem? = nil) {
+    package init(_ check: ConfigurationCheck, folderProblem: DataFolder.Problem? = nil, passwords: Passwords = .unknown) {
         var writer = Writer()
         isUsable = check.configuration != nil && folderProblem == nil
         let errors = check.count(.error) + (folderProblem == nil ? 0 : 1)
         var warnings = check.count(.warning)
-        if let configuration = check.configuration { warnings += writer.explain(configuration, folderProblem) }
+        if let configuration = check.configuration { warnings += writer.explain(configuration, folderProblem, passwords) }
 
         if !check.problems.isEmpty {
             writer.line("Problems in the file")
@@ -44,13 +53,18 @@ package struct CheckReport: Sendable, Equatable {
         mutating func line(_ line: String = "") { text += line + "\n" }
 
         /// Returns how many warnings it wrote.
-        mutating func explain(_ configuration: MailConfiguration, _ folderProblem: DataFolder.Problem?) -> Int {
+        mutating func explain(_ configuration: MailConfiguration, _ folderProblem: DataFolder.Problem?, _ passwords: Passwords) -> Int {
             var warnings = 0
             explain(configuration.listening)
             if let folder = configuration.dataFolder {
                 line("PhotonMail's own files")
-                line("  Belong in the folder \(quoted(folder)), such as the audit log and the count of recipients. This check only looks at the folder.")
+                line("  Belong in the folder \(quoted(folder)), such as the passwords, the audit log and the count of recipients.")
+                line("  This check changes nothing there, and never shows a password.")
                 if let folderProblem { line("  error: \(folderProblem)") }
+                if case .problem(let problem) = passwords {
+                    line("  warning: No password can be used, because of the file \(quoted(PasswordFile.name)) there: \(problem)")
+                    warnings += 1
+                }
                 line()
             } else if !configuration.accounts.isEmpty {
                 line("PhotonMail's own files")
@@ -58,9 +72,21 @@ package struct CheckReport: Sendable, Equatable {
                 line()
             }
             if configuration.roles.contains(where: { $0.sending != nil }) { explainSending() }
-            for account in configuration.accounts {
+            for (index, account) in configuration.accounts.enumerated() {
                 line("Account \(quoted(account.name.description))")
                 line("  Sends as \(quoted(account.address.description)) and logs in as \(quoted(account.user)).")
+                switch passwords {
+                case .states(let states):
+                    let words = switch states[index] {
+                    case .stored: "A password is stored for it."
+                    case .missing: "No password is stored for it, so it can't be connected yet. Store it with photonmail set-password."
+                    case .storedForOther:
+                        "Its password was stored for other servers or another user name, so it isn't used. If these are right, store it again."
+                    }
+                    line("  \(words)")
+                case .unknown: line("  This check can't see whether a password is stored for it.")
+                case .problem: break
+                }
                 line("  IMAP: \(account.imap.name), port \(account.imap.port). SMTP: \(account.smtp.name), port \(account.smtp.port).")
                 if let limit = account.limit?.recipientsPerDay {
                     line("  All agents together can send to at most \(limit) recipient\(limit == 1 ? "" : "s") in a day for this account.")
@@ -141,11 +167,11 @@ package struct CheckReport: Sendable, Equatable {
         private mutating func explainSending() {
             let settings = MessageOutbox.Settings()
             line("Sending")
-            line("  This version of PhotonMail can't send mail yet. These limits hold as soon as one can.")
             line("  All accounts together can send to at most \(SendLimits.ceiling) recipients in a day. Nothing in the file can change that.")
             line("  Every recipient counts, also if the message then can't be sent.")
             line("  A day is the last 24 hours, not a date. Time while this machine is off doesn't count, so the limits may last longer.")
             line("  A message over a limit is refused. It doesn't wait for a better time, and too many of them stop all sending.")
+            line("  This version of PhotonMail has no way to approve a message yet, so only roles that need no approval can send.")
             line("  A message that needs your approval waits at most \(Self.words(settings.waitingTime)) for it, and is dropped then.")
             line("  After your approval it is sent within \(Self.words(settings.approvalTime)), or dropped.")
             line("  A restart drops all messages that wait.")

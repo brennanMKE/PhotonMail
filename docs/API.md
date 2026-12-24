@@ -9,8 +9,8 @@ Agents search and read mail, set flags, move messages, save drafts and submit me
 Both do the same with the same arguments, roles and audit log. Nothing here deletes mail for good, or approves a message.
 
 `photonmail serve --port` has a demo account with invented mail that can't be changed and can't send. With a
-[configuration](CONFIGURATION.md), the agents, tokens and accounts in it are used, but no mailbox is connected yet, because there is no place for passwords:
-every command ends with `not_done` and a `detail` that says so.
+[configuration](CONFIGURATION.md), the agents, tokens and accounts in it are used. An account without a
+[password](PASSWORDS.md) can't be connected, and its commands end with `not_done`.
 
 ## Rules for both
 

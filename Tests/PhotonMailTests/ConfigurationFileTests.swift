@@ -1,5 +1,4 @@
 import Foundation
-import HTTPTestSupport
 import Testing
 @testable import PhotonMail
 
@@ -84,9 +83,8 @@ private func folderProblem(_ path: String) async -> DataFolder.Problem? {
     /// The mode doesn't show these.
     @Test func accessControlLists() async throws {
         let folder = try TestFolder()
-        for (entry, expected) in [("everyone deny delete", nil), ("everyone allow list", .openToOthers)] as [(String, DataFolder.Problem?)] {
-            let result = try await ChildProcess.run(URL(filePath: "/bin/chmod"), ["+a", entry, folder.path])
-            #expect(result.status == 0, "\(result.stderr)")
+        for (entry, expected) in [("deny:delete", nil), ("allow:read", .openToOthers)] as [(String, DataFolder.Problem?)] {
+            try setAccessList(entry, of: folder.path)
             #expect(await folderProblem(folder.path) == expected)
         }
     }
@@ -142,18 +140,25 @@ private func folderProblem(_ path: String) async -> DataFolder.Problem? {
     #if canImport(Darwin)
     /// The mode doesn't show these.
     @Test func accessControlLists() async throws {
-        func change(_ arguments: [String]) async throws {
-            let result = try await ChildProcess.run(URL(filePath: "/bin/chmod"), arguments)
-            #expect(result.status == 0, "\(result.stderr)")
-        }
         let folder = try TestFolder()
-        try await change(["+a", "everyone deny delete", folder.path])
+        try setAccessList("deny:delete", of: folder.path)
         #expect(problem(folder.file) == nil)
-        try await change(["+a", "everyone allow add_file", folder.path])
+        try setAccessList("allow:write", of: folder.path)
         #expect(problem(folder.file) == .folderWritableByOthers)
-        try await change(["-N", folder.path])
-        try await change(["+a", "everyone allow write", folder.file])
+        try setAccessList(nil, of: folder.path)
+        try setAccessList("allow:write", of: folder.file)
         #expect(problem(folder.file) == .writableByOthers)
     }
     #endif
 }
+
+#if canImport(Darwin)
+/// Gives the file or folder an access control list with one entry for everybody, or removes the list.
+/// `chmod` would need another process, and one that starts holds the locks of this one for a moment.
+func setAccessList(_ entry: String?, of path: String) throws {
+    let text = "!#acl 1\n" + (entry.map { "group:ABCDEFAB-CDEF-ABCD-EFAB-CDEF0000000C:everyone:12:\($0)\n" } ?? "")
+    let list = try #require(acl_from_text(text))
+    defer { acl_free(UnsafeMutableRawPointer(list)) }
+    try #require(acl_set_file(path, ACL_TYPE_EXTENDED, list) == 0, "\(String(cString: strerror(errno)))")
+}
+#endif

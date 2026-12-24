@@ -1,5 +1,6 @@
 @testable import AuditLog
 import Foundation
+import Synchronization
 import Testing
 
 @Suite(.timeLimit(.minutes(1))) struct AuditLogTests {
@@ -52,6 +53,21 @@ import Testing
             #expect(calls.faults.syncs == 1)
             group.cancelAll()
         }
+    }
+
+    /// Once until it changes.
+    @Test func theOwnerIsToldWhyNothingIsWritten() async throws {
+        let reports = Mutex<[AuditLogError?]>([])
+        let log = AuditLog(folder: folder.path, settings: AuditLog.Settings(), calls: calls) { problem in reports.withLock { $0.append(problem) } }
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { await log.run() }
+            for mode in [0o700, 0o777, 0o777, 0o700, 0o700] {
+                try? folder.setMode(mode, of: folder.path)
+                #expect(await attempt(log, try! makeRecord()) == (mode == 0o700 ? nil : .folderNotPrivate))
+            }
+            group.cancelAll()
+        }
+        #expect(reports.withLock { $0 } == [.folderNotPrivate, nil])
     }
 
     @Test func waitingRecordsShareOneWriteAndOneSync() async throws {

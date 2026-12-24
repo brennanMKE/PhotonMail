@@ -71,7 +71,8 @@ private func sysWrite(_ file: Int32, _ bytes: UnsafeRawPointer?, _ count: Int) -
 
 /// Why a folder isn't used.
 package enum PrivateFolderError: Error, Sendable, Hashable {
-    /// It is a link, isn't a folder, belongs to somebody else, or others may do too much in it.
+    /// It is a link, isn't a folder, belongs to somebody else, or others may do too much in it, also through an
+    /// access control list.
     case notPrivate
     case cannotOpen(code: Int32)
     case cannotInspect(code: Int32)
@@ -83,7 +84,8 @@ package struct Descriptor: ~Copyable {
 
     package init(raw: Int32) { self.raw = raw }
 
-    /// Opens a folder of this user in which others don't have any of the `forbidden` rights.
+    /// Opens a folder of this user in which others don't have any of the `forbidden` rights, and none at all through
+    /// an access control list.
     package init(privateFolder path: String, forbidden: mode_t) throws(PrivateFolderError) {
         raw = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard raw >= 0 else {
@@ -93,7 +95,7 @@ package struct Descriptor: ~Copyable {
         }
         let status: stat
         do { status = try self.status() } catch { throw .cannotInspect(code: error.code) }
-        guard status.st_uid == geteuid(), status.st_mode & forbidden == 0 else { throw .notPrivate }
+        guard status.st_uid == geteuid(), status.st_mode & forbidden == 0, !AccessList.opens(raw) else { throw .notPrivate }
     }
 
     deinit { _ = close(raw) }
@@ -111,13 +113,42 @@ package struct Descriptor: ~Copyable {
         guard errno == ENOENT else { throw SystemError(code: errno) }
         return nil
     }
+
+    /// Whether this is an ordinary file of `owner` that others can't open, with no second name.
+    ///
+    /// - Parameter status: what ``status()`` just said, or the same for its name.
+    package borrowing func isPrivateFile(_ status: stat, of owner: uid_t = geteuid()) -> Bool {
+        status.st_mode & S_IFMT == S_IFREG && status.st_uid == owner && status.st_mode & 0o077 == 0 && status.st_nlink <= 1
+            && !AccessList.opens(raw)
+    }
+}
+
+/// Access control lists. The mode of a file doesn't show them on macOS. **The only check of them.**
+package enum AccessList {
+    /// Whether a list may give anybody more than the mode of this open file or folder says. Any entry that allows
+    /// something counts, whatever it is and for whom. macOS puts entries that deny on some folders; those are fine.
+    /// If the list can't be read, the answer is yes.
+    ///
+    /// On Linux it is always no, because there the mode shows it: its group bits are the most that a list can give.
+    package static func opens(_ file: Int32) -> Bool {
+        #if canImport(Darwin)
+        guard let list = acl_get_fd_np(file, ACL_TYPE_EXTENDED) else {
+            // There is none, or the file system has none.
+            return errno != ENOENT && errno != ENOTSUP && errno != EOPNOTSUPP
+        }
+        defer { acl_free(UnsafeMutableRawPointer(list)) }
+        var entry: acl_entry_t?
+        var which = ACL_FIRST_ENTRY.rawValue
+        while acl_get_entry(list, which, &entry) == 0, let found = entry {
+            var tag = ACL_UNDEFINED_TAG
+            guard acl_get_tag_type(found, &tag) == 0, tag == ACL_EXTENDED_DENY else { return true }
+            which = ACL_NEXT_ENTRY.rawValue
+        }
+        #endif
+        return false
+    }
 }
 
 extension stat {
-    /// An ordinary file of this user that others can't open, with no second name.
-    package var isPrivateFile: Bool {
-        st_mode & S_IFMT == S_IFREG && st_uid == geteuid() && st_mode & 0o077 == 0 && st_nlink <= 1
-    }
-
     package func isSameFile(as other: stat) -> Bool { st_dev == other.st_dev && st_ino == other.st_ino }
 }

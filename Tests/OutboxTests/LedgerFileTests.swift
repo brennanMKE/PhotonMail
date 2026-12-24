@@ -152,6 +152,34 @@ import Testing
         #expect(start().prepare() == .inUse)
     }
 
+    #if canImport(Darwin)
+    /// The mode doesn't show these. A running ledger notices them as it notices another mode.
+    @Test(arguments: [true, false]) func accessControlLists(isFolder: Bool) throws {
+        let program = try makeLedger()
+        let path = isFolder ? folder.path : folder.path()
+        try setAccessList("deny:delete", of: path)
+        #expect(program.prepare() == nil)
+        for entry in ["allow:read", "allow:write"] {
+            try setAccessList(entry, of: path)
+            #expect(program.request(try makeRequest(4, count: 1)) == .failure(.ledger(.replaced)))
+            #expect(!program.allowsSending)
+            for _ in 0..<2 { #expect(program.prepare() == .notPrivate) }
+            #expect(start().prepare() == (isFolder ? .notPrivate : .inUse))
+            try setAccessList(nil, of: path)
+            #expect(program.prepare() == nil)
+        }
+        let counted = try program.counted()
+        #expect(counted == 9)
+    }
+
+    @Test func aFirstLedgerIsNotMadeInAFolderWithAList() throws {
+        try setAccessList("allow:read", of: folder.path)
+        #expect(ledgerError { () throws(LedgerError) in try start().file.create() } == .notPrivate)
+        let names = try folder.names
+        #expect(names == [])
+    }
+    #endif
+
     @Test func linksAreNotFollowed() throws {
         do { _ = try makeLedger() }
         let other = try TestFolder()

@@ -22,6 +22,8 @@ struct PhotonMailCommand {
         case serveConfiguration(path: String)
         case check(path: String)
         case createLedger(path: String)
+        case setPassword(account: String, path: String)
+        case removePassword(account: String, path: String)
         case token
 
         /// Returns `nil` for arguments that aren't a command.
@@ -44,11 +46,23 @@ struct PhotonMailCommand {
                 self = .createLedger(path: CheckCommand.defaultPath)
             case 2 where arguments[0] == "create-ledger" && !arguments[1].isEmpty && !arguments[1].hasPrefix("-"):
                 self = .createLedger(path: arguments[1])
+            // The path has a name of its own, so that a password after the account is an error and isn't taken for a path.
+            case 2 where ["set-password", "remove-password"].contains(arguments[0]) && Self.isName(arguments[1]):
+                self = Self.password(arguments[0], arguments[1], CheckCommand.defaultPath)
+            case 4 where ["set-password", "remove-password"].contains(arguments[0]) && Self.isName(arguments[1]) && arguments[2] == "--config"
+                && !arguments[3].isEmpty:
+                self = Self.password(arguments[0], arguments[1], arguments[3])
             case 1 where arguments == ["token"]:
                 self = .token
             default:
                 return nil
             }
+        }
+
+        private static func isName(_ argument: String) -> Bool { !argument.isEmpty && !argument.hasPrefix("-") }
+
+        private static func password(_ name: String, _ account: String, _ path: String) -> Command {
+            name == "set-password" ? .setPassword(account: account, path: path) : .removePassword(account: account, path: path)
         }
     }
 
@@ -58,6 +72,9 @@ struct PhotonMailCommand {
                photonmail serve --socket <path>   try it on a Unix socket, for this user only
                photonmail check [path]            explain a configuration; default photonmail.json
                photonmail create-ledger [path]    make the first send ledger, which sending needs; never replaces one
+               photonmail set-password <account> [--config <path>]
+                                                  store the password of an account, typed or from standard input
+               photonmail remove-password <account> [--config <path>]
                photonmail token                   make a token for an agent, and show it once
                photonmail --version
 
@@ -65,10 +82,6 @@ struct PhotonMailCommand {
         With --port or --socket, serve prints one that works until it stops. With --config, only the
         tokens of its agents work, and none is printed.
         """
-
-    /// Where the passwords of accounts come from. There is nothing yet, so no account is connected: that is the owner's
-    /// decision (#0010), and #0030 puts it here.
-    private static let passwords: (any PasswordSource)? = nil
 
     static func main() async {
         // The output may be a pipe, and whoever reads it waits for the address.
@@ -83,6 +96,10 @@ struct PhotonMailCommand {
             exit(await CheckCommand.run(path: path))
         case .createLedger(let path):
             exit(await CreateLedgerCommand.run(path: path))
+        case .setPassword(let account, let path):
+            exit(await PasswordCommands.set(account: account, configuration: path))
+        case .removePassword(let account, let path):
+            exit(await PasswordCommands.remove(account: account, configuration: path))
         case .token:
             // The only place that has it: no file, no log.
             print(NewToken.text(), terminator: "")
@@ -97,7 +114,7 @@ struct PhotonMailCommand {
             await exitOnError {
                 let report: @Sendable (String) -> Void = { fputs("photonmail: \($0)\n", stderr) }
                 let configured = try await ConfiguredServer.prepare(
-                    path: path, connecting: ConfiguredServer.connecting(with: passwords, report: report))
+                    path: path, connecting: ConfiguredServer.connecting(with: { PasswordFile(dataFolder: $0) }, report: report))
                 for problem in configured.problems { report(problem) }
                 try await serve(configured, report: report)
             }
@@ -174,7 +191,7 @@ struct PhotonMailCommand {
                     try await around { try await server.run() }
                 }
             }
-            group.addTask { if await signals.wait() { server.requestShutdown() } }
+            group.addTask { if await signals.wait() != nil { server.requestShutdown() } }
             group.addTask {
                 // If the server can't start, `run` throws the reason.
                 guard let addresses = try? await server.waitUntilRunning() else { return }

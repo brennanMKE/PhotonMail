@@ -108,7 +108,7 @@ request ──> check ──> bounded queue ──> mail system (tasks) ──> 
   started are reported as not done, and a send in progress is recorded before the task ends. For that, the
   sender, the ledger and the audit log run around the server, not in its component ([OUTBOX.md](OUTBOX.md)).
 - **Accounts from the configuration** (#0049). `ConfiguredMail.connected` makes them. Passwords come from one `PasswordSource`, asked for
-  each connection. There is none yet (#0010, #0030), so `serve` connects nothing. The audit log is in `dataFolder`, the ledger in a
+  each connection. They are in a file ([PASSWORDS.md](PASSWORDS.md), #0030). The audit log is in `dataFolder`, the ledger in a
   folder of its own in there.
 
 Requests still share three things, each behind a short lock that is never held while waiting, nor
@@ -216,6 +216,8 @@ of its own.
   translates its refusals. Only sending records addresses.
 - **Power cuts.** A record about sending is forced onto the disk before the action goes on. The others
   survive a crash of PhotonMail, but a power cut may lose the last ones.
+- **Private.** The folder and the file are checked for each write, with their access control lists on macOS. If one can't be
+  used, the owner is told why on standard error, once until it changes.
 - **Limits.** A file is replaced at 10 MB and 10 old ones are kept. There is no limit on their age.
 
 ### Reading mail

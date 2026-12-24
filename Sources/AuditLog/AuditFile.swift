@@ -95,7 +95,7 @@ struct AuditFile: Sendable {
                 throw code == EWOULDBLOCK ? .inUse : .system(.openFile, code: code)
             }
             let status = try status(of: file)
-            guard status.isPrivateFile else { throw .fileNotPrivate }
+            guard file.isPrivateFile(status) else { throw .fileNotPrivate }
             guard let current = try self.status(of: Self.name, in: folder), current.isSameFile(as: status)
             else { continue }
 

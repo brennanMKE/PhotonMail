@@ -65,14 +65,20 @@ struct ConfiguredServer: Sendable {
     /// Makes the accounts of a configuration ready to be connected.
     typealias Connecting = (MailConfiguration) async throws(ConfiguredMail.StartProblem) -> ConfiguredMail
 
-    /// Connects accounts to their real servers. `nil` without passwords.
+    /// Connects accounts to their real servers.
     ///
-    /// - Parameter report: told later what goes wrong with an account.
-    static func connecting(with passwords: (any PasswordSource)?, report: @escaping @Sendable (String) -> Void) -> Connecting? {
-        guard let passwords else { return nil }
-        return { (configuration) async throws(ConfiguredMail.StartProblem) in
-            try await ConfiguredMail.connected(
-                configuration, passwords: passwords, now: { Int64(time(nil)) }, report: report, isNamed: CertificateFiles.isCertificate(_:for:))
+    /// - Parameters:
+    ///   - passwords: makes the source of them for a `dataFolder`.
+    ///   - report: told later what goes wrong with an account.
+    static func connecting(
+        with passwords: @escaping @Sendable (_ dataFolder: String) -> any PasswordSource, report: @escaping @Sendable (String) -> Void
+    ) -> Connecting {
+        { (configuration) async throws(ConfiguredMail.StartProblem) in
+            // Without accounts there is nothing to write down either.
+            if configuration.accounts.isEmpty, let empty = try? ConfiguredMail(configuration) { return empty }
+            guard let folder = configuration.dataFolder else { throw .noDataFolder }
+            return try await ConfiguredMail.connected(
+                configuration, passwords: passwords(folder), now: { Int64(time(nil)) }, report: report, isNamed: CertificateFiles.isCertificate(_:for:))
         }
     }
 
@@ -124,12 +130,38 @@ struct ConfiguredServer: Sendable {
                 ledgerProblem = await LedgerSetup.problem(in: folder)
             }
         }
-        let problems = ledgerProblem.map { problem in
-            ["no mail can be sent, because of the send ledger in \(CheckReport.shown(LedgerSetup.folder(in: configuration.dataFolder ?? ""))): "
-                + "\(problem)"]
+        var problems: [String] = []
+        if let ledgerProblem {
+            problems.append(
+                "no mail can be sent, because of the send ledger in \(CheckReport.shown(LedgerSetup.folder(in: configuration.dataFolder ?? ""))): "
+                    + "\(ledgerProblem)")
         }
+        if configured.isConnected { problems += await passwordProblems(configuration) }
         return ConfiguredServer(
-            path: path, contents: contents, configured: configured, listening: listening, tls: tls, problems: problems ?? [])
+            path: path, contents: contents, configured: configured, listening: listening, tls: tls, problems: problems)
+    }
+
+    /// What the owner should know about the passwords at the start. The server starts all the same, because they can be
+    /// stored while it runs.
+    private static func passwordProblems(_ configuration: MailConfiguration) async -> [String] {
+        guard let folder = configuration.dataFolder else { return [] }
+        let states: [PasswordState]
+        do throws(PasswordFile.Problem) { states = try await PasswordFile(dataFolder: folder).states(of: configuration.accounts) } catch {
+            return ["no account can be connected, because of the file \(CheckReport.shown(folder + "/passwords")): \(error)"]
+        }
+        func names(_ state: PasswordState) -> String? {
+            let names = zip(configuration.accounts, states).filter { $0.1 == state }.map { CheckReport.shown($0.0.name.description) }
+            guard !names.isEmpty else { return nil }
+            return "the account\(names.count == 1 ? "" : "s") \(names.prefix(20).joined(separator: ", "))"
+                + (names.count > 20 ? " and \(names.count - 20) more" : "")
+        }
+        return [
+            names(.missing).map { "no password is stored for \($0). Store it with photonmail set-password" },
+            names(.storedForOther).map {
+                "the password of \($0) is for other servers or another user name, so it isn't used. If the configuration is right, "
+                    + "store it again with photonmail set-password"
+            },
+        ].compactMap { $0 }
     }
 
     /// Nothing listens before the server runs.
@@ -158,7 +190,7 @@ struct ConfiguredServer: Sendable {
     var announcement: String {
         let mailbox = configured.isConnected
             ? "each account is connected when an agent first needs it"
-            : "no mailbox is connected yet, because PhotonMail has no place for passwords: agents can sign in, but every mail command is refused"
+            : "no mailbox is connected: agents can sign in, but every mail command is refused"
         return tls.map { "certificate valid until \($0.first.notAfter)\n\(mailbox)" } ?? mailbox
     }
 

@@ -21,7 +21,15 @@ enum CheckCommand {
             if let folder = check.configuration?.dataFolder {
                 do throws(DataFolder.Problem) { try await DataFolder.check(folder) } catch { folderProblem = error }
             }
-            let report = CheckReport(check, folderProblem: folderProblem)
+            var passwords = CheckReport.Passwords.unknown
+            if folderProblem == nil, let configuration = check.configuration, let folder = configuration.dataFolder {
+                do throws(PasswordFile.Problem) {
+                    passwords = .states(try await PasswordFile(dataFolder: folder).states(of: configuration.accounts))
+                } catch {
+                    passwords = .problem(error)
+                }
+            }
+            let report = CheckReport(check, folderProblem: folderProblem, passwords: passwords)
             print(report.text, terminator: "")
             if !TLSSupport.isAvailable, check.configuration?.listening?.tls != nil {
                 fputs("photonmail: \(TLSSupport.missing)\n", stderr)

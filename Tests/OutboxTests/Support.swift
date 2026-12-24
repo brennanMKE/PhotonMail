@@ -340,3 +340,14 @@ struct SeededGenerator: RandomNumberGenerator {
 }
 
 let hour = LedgerState.hour, day = LedgerState.day
+
+#if canImport(Darwin)
+/// Gives the file or folder an access control list with one entry for everybody, or removes the list.
+/// `chmod` would need another process.
+func setAccessList(_ entry: String?, of path: String) throws {
+    let text = "!#acl 1\n" + (entry.map { "group:ABCDEFAB-CDEF-ABCD-EFAB-CDEF0000000C:everyone:12:\($0)\n" } ?? "")
+    let list = try #require(acl_from_text(text))
+    defer { acl_free(UnsafeMutableRawPointer(list)) }
+    try #require(acl_set_file(path, ACL_TYPE_EXTENDED, list) == 0, "\(String(cString: strerror(errno)))")
+}
+#endif

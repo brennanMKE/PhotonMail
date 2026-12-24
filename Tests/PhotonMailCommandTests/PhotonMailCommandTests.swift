@@ -41,6 +41,12 @@ extension ChildProcess {
     (["check"], .check(path: "photonmail.json")), (["check", "/a/b.json"], .check(path: "/a/b.json")),
     (["create-ledger"], .createLedger(path: "photonmail.json")), (["create-ledger", "/a/b.json"], .createLedger(path: "/a/b.json")),
     (["create-ledger", "--force"], nil), (["create-ledger", ""], nil), (["create-ledger", "a", "b"], nil),
+    (["set-password", "work"], .setPassword(account: "work", path: "photonmail.json")),
+    (["set-password", "work", "--config", "/a/b.json"], .setPassword(account: "work", path: "/a/b.json")),
+    (["remove-password", "work"], .removePassword(account: "work", path: "photonmail.json")),
+    (["remove-password", "work", "--config", "/a/b.json"], .removePassword(account: "work", path: "/a/b.json")),
+    (["set-password"], nil), (["set-password", ""], nil), (["set-password", "--help"], nil), (["set-password", "work", "hunter2"], nil),
+    (["set-password", "work", "--password", "hunter2"], nil), (["set-password", "work", "--config", ""], nil),
     (["token"], .token), (["token", "helper"], nil),
     (["check", "--help"], nil), (["check", ""], nil), (["check", "a", "b"], nil),
     (["serve"], nil), ([], nil), (["--nope"], nil), (["--version", "extra"], nil),
@@ -155,6 +161,22 @@ func readsArguments(arguments: [String], command: PhotonMailCommand.Command?) {
         // Belongs to root.
         #expect(throws: SocketFolder.Problem.self) { try SocketFolder.prepare(for: "/s") }
     }
+
+    #if canImport(Darwin)
+    /// The mode doesn't show these.
+    @Test func aSocketFolderWithAnAccessControlListIsRefused() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "pm-\(UInt32.random(in: 0 ... .max))").path()
+        try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(atPath: folder) }
+        for (entry, isAllowed) in [("everyone deny delete", true), ("everyone allow list", false)] {
+            #expect(try await ChildProcess.run(URL(filePath: "/bin/chmod"), ["+a", entry, folder]).status == 0)
+            if isAllowed { try SocketFolder.prepare(for: folder + "/s") } else {
+                let error = #expect(throws: SocketFolder.Problem.self) { try SocketFolder.prepare(for: folder + "/s") }
+                #expect(error?.description.contains("other users have access to the folder; try chmod 700, and chmod -N on macOS") == true)
+            }
+        }
+    }
+    #endif
 
     @Test func aPortInUseIsReported() async throws {
         let listener = try BSDSocketListener()

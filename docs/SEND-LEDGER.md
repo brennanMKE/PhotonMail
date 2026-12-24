@@ -143,7 +143,8 @@ running. It never stays locked, because time goes on while PhotonMail runs.
 
 ## On the disk
 
-`ledger` in a folder of its own, mode 0700, with mode 0600. Each line has its length, its fields and a
+`ledger` in a folder of its own, mode 0700, with mode 0600. On macOS neither may have an access control list that allows anything,
+whatever it is: that is checked together with the mode, also while PhotonMail runs. Each line has its length, its fields and a
 SHA-256 checksum that includes the line before. Names are hexadecimal. There are no addresses, subjects,
 text, keys or tokens. The first line has the secret for operation IDs. The limits allow about 4,000 permits in the 7 days, or 5 MB
 with the longest names, and a file over 8 MB is refused.

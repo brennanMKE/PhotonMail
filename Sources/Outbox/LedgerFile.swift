@@ -264,7 +264,7 @@ struct LedgerFile: ~Copyable {
         let folder = folderNumber
         let file = Descriptor(raw: try step(.openFile) { () throws(SystemError) in try calls.openFile(Self.name, in: folder) })
         let status = try status(of: file)
-        guard status.isPrivateFile else { throw .notPrivate }
+        guard file.isPrivateFile(status) else { throw .notPrivate }
         guard status.st_size <= Self.sizeLimit else { throw .damaged(.tooLarge) }
         var bytes: [UInt8] = []
         while bytes.count < Int(status.st_size) {
@@ -421,7 +421,7 @@ struct LedgerFile: ~Copyable {
         var current = stat()
         let found = lstat(path, &current) == 0
         guard found, let locked = try folderStatus(), locked.isSameFile(as: current),
-              current.st_uid == geteuid(), current.st_mode & 0o077 == 0
+              current.st_uid == geteuid(), current.st_mode & 0o077 == 0, !AccessList.opens(folderNumber)
         else {
             giveUp()
             folder = nil
@@ -433,10 +433,18 @@ struct LedgerFile: ~Copyable {
     private mutating func checkFiles() throws(LedgerError) {
         try checkFolder()
         guard let expected = fileStatus, let current = try status(of: Self.name), current.isSameFile(as: expected),
-              current.st_size == expected.st_size, current.isPrivateFile
+              current.st_size == expected.st_size, isPrivate(current)
         else {
             giveUp()
             throw .replaced
+        }
+    }
+
+    /// - Parameter status: of the open file.
+    private func isPrivate(_ status: stat) -> Bool {
+        switch file {
+        case .some(let file): file.isPrivateFile(status)
+        case nil: false
         }
     }
 

@@ -1,4 +1,5 @@
 import AgentInterface
+import AuditLog
 import HTTPCore
 
 #if canImport(Darwin)
@@ -68,6 +69,20 @@ package enum ConfigurationFile {
     ///
     /// - Parameter isSecret: Nobody else may read the file either, not even its group.
     package static func load(_ path: String, isSecret: Bool = false) throws(Problem) -> [UInt8] {
+        guard let (folder, name) = parts(of: path) else { throw .notAFile }
+        let folderFile = open(folder, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard folderFile >= 0 else { throw .cannotOpenFolder(code: errno) }
+        defer { close(folderFile) }
+        let folderStatus = try status(of: folderFile)
+        // Root can write everywhere anyway.
+        guard folderStatus.st_uid == geteuid() || folderStatus.st_uid == 0 else { throw .folderOfOtherOwner }
+        guard folderStatus.st_mode & 0o022 == 0, !AccessList.opens(folderFile) else { throw .folderWritableByOthers }
+
+        return try load(name, in: folderFile, isSecret: isSecret) { $0.st_uid == geteuid() }
+    }
+
+    /// The folder and the name of the file. `nil` if the path can't be one of a file.
+    static func parts(of path: String) -> (folder: String, name: String)? {
         var folder = "."
         var name = path[...]
         if let slash = path.utf8.lastIndex(of: 0x2F) {
@@ -75,18 +90,13 @@ package enum ConfigurationFile {
             name = path[path.utf8.index(after: slash)...]
         }
         // C would stop at the zero byte and open another file.
-        guard !name.isEmpty, !path.utf8.contains(0) else { throw .notAFile }
+        return name.isEmpty || path.utf8.contains(0) ? nil : (folder, String(name))
+    }
 
-        let folderFile = open(folder, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
-        guard folderFile >= 0 else { throw .cannotOpenFolder(code: errno) }
-        defer { close(folderFile) }
-        let folderStatus = try status(of: folderFile)
-        // Root can write everywhere anyway.
-        guard folderStatus.st_uid == geteuid() || folderStatus.st_uid == 0 else { throw .folderOfOtherOwner }
-        guard folderStatus.st_mode & 0o022 == 0, !hasAllowList(folderFile) else { throw .folderWritableByOthers }
-
+    /// The same for a file in an open folder, which the caller has checked.
+    static func load(_ name: String, in folder: Int32, isSecret: Bool = false, hasRightOwner: (stat) -> Bool) throws(Problem) -> [UInt8] {
         // Without waiting, or opening a named pipe would hang.
-        let file = openat(folderFile, String(name), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        let file = openat(folder, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard file >= 0 else {
             let code = errno
             throw code == ELOOP ? .isLink : .cannotOpen(code: code)
@@ -94,9 +104,9 @@ package enum ConfigurationFile {
         defer { close(file) }
         let fileStatus = try status(of: file)
         guard fileStatus.st_mode & S_IFMT == S_IFREG else { throw .notAFile }
-        guard fileStatus.st_uid == geteuid() else { throw .otherOwner }
-        guard !isSecret || (fileStatus.st_mode & 0o077 == 0 && !hasAllowList(file)) else { throw .readableByOthers }
-        guard fileStatus.st_mode & 0o022 == 0, !hasAllowList(file) else { throw .writableByOthers }
+        guard hasRightOwner(fileStatus) else { throw .otherOwner }
+        guard !isSecret || (fileStatus.st_mode & 0o077 == 0 && !AccessList.opens(file)) else { throw .readableByOthers }
+        guard fileStatus.st_mode & 0o022 == 0, !AccessList.opens(file) else { throw .writableByOthers }
         return try contents(of: file)
     }
 
@@ -107,7 +117,7 @@ package enum ConfigurationFile {
     }
 
     /// Reads to the end, because the size may change after it was asked for.
-    private static func contents(of file: Int32) throws(Problem) -> [UInt8] {
+    static func contents(of file: Int32) throws(Problem) -> [UInt8] {
         var bytes: [UInt8] = []
         var piece = [UInt8](repeating: 0, count: 64 * 1024)
         while true {
@@ -118,25 +128,6 @@ package enum ConfigurationFile {
             bytes += piece.prefix(count)
             guard bytes.count <= sizeLimit else { throw .tooLarge(limit: sizeLimit) }
         }
-    }
-
-    /// Whether an access control list gives anybody more than the mode says. Any such entry counts,
-    /// also one that only allows reading. macOS puts entries that deny on some folders; those are fine.
-    ///
-    /// On Linux the mode shows it: its group bits are the most that a list can give.
-    static func hasAllowList(_ file: Int32) -> Bool {
-        #if canImport(Darwin)
-        guard let list = acl_get_fd_np(file, ACL_TYPE_EXTENDED) else { return false }
-        defer { acl_free(UnsafeMutableRawPointer(list)) }
-        var entry: acl_entry_t?
-        var which = ACL_FIRST_ENTRY.rawValue
-        while acl_get_entry(list, which, &entry) == 0, let found = entry {
-            var tag = ACL_UNDEFINED_TAG
-            guard acl_get_tag_type(found, &tag) == 0, tag == ACL_EXTENDED_DENY else { return true }
-            which = ACL_NEXT_ENTRY.rawValue
-        }
-        #endif
-        return false
     }
 }
 

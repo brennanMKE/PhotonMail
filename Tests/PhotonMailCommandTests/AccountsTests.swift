@@ -106,7 +106,7 @@ private struct FixedPassword: PasswordSource {
 @Suite(.timeLimit(.minutes(1))) struct ServingAccountsTests {
     enum Ledger: CaseIterable { case good, missing, damaged, inUse }
 
-    /// The real program. It has no source of passwords, and says so. A ledger that can't be used is reported, and none is made.
+    /// The real program. No password is stored, and it says so. A ledger that can't be used is reported, and none is made.
     @Test(arguments: Ledger.allCases) func theStateOfTheLedgerIsReportedAtTheStart(ledger: Ledger) async throws {
         let folder = try AccountFolder()
         var file: Int32 = -1
@@ -134,25 +134,27 @@ private struct FixedPassword: PasswordSource {
         case .damaged: "it is damaged, and stays as it is"
         case .inUse: "another PhotonMail has it"
         }
+        let password = #"photonmail: no password is stored for the account "work". Store it with photonmail set-password"# + "\n"
+        #expect(child.stderr.hasSuffix(password))
         if let words {
             #expect(child.stderr.hasPrefix("photonmail: no mail can be sent, because of the send ledger in ") && child.stderr.contains(words), "\(child.stderr)")
             #expect(child.stderr.components(separatedBy: "send ledger").count == 2)
         } else {
-            #expect(child.stderr == "")
+            #expect(child.stderr == password)
         }
-        #expect(child.stdout.components(separatedBy: "no mailbox is connected yet, because PhotonMail has no place for passwords").count == 2)
+        #expect(child.stdout.components(separatedBy: "each account is connected when an agent first needs it").count == 2)
         #expect(try folder.files() == before)
-        #expect((try? Data(contentsOf: URL(filePath: folder.ledger))) == content)
+        // A good one is in use, so its time may be written down.
+        if ledger != .good { #expect((try? Data(contentsOf: URL(filePath: folder.ledger))) == content) }
     }
 
     /// With real connectors, which nothing uses here.
     @Test func aSourceOfPasswordsConnectsTheAccounts() async throws {
-        #expect(ConfiguredServer.connecting(with: nil, report: { _ in }) == nil)
-        let connecting = ConfiguredServer.connecting(with: FixedPassword(), report: { _ in })
+        let connecting = ConfiguredServer.connecting(with: { _ in FixedPassword() }, report: { _ in })
         let folder = try AccountFolder()
         let server = try await ConfiguredServer.prepare(path: folder.configuration, connecting: connecting)
         #expect(server.configured.isConnected && !server.announcement.contains("no mailbox"))
-        #expect(server.problems.count == 1 && server.problems[0].contains("it is missing"))
+        #expect(server.problems.count == 2 && server.problems[0].contains("it is missing"))
 
         let without = try AccountFolder(sends: false)
         let error = await #expect(throws: ConfiguredServer.Refusal.self) {
@@ -181,7 +183,7 @@ private struct FixedPassword: PasswordSource {
                 configuration, passwords: FixedPassword(), clock: ContinuousClock(), now: { Int64(time(nil)) }, report: { _ in }
             ) { _ in smtp }
         }
-        #expect(configured.problems == [])
+        #expect(configured.problems.count == 1 && configured.problems[0].hasPrefix("no password is stored"))
         let ports = BoundedAsyncQueue<UInt16>(capacity: 1)
         func audit() -> String { (try? String(contentsOfFile: folder.data + "/audit.jsonl", encoding: .utf8)) ?? "" }
 

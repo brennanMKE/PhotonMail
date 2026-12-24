@@ -188,10 +188,12 @@ package final class Mailbox<Connector: MailConnector, C: Clock>: Sendable where 
         var current: Job? = first
         var loginText: String?
         do {
+            // First, so that nothing is connected for an account without a password.
+            let credentials = try await credentials()
             let transport = try await connect()
             return try await MailConnection.run(over: transport, clock: clock) { input, output in
                 let client = MailClient(input: input, output: output, clock: clock)
-                let login = try await client.logIn(try await credentials())
+                let login = try await client.logIn(credentials)
                 guard login.condition == .ok else {
                     loginText = login.serverText
                     throw MailboxError.loginFailed(serverText: login.serverText)
