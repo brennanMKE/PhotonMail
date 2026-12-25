@@ -91,7 +91,7 @@ struct ReadingServer: Sendable {
             sending: sending?.settings ?? SendingSettings(), now: { now }
         ) { [roles] agent, account in roles[agent].flatMap { $0.account == account ? $0 : nil } }
         (self.service, self.background) = (service, background)
-        server = Server(listeners: [listener], protocols: [HTTP1()], handler: MailServer.MiddlewareHandler(mail: mail))
+        server = Server(listeners: [listener], protocols: [HTTP1.withoutTimeouts], handler: MailServer.MiddlewareHandler(mail: mail))
     }
 
     private static func issue(_ tokens: TokenRegistry, to agent: Agent) throws -> String {

@@ -121,7 +121,7 @@ import Testing
         }
         let mail = try PhotonMail(service: service)
         let listener = InMemoryListener()
-        let server = Server(listeners: [listener], protocols: [HTTP1()], handler: MailServer.MiddlewareHandler(mail: mail))
+        let server = Server(listeners: [listener], protocols: [HTTP1.withoutTimeouts], handler: MailServer.MiddlewareHandler(mail: mail))
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask { try await server.run() }
             defer { group.cancelAll() }

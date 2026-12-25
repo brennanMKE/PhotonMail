@@ -72,6 +72,12 @@ struct TestClient {
     }
 }
 
+extension HTTP1 {
+    /// For servers in memory. PhotonHTTP measures with real time, so on a slow machine it would close the connection of a test that
+    /// connects first and sends later: after 5 seconds without a byte.
+    static let withoutTimeouts = HTTP1(configuration: HTTP1Configuration(timeouts: HTTP1Timeouts(header: nil, idle: nil, body: nil, send: nil)))
+}
+
 /// A server with PhotonMail in its chain, over an in-memory transport.
 struct MailServer {
     let listener = InMemoryListener()
@@ -103,7 +109,7 @@ struct MailServer {
         var configuration = PhotonMail.Configuration()
         configuration.access = access
         let mail = try PhotonMail(configuration: configuration, service: service)
-        server = Server(listeners: [listener], protocols: [HTTP1()], handler: MiddlewareHandler(mail: mail))
+        server = Server(listeners: [listener], protocols: [HTTP1.withoutTimeouts], handler: MiddlewareHandler(mail: mail))
     }
 
     /// Makes a token and returns the header that carries it.
@@ -306,9 +312,11 @@ struct MailServer {
 
     /// The server allows 10 seconds for open connections, and the test's clock never moves.
     @Test func openStreamsDoNotHoldUpShutdown() async throws {
-        let started = ContinuousClock.now
+        var started = ContinuousClock.now
         try await MailServer.run { mail in
             let events = try await mail.openEvents()
+            // Not before: on a slow machine, starting takes seconds.
+            started = .now
             mail.server.requestShutdown()
             // The last chunk: the stream ended properly instead of being cut off.
             #expect(try await events.read().hasSuffix("0\r\n\r\n"))
