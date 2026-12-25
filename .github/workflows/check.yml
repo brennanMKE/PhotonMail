@@ -38,11 +38,13 @@ jobs:
         with:
           persist-credentials: false
       - run: swift --version
-      # Not as root, who may read every file: the tests check that others can't.
+      # Not as root, who may read every file: the tests check that others can't. They also need a folder for
+      # temporary files that nobody else can write to, unlike /tmp.
       - run: |
           useradd --create-home tester
           chown -R tester .
-          runuser -u tester -- env HOME=/home/tester scripts/check.sh
+          runuser -u tester -- mkdir -m 700 /home/tester/tmp
+          runuser -u tester -- env HOME=/home/tester TMPDIR=/home/tester/tmp scripts/check.sh
         env:
           CHECK_TIMEOUT: 2400
           CHECK_JOBS: 4
