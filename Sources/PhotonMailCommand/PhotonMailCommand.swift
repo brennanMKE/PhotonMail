@@ -89,14 +89,12 @@ struct PhotonMailCommand {
         """
 
     static func main() async {
-        // The output may be a pipe, and whoever reads it waits for the address.
-        setvbuf(stdout, nil, _IOLBF, 0)
         switch Command(Array(CommandLine.arguments.dropFirst())) {
         case nil:
-            fputs(usage + "\n", stderr)
+            Output.complain(usage + "\n")
             exit(2)
         case .version:
-            print("photonmail \(PhotonMailVersion.current)")
+            Output.say("photonmail \(PhotonMailVersion.current)")
         case .check(let path):
             exit(await CheckCommand.run(path: path))
         case .createLedger(let path):
@@ -107,7 +105,7 @@ struct PhotonMailCommand {
             exit(await PasswordCommands.remove(account: account, configuration: path))
         case .token:
             // The only place that has it: no file, no log.
-            print(NewToken.text(), terminator: "")
+            Output.say(NewToken.text(), terminator: "")
         case .serve(let port):
             await tryOut { .byteStream(try BSDSocketListener(configuration: .init(host: "127.0.0.1", port: port))) }
         case .serveSocket(let path):
@@ -118,8 +116,8 @@ struct PhotonMailCommand {
         case .serveConfiguration(let path, let log):
             await exitOnError {
                 let output = try log.map { path throws(ServiceLog.Problem) in try ServiceLog(path: path) }
-                let say: @Sendable (String) -> Void = { if let output { output.write($0) } else { print($0) } }
-                let report: @Sendable (String) -> Void = { if let output { output.write($0) } else { fputs("photonmail: \($0)\n", stderr) } }
+                let say: @Sendable (String) -> Void = { if let output { output.write($0) } else { Output.say($0) } }
+                let report: @Sendable (String) -> Void = { if let output { output.write($0) } else { Output.complain("photonmail: \($0)\n") } }
                 raiseFileLimit()
                 do {
                     let configured = try await ConfiguredServer.prepare(
@@ -155,7 +153,7 @@ struct PhotonMailCommand {
     ///   - report: told what happens meanwhile.
     ///   - say: shows one line.
     static func serve(
-        _ configured: ConfiguredServer, report: @escaping @Sendable (String) -> Void, say: @escaping @Sendable (String) -> Void = { print($0) }
+        _ configured: ConfiguredServer, report: @escaping @Sendable (String) -> Void, say: @escaping @Sendable (String) -> Void = { Output.say($0) }
     ) async throws {
         do {
             try await serve(
@@ -184,7 +182,7 @@ struct PhotonMailCommand {
     private static func exitOnError(_ body: @Sendable () async throws -> Void) async {
         do { try await body() }
         catch {
-            fputs("photonmail: \(error)\n", stderr)
+            Output.complain("photonmail: \(error)\n")
             exit(1)
         }
     }
@@ -201,7 +199,7 @@ struct PhotonMailCommand {
     static func serve(
         _ mail: PhotonMail, names: [String] = [], on listener: ServerListener, announcement: String, ending: String = "",
         around: @escaping @Sendable (_ serve: () async throws -> Void) async throws -> Void = { try await $0() },
-        say: @escaping @Sendable (String) -> Void = { print($0) },
+        say: @escaping @Sendable (String) -> Void = { Output.say($0) },
         meanwhile: @escaping @Sendable () async -> Void = {}
     ) async throws {
         let server = Server(listeners: [listener], protocols: [HTTP1()]) {
