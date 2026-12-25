@@ -8,7 +8,7 @@ import Glibc
 import Musl
 #endif
 
-/// `photonmail set-password` and `photonmail remove-password`. No message has a password in it.
+/// `photonmail set-password`, `photonmail remove-password` and `photonmail set-client-secret`. No message has a password in it.
 enum PasswordCommands {
     /// Returns the exit status: 0 only if the password is stored now.
     static func set(account: String, configuration path: String, input: Int32 = STDIN_FILENO) async -> Int32 {
@@ -26,6 +26,24 @@ enum PasswordCommands {
             return 0
         } catch {
             fputs("photonmail: no password was stored: \(error)\n", stderr)
+            return 1
+        }
+    }
+
+    /// Returns the exit status: 0 only if the secret is stored now.
+    static func setClientSecret(provider: String, configuration path: String, input: Int32 = STDIN_FILENO) async -> Int32 {
+        var none = rlimit()
+        setrlimit(RLIMIT_CORE, &none)
+        do {
+            let setup = try await PasswordSetup.open(configuration: path)
+            let destination = try setup.destination(ofProvider: provider)
+            fputs(destination + "\n", stderr)
+            let secret = try await PasswordInput.read(from: input) { fputs($0, stderr) }
+            try await setup.storeClientSecret(secret, for: provider)
+            print("Stored the client secret. PhotonMail uses it after a restart, and only for this issuer and this client.")
+            return 0
+        } catch {
+            fputs("photonmail: no client secret was stored: \(error)\n", stderr)
             return 1
         }
     }

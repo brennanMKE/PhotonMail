@@ -24,6 +24,7 @@ struct PhotonMailCommand {
         case createLedger(path: String)
         case setPassword(account: String, path: String)
         case removePassword(account: String, path: String)
+        case setClientSecret(provider: String, path: String)
         case token
 
         /// Returns `nil` for arguments that aren't a command.
@@ -50,9 +51,9 @@ struct PhotonMailCommand {
             case 2 where arguments[0] == "create-ledger" && !arguments[1].isEmpty && !arguments[1].hasPrefix("-"):
                 self = .createLedger(path: arguments[1])
             // The path has a name of its own, so that a password after the account is an error and isn't taken for a path.
-            case 2 where ["set-password", "remove-password"].contains(arguments[0]) && Self.isName(arguments[1]):
+            case 2 where Self.secretCommands.contains(arguments[0]) && Self.isName(arguments[1]):
                 self = Self.password(arguments[0], arguments[1], CheckCommand.defaultPath)
-            case 4 where ["set-password", "remove-password"].contains(arguments[0]) && Self.isName(arguments[1]) && arguments[2] == "--config"
+            case 4 where Self.secretCommands.contains(arguments[0]) && Self.isName(arguments[1]) && arguments[2] == "--config"
                 && !arguments[3].isEmpty:
                 self = Self.password(arguments[0], arguments[1], arguments[3])
             case 1 where arguments == ["token"]:
@@ -64,8 +65,14 @@ struct PhotonMailCommand {
 
         private static func isName(_ argument: String) -> Bool { !argument.isEmpty && !argument.hasPrefix("-") }
 
-        private static func password(_ name: String, _ account: String, _ path: String) -> Command {
-            name == "set-password" ? .setPassword(account: account, path: path) : .removePassword(account: account, path: path)
+        private static let secretCommands = ["set-password", "remove-password", "set-client-secret"]
+
+        private static func password(_ command: String, _ name: String, _ path: String) -> Command {
+            switch command {
+            case "set-password": .setPassword(account: name, path: path)
+            case "remove-password": .removePassword(account: name, path: path)
+            default: .setClientSecret(provider: name, path: path)
+            }
         }
     }
 
@@ -80,6 +87,8 @@ struct PhotonMailCommand {
                photonmail set-password <account> [--config <path>]
                                                   store the password of an account, typed or from standard input
                photonmail remove-password <account> [--config <path>]
+               photonmail set-client-secret <provider> [--config <path>]
+                                                  store the secret of a provider that people sign in with
                photonmail token                   make a token for an agent, and show it once
                photonmail --version
 
@@ -105,6 +114,8 @@ struct PhotonMailCommand {
             exit(await PasswordCommands.set(account: account, configuration: path))
         case .removePassword(let account, let path):
             exit(await PasswordCommands.remove(account: account, configuration: path))
+        case .setClientSecret(let provider, let path):
+            exit(await PasswordCommands.setClientSecret(provider: provider, configuration: path))
         case .token:
             // The only place that has it: no file, no log.
             print(NewToken.text(), terminator: "")

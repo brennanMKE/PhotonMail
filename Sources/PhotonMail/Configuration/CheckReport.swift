@@ -21,13 +21,24 @@ package struct CheckReport: Sendable, Equatable {
         case problem(PasswordFile.Problem)
     }
 
+    /// What ``SignInFile/states(of:)`` said about the secrets of the providers.
+    package enum ClientSecrets: Sendable, Equatable {
+        case unknown
+        /// In the order of the providers.
+        case states([PasswordState])
+        case problem(SignInFile.Problem)
+    }
+
     /// - Parameter folderProblem: what ``DataFolder/check(_:)`` found, if the file names a folder.
-    package init(_ check: ConfigurationCheck, folderProblem: DataFolder.Problem? = nil, passwords: Passwords = .unknown) {
+    package init(
+        _ check: ConfigurationCheck, folderProblem: DataFolder.Problem? = nil, passwords: Passwords = .unknown,
+        clientSecrets: ClientSecrets = .unknown
+    ) {
         var writer = Writer()
         isUsable = check.configuration != nil && folderProblem == nil
         let errors = check.count(.error) + (folderProblem == nil ? 0 : 1)
         var warnings = check.count(.warning)
-        if let configuration = check.configuration { warnings += writer.explain(configuration, folderProblem, passwords) }
+        if let configuration = check.configuration { warnings += writer.explain(configuration, folderProblem, passwords, clientSecrets) }
 
         if !check.problems.isEmpty {
             writer.line("Problems in the file")
@@ -53,9 +64,11 @@ package struct CheckReport: Sendable, Equatable {
         mutating func line(_ line: String = "") { text += line + "\n" }
 
         /// Returns how many warnings it wrote.
-        mutating func explain(_ configuration: MailConfiguration, _ folderProblem: DataFolder.Problem?, _ passwords: Passwords) -> Int {
+        mutating func explain(
+            _ configuration: MailConfiguration, _ folderProblem: DataFolder.Problem?, _ passwords: Passwords, _ clientSecrets: ClientSecrets
+        ) -> Int {
             var warnings = 0
-            explain(configuration.listening)
+            explain(configuration.listening, peopleAt: configuration.signIn.map { $0.address + PeoplePaths.home })
             if let folder = configuration.dataFolder {
                 line("PhotonMail's own files")
                 line("  Belong in the folder \(quoted(folder)), such as the passwords, the audit log and the count of recipients.")
@@ -71,9 +84,12 @@ package struct CheckReport: Sendable, Equatable {
                 line("  The file has no \"dataFolder\". PhotonMail needs one before it can connect accounts, for the audit log.")
                 line()
             }
-            if configuration.roles.contains(where: { $0.sending != nil }) { explainSending() }
+            if let signIn = configuration.signIn { warnings += explain(signIn, clientSecrets) }
+            if configuration.roles.contains(where: { $0.sending != nil }) { explainSending(hasPeople: !configuration.people.isEmpty) }
+            for person in configuration.people { explain(person, configuration) }
             for (index, account) in configuration.accounts.enumerated() {
                 line("Account \(quoted(account.name.description))")
+                if let person = account.person { line("  Belongs to \(quoted(person)). Nobody else sees its messages or can approve them.") }
                 line("  Sends as \(quoted(account.address.description)) and logs in as \(quoted(account.user)).")
                 switch passwords {
                 case .states(let states):
@@ -137,7 +153,48 @@ package struct CheckReport: Sendable, Equatable {
             return warnings
         }
 
-        private mutating func explain(_ listening: MailConfiguration.Listening?) {
+        /// Returns how many warnings it wrote.
+        private mutating func explain(_ signIn: MailConfiguration.SignInSettings, _ secrets: ClientSecrets) -> Int {
+            var warnings = 0
+            line("Signing in")
+            line("  People open \(signIn.address)\(PeoplePaths.home) in a browser. Who isn't in \"people\" gets nowhere.")
+            if case .problem(let problem) = secrets {
+                line("  warning: Nobody can sign in, because of the file \(quoted(SignInFile.name)) in the folder: \(problem)")
+                warnings += 1
+            }
+            for (index, provider) in signIn.providers.enumerated() {
+                line("  Provider \(quoted(provider.name)), \(quoted(provider.issuer)), where PhotonMail is the client \(quoted(provider.clientID)).")
+                line("    Register this address there: \(signIn.address)\(PeoplePaths.home)/sign-in/\(provider.name)/callback")
+                if case .states(let states) = secrets {
+                    line("    " + SignInFile.words(for: states[index], provider: provider.name))
+                }
+                let support = FreshSignInSupport(issuer: provider.issuer)
+                line("    \(support == .unknown ? "" : "warning: ")\(support.words)")
+                if support != .unknown { warnings += 1 }
+            }
+            line("  This check connects to no provider.")
+            line()
+            return warnings
+        }
+
+        private mutating func explain(_ person: MailConfiguration.Person, _ configuration: MailConfiguration) {
+            line("Person \(quoted(person.name))")
+            line("  Is who \(quoted(person.id.issuer)) calls \(quoted(person.id.subject)).")
+            if person.isRevoked {
+                line("  Is shut out: can't sign in, and no agent of theirs can connect.")
+            }
+            let accounts = configuration.accounts.filter { $0.person == person.name }.map { quoted($0.name.description) }
+            line(accounts.isEmpty
+                ? "  Has no account."
+                : "  Has the \(accounts.count == 1 ? "account" : "accounts") \(accounts.joined(separator: ", ")), and approves the messages from there.")
+            if person.isOwner {
+                line("  Owns this server, so only they can turn sending on again after it was stopped. They can't see or approve the messages of others.")
+            }
+            line()
+        }
+
+        /// - Parameter page: where people sign in, if they can.
+        private mutating func explain(_ listening: MailConfiguration.Listening?, peopleAt page: String?) {
             line("Listening")
             defer { line() }
             guard let listening else {
@@ -152,7 +209,9 @@ package struct CheckReport: Sendable, Equatable {
             } else {
                 line("  Other machines can connect.")
             }
-            line("  Every request needs the token of an agent.")
+            line(page == nil
+                ? "  Every request needs the token of an agent."
+                : "  Every request needs the token of an agent, except for the pages where people sign in.")
             let names = listening.names.map(quoted).joined(separator: ", ")
             line(names.isEmpty
                 ? "  Agents have to call it localhost, or use its address."
@@ -164,16 +223,18 @@ package struct CheckReport: Sendable, Equatable {
         }
 
         /// The limits that are the same for every role. The times are those that the outbox uses.
-        private mutating func explainSending() {
+        private mutating func explainSending(hasPeople: Bool) {
             let settings = MessageOutbox.Settings()
             line("Sending")
             line("  All accounts together can send to at most \(SendLimits.ceiling) recipients in a day. Nothing in the file can change that.")
             line("  Every recipient counts, also if the message then can't be sent.")
             line("  A day is the last 24 hours, not a date. Time while this machine is off doesn't count, so the limits may last longer.")
             line("  A message over a limit is refused. It doesn't wait for a better time, and too many of them stop all sending.")
-            line("  This version of PhotonMail has no way to approve a message yet, so only roles that need no approval can send.")
-            line("  A message that needs your approval waits at most \(Self.words(settings.waitingTime)) for it, and is dropped then.")
-            line("  After your approval it is sent within \(Self.words(settings.approvalTime)), or dropped.")
+            line(hasPeople
+                ? "  A message that needs an approval is approved by the person whose account it is, who sees it and signs in again for it."
+                : "  The file names no people, so nobody can approve a message, and only roles that need no approval can send.")
+            line("  A message that needs an approval waits at most \(Self.words(settings.waitingTime)) for it, and is dropped then.")
+            line("  After the approval it is sent within \(Self.words(settings.approvalTime)), or dropped.")
             line("  A restart drops all messages that wait.")
             line()
         }

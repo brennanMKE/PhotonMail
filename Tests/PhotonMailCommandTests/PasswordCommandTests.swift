@@ -108,6 +108,24 @@ private final class TestTerminal {
 }
 
 @Suite(.timeLimit(.minutes(1))) struct PasswordCommandTests {
+    @Test func aClientSecretIsStoredForItsProvider() async throws {
+        let folder = try PasswordFolder()
+        try Data("""
+            {"version": 1, "groups": {}, "dataFolder": "\(folder.path)/data", "accounts": {}, "roles": {}, "agents": {},
+             "listen": {"address": "127.0.0.1", "port": 8443, "names": ["mail.example.com"], "certificate": "c.pem", "privateKey": "k.pem"},
+             "signIn": {"address": "https://mail.example.com:8443",
+               "providers": {"home": {"issuer": "https://id.example.com", "clientID": "photonmail"}}}}
+            """.utf8).write(to: URL(filePath: folder.configuration))
+        let result = try await folder.run(["set-client-secret", "home", "--config", folder.configuration], input: "invented-secret\n")
+        #expect(result.status == 0 && result.stdout.hasPrefix("Stored the client secret."), "\(result.stderr)")
+        #expect(result.stderr == #"Provider "home": "https://id.example.com", where PhotonMail is the client "photonmail"."# + "\n")
+        let stored = try String(contentsOfFile: folder.path + "/data/sign-in", encoding: .utf8)
+        #expect(stored.contains(#""secret":"invented-secret""#) && !(result.stdout + result.stderr).contains("invented-secret"))
+
+        let unknown = try await folder.run(["set-client-secret", "invented-secret", "--config", folder.configuration], input: "x")
+        #expect(unknown.status == 1 && unknown.stderr.contains(#"It has "home""#) && !unknown.stderr.contains("invented-secret"))
+    }
+
     @Test func fromStandardInput() async throws {
         let folder = try PasswordFolder()
         for (number, input) in ["hunter2", "hunter3\n", "hunter4\r\n"].enumerated() {

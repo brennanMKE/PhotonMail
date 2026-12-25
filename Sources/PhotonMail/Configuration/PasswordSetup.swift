@@ -9,7 +9,7 @@ import Glibc
 import Musl
 #endif
 
-/// Changes the stored passwords, for the commands of the owner.
+/// Changes the stored passwords and the client secrets for signing in, for the commands of the owner.
 ///
 /// They run as PhotonMail's user, or as root with `sudo`. As root, nobody but root may have a say in what is
 /// changed: see ``CheckedPath``. The configuration then has to be in a folder that only root can change, because
@@ -27,6 +27,8 @@ package struct PasswordSetup: Sendable {
         case unknownAccount([String])
         case noPassword
         case passwords(folder: String, PasswordFile.Problem)
+        case unknownProvider([String])
+        case signIn(folder: String, SignInFile.Problem)
 
         package var description: String {
             switch self {
@@ -43,6 +45,10 @@ package struct PasswordSetup: Sendable {
                     + (names.isEmpty ? "It has none at all" : "It has \(names.prefix(20).map { ShownText.shortened($0) }.joined(separator: ", "))")
                     + (names.count > 20 ? " and \(names.count - 20) more" : "")
             case .noPassword: "no password is stored for an account with this name"
+            case .unknownProvider(let names):
+                "\"signIn\" in the configuration has no provider with this name. "
+                    + (names.isEmpty ? "It has none at all" : "It has \(names.map { ShownText.shortened($0) }.joined(separator: ", "))")
+            case .signIn(let folder, let problem): "the file \(ShownText.quoted(folder + "/" + SignInFile.name)): \(problem)"
             case .passwords(let folder, let problem): "the file \(ShownText.quoted(folder + "/" + PasswordFile.name)): \(problem)"
             }
         }
@@ -51,6 +57,8 @@ package struct PasswordSetup: Sendable {
     private let accounts: [MailConfiguration.Account]
     private let folder: String
     private let file: PasswordFile
+    private let providers: [MailConfiguration.SignInSettings.Provider]
+    private let signInFile: SignInFile
     private let owner: uid_t
 
     /// Reads the configuration and checks everything, so that nobody types a password for nothing.
@@ -71,6 +79,8 @@ package struct PasswordSetup: Sendable {
         accounts = configuration.accounts
         self.folder = folder
         file = PasswordFile(dataFolder: folder, calls: calls, isForRoot: isRoot)
+        providers = configuration.signIn?.providers ?? []
+        signInFile = SignInFile(dataFolder: folder, calls: calls, isForRoot: isRoot)
         do throws(PasswordFile.Problem) { owner = try file.owner() } catch { throw .passwords(folder: folder, error) }
         guard !isRoot || configurationOwner == 0 || configurationOwner == owner else { throw .otherOwner(path: path) }
     }
@@ -120,6 +130,28 @@ package struct PasswordSetup: Sendable {
     package func remove(_ account: String) async throws(Problem) {
         guard try await changing({ () throws(PasswordFile.Problem) in try file.remove(account, owner: owner) }) else { throw .noPassword }
     }
+
+    // MARK: Client secrets
+
+    /// What the owner should see before typing the secret: where it will be sent.
+    package func destination(ofProvider name: String) throws(Problem) -> String {
+        let provider = try self.provider(name)
+        return "Provider \(ShownText.quoted(provider.name)): \(ShownText.quoted(provider.issuer)), where PhotonMail is the client \(ShownText.quoted(provider.clientID))."
+    }
+
+    package func storeClientSecret(_ secret: String, for name: String) async throws(Problem) {
+        let provider = try self.provider(name)
+        do throws(PrivateFile.Problem) {
+            try await blocking { [signInFile, owner] () throws(PrivateFile.Problem) in try signInFile.store(secret, for: provider, owner: owner) }
+        } catch { throw .signIn(folder: folder, .init(reason: error)) }
+    }
+
+    private func provider(_ name: String) throws(Problem) -> MailConfiguration.SignInSettings.Provider {
+        guard let provider = providers.first(where: { $0.name.utf8.elementsEqual(name.utf8) }) else { throw .unknownProvider(providers.map(\.name)) }
+        return provider
+    }
+
+    // MARK: Parts
 
     private func account(_ name: String) throws(Problem) -> MailConfiguration.Account {
         guard let account = accounts.first(where: { $0.name.description.utf8.elementsEqual(name.utf8) }) else {

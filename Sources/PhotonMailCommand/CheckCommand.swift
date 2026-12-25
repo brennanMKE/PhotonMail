@@ -29,7 +29,15 @@ enum CheckCommand {
                     passwords = .problem(error)
                 }
             }
-            let report = CheckReport(check, folderProblem: folderProblem, passwords: passwords)
+            var clientSecrets = CheckReport.ClientSecrets.unknown
+            if folderProblem == nil, let folder = check.configuration?.dataFolder, let signIn = check.configuration?.signIn {
+                do throws(SignInFile.Problem) {
+                    clientSecrets = .states(try await SignInFile(dataFolder: folder).states(of: signIn.providers))
+                } catch {
+                    clientSecrets = .problem(error)
+                }
+            }
+            let report = CheckReport(check, folderProblem: folderProblem, passwords: passwords, clientSecrets: clientSecrets)
             print(report.text, terminator: "")
             if !TLSSupport.isAvailable, check.configuration?.listening?.tls != nil {
                 fputs("photonmail: \(TLSSupport.missing)\n", stderr)

@@ -1,7 +1,7 @@
 import AgentInterface
 package import AuditLog
 import HTTPCore
-package import MailTransport
+import MailTransport
 
 #if canImport(Darwin)
 package import Darwin

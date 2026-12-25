@@ -26,6 +26,33 @@ package struct MailConfiguration: Sendable, Equatable {
         package let smtp: Server
         /// For all agents together. `nil` only if no role may send for the account.
         package let limit: AccountLimit?
+        /// The name of the person whose account it is. `nil` exactly if the file names no people.
+        package var person: String? = nil
+    }
+
+    /// Somebody who signs in with a browser. It is always a person at an identity provider and never an email address,
+    /// because an address can pass to somebody else.
+    package struct Person: Sendable, Equatable {
+        package let name: String
+        package let id: PersonID
+        /// The owner of the server. That gives no access to the mail of others.
+        package let isOwner: Bool
+        /// Shut out, with their agents. It is in the file only so that their accounts can stay there.
+        package let isRevoked: Bool
+    }
+
+    /// How people sign in.
+    package struct SignInSettings: Sendable, Equatable {
+        package struct Provider: Sendable, Equatable {
+            /// In PhotonMail's own addresses.
+            package let name: String
+            package let issuer: String
+            package let clientID: String
+        }
+
+        /// PhotonMail's own, as browsers show it, such as `https://mail.example.com:8443`.
+        package let address: String
+        package let providers: [Provider]
     }
 
     package struct Agent: Sendable, Equatable {
@@ -76,6 +103,25 @@ package struct MailConfiguration: Sendable, Equatable {
     /// Where PhotonMail keeps its own files, such as the send ledger: an absolute path, without `/` at its end.
     /// `nil` only if no role may send. ``DataFolder`` checks what is there.
     package let dataFolder: String?
+    /// Empty if the file names none. Then nobody can approve a message.
+    package var people: [Person] = []
+    /// `nil` if nobody can sign in. It is there if there are people.
+    package var signIn: SignInSettings? = nil
+
+    /// The people whose accounts the agent has roles for. The reader makes sure that there is at most one.
+    package func person(of agent: Agent) -> Person? {
+        let names = Set(agent.roles.compactMap { role in accounts.first { $0.name == role.account }?.person })
+        return people.first { names.contains($0.name) }
+    }
+}
+
+/// Who somebody is: an identity provider, and its ID for the person. Another provider may have the same ID for somebody
+/// else.
+package struct PersonID: Sendable, Hashable {
+    package let issuer: String
+    package let subject: String
+
+    package init(issuer: String, subject: String) { (self.issuer, self.subject) = (issuer, subject) }
 }
 
 /// Something wrong with the file, or worth a look.

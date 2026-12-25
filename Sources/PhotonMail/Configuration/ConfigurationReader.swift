@@ -1,5 +1,6 @@
 import AgentInterface
 import MailCore
+import OpenIDConnect
 import Outbox
 import Policy
 
@@ -135,27 +136,42 @@ struct ConfigurationReader {
         guard let fields = fields(of: root, [
             Key("version", "; write \(MailConfiguration.version)"), Key("groups", none), Key("accounts", none),
             Key("agents", none), Key("roles", none), Key("listen", nil), Key("dataFolder", nil),
+            Key("people", nil), Key("signIn", nil),
         ]) else { return nil }
         if let version = fields["version"] { _ = integer(version) }
 
         var groups = table(fields["groups"], "group") { $0.group($1, $2) }
-        var accounts = table(fields["accounts"], "account") { $0.account($1, $2) }
+        let signIn = fields["signIn"].flatMap { self.signIn($0) }
+        // `nil` if the file names none. Then accounts belong to nobody.
+        var people = fields["people"].map { node in table(node, "person") { $0.person($1, $2, providers: signIn?.providers) } }
+        if let people, let node = fields["people"] { checkPeople(people, hasSignIn: fields["signIn"] != nil, at: node) }
+        var accounts = table(fields["accounts"], "account") { $0.account($1, $2, people: &people) }
         var roles = table(fields["roles"], "role") { $0.role($1, $2, groups: &groups, accounts: &accounts) }
         let agents = table(fields["agents"], "agent") { $0.agent($1, $2, roles: &roles) }
         refuseEqualNames(accounts, "account")
         refuseEqualNames(agents, "agent")
+        let ownAgents = agents.values.isEmpty || people == nil ? agents.values : separatePeople(agents, accounts, people?.values ?? [])
         // After the agents, because it depends on their tokens.
         let listening = fields["listen"].flatMap { listening($0) }
         let dataFolder = fields["dataFolder"].flatMap { folderPath($0) }
         requireLimits(roles, accounts, hasDataFolder: fields["dataFolder"] != nil, at: root)
+        if let signIn, let node = fields["signIn"] {
+            check(signIn, listening, isListening: fields["listen"] != nil, hasDataFolder: fields["dataFolder"] != nil, at: node)
+            if people?.entries.isEmpty != false {
+                warn(
+                    "nobody is in \"people\", so nobody gets in. Sign in once at \(signIn.address)\(PeoplePaths.home), and photonmail serve says "
+                        + "what to write there", at: node)
+            }
+        }
 
         guard !hasErrors else { return nil }
         warnAboutUnused(groups, "no role uses this group")
         warnAboutUnused(accounts, "no role uses this account")
         warnAboutUnused(roles, "no agent has this role")
+        if let people { warnAboutUnused(people, "no account belongs to this person") }
         return MailConfiguration(
-            groups: groups.values, accounts: accounts.values, roles: roles.values, agents: agents.values,
-            listening: listening, dataFolder: dataFolder)
+            groups: groups.values, accounts: accounts.values, roles: roles.values, agents: ownAgents,
+            listening: listening, dataFolder: dataFolder, people: people?.values ?? [], signIn: signIn)
     }
 
     /// Whoever may send needs the limit of the account, and the folder where recipients are counted. There is no
@@ -210,11 +226,14 @@ struct ConfigurationReader {
         return checked(at: node) { () throws(RoleError) in try PeopleGroup(name: name, members: members) }
     }
 
-    private mutating func account(_ name: String, _ node: Node) -> MailConfiguration.Account? {
+    private mutating func account(
+        _ name: String, _ node: Node, people: inout Table<MailConfiguration.Person>?
+    ) -> MailConfiguration.Account? {
         let accountName = checked(at: node) { () throws(RoleError) in try AccountName(name) }
         guard let fields = fields(of: node, [
-            Key("address"), Key("user"), Key("imap"), Key("smtp"), Key("recipientsPerDay", nil),
+            Key("address"), Key("user"), Key("imap"), Key("smtp"), Key("recipientsPerDay", nil), Key("person", nil),
         ]) else { return nil }
+        let person = self.person(of: node, fields["person"], in: &people)
         let address = fields["address"].flatMap { address($0) }
         let user = fields["user"].flatMap { plainText($0, limit: 256) }
         let imap = fields["imap"].flatMap { server($0, portsWithoutTLS: [143]) }
@@ -224,9 +243,196 @@ struct ConfigurationReader {
             limit = AccountLimit(recipientsPerDay: number)
             if limit == nil { error("must be from 1 to \(SendLimits.ceiling)", at: node) }
         }
-        guard let accountName, let address, let user, let imap, let smtp, (limit != nil) == (fields["recipientsPerDay"] != nil)
+        guard let accountName, let address, let user, let imap, let smtp, (limit != nil) == (fields["recipientsPerDay"] != nil),
+              (person != nil) == (people != nil)
         else { return nil }
-        return .init(name: accountName, address: address, user: user, imap: imap, smtp: smtp, limit: limit)
+        return .init(name: accountName, address: address, user: user, imap: imap, smtp: smtp, limit: limit, person: person)
+    }
+
+    // MARK: People
+
+    /// The most people in a file.
+    static let peopleLimit = 100
+
+    /// Every account belongs to exactly one person, if the file names any.
+    private mutating func person(of account: Node, _ node: Node?, in people: inout Table<MailConfiguration.Person>?) -> String? {
+        guard var table = people else {
+            if let node { error("the file has no \"people\", so an account can't belong to one", at: node) }
+            return nil
+        }
+        guard let node else {
+            error("\"person\" is missing: write whose account it is, with a name from \"people\"", at: account)
+            return nil
+        }
+        guard let name = text(node) else { return nil }
+        let found = use(name, "person", in: &table, at: node)
+        people = table
+        return found?.name
+    }
+
+    /// - Parameter providers: `nil` if they couldn't be read, which was reported.
+    private mutating func person(
+        _ name: String, _ node: Node, providers: [MailConfiguration.SignInSettings.Provider]?
+    ) -> MailConfiguration.Person? {
+        if let problem = Self.problem(inPlainText: name, limit: Role.nameLimit) {
+            report(.error, "the name of a person " + problem, offset: node.start, path: node.path)
+        }
+        guard let fields = fields(of: node, [
+            Key("issuer", "; photonmail serve says what to write when somebody signs in who isn't in the file"),
+            Key("subject", "; photonmail serve says what to write when somebody signs in who isn't in the file"),
+            Key("owner", nil), Key("revoked", nil),
+        ]) else { return nil }
+        let issuer = fields["issuer"].flatMap { text($0) }
+        if let issuer, let node = fields["issuer"], let providers, !providers.contains(where: { $0.issuer == issuer }) {
+            error(
+                "no provider in \"signIn\" has this issuer; it must be written exactly as there"
+                    + (ShownText.nearest(to: issuer, in: providers.lazy.map(\.issuer)).map { "; did you mean \(ShownText.shortened($0))?" } ?? ""),
+                at: node)
+        }
+        var subject = fields["subject"].flatMap { plainText($0, limit: 255) }
+        if let text = subject, let node = fields["subject"], !text.utf8.allSatisfy({ $0 < 0x7F }) || text.contains("@") {
+            // Some providers do have an `@` in it, so that alone is no mistake.
+            if text.contains("@") {
+                warn("this looks like an email address; it must be the ID that the provider has for the person (its \"sub\")", at: node)
+            } else {
+                error("must be the ID that the provider has for the person, which has only ASCII characters", at: node)
+                subject = nil
+            }
+        }
+        let isOwner = fields["owner"].map { boolean($0) } ?? false
+        let isRevoked = fields["revoked"].map { boolean($0) } ?? false
+        guard let issuer, let subject, let isOwner, let isRevoked else { return nil }
+        return .init(name: name, id: PersonID(issuer: issuer, subject: subject), isOwner: isOwner, isRevoked: isRevoked)
+    }
+
+    private mutating func checkPeople(_ people: Table<MailConfiguration.Person>, hasSignIn: Bool, at node: Node) {
+        refuseEqualNames(people, "person")
+        guard !people.isUnreadable, !people.entries.isEmpty else { return }
+        if people.entries.count > Self.peopleLimit { error("there can't be more than \(Self.peopleLimit) people", at: node) }
+        if !hasSignIn { error("\"signIn\" is missing: it says where people sign in", at: node) }
+        var seen: [PersonID: String] = [:]
+        for entry in people.entries {
+            guard let person = entry.value else { continue }
+            if let other = seen.updateValue(person.name, forKey: person.id) {
+                error("this is the same person as \(ShownText.shortened(other)): the issuer and the subject are the same", at: entry.node)
+            }
+        }
+        // Without a value, something else in the entry is wrong and was reported.
+        let owners = people.values.filter(\.isOwner)
+        if people.values.count == people.entries.count, owners.count != 1 {
+            error(
+                owners.isEmpty
+                    ? "nobody is the owner of this server; write \"owner\": true for the person who may turn sending on again after it was stopped"
+                    : "only one person can be the owner of this server", at: node)
+        }
+    }
+
+    /// An agent belongs to one person, so that nobody's agent sees the mail of another. Returns the agents, those of
+    /// people who are shut out without a token that works.
+    private mutating func separatePeople(
+        _ agents: Table<MailConfiguration.Agent>, _ accounts: Table<MailConfiguration.Account>, _ people: [MailConfiguration.Person]
+    ) -> [MailConfiguration.Agent] {
+        var owners: [AccountName: String] = [:]
+        for account in accounts.values { owners[account.name] = account.person }
+        let revoked = Set(people.filter(\.isRevoked).map(\.name))
+        var result: [MailConfiguration.Agent] = []
+        for entry in agents.entries {
+            guard let agent = entry.value else { continue }
+            var names: [String] = []
+            for name in agent.roles.compactMap({ owners[$0.account] }) where !names.contains(name) { names.append(name) }
+            if names.count > 1 {
+                error(
+                    "the agent has roles for accounts of \(ShownText.shortened(names[0])) and \(ShownText.shortened(names[1])); "
+                        + "an agent can only use the accounts of one person", at: entry.node)
+            }
+            guard names.contains(where: revoked.contains) else {
+                result.append(agent)
+                continue
+            }
+            validTokenCount -= agent.tokens.count
+            result.append(.init(name: agent.name, roles: agent.roles, revokedTokens: agent.revokedTokens + agent.tokens.map(\.agent.tokenID)))
+        }
+        return result
+    }
+
+    // MARK: Signing in
+
+    private mutating func signIn(_ node: Node) -> MailConfiguration.SignInSettings? {
+        guard let fields = fields(of: node, [
+            Key("address", "; write how browsers reach PhotonMail, such as https://mail.example.com:8443"), Key("providers"),
+        ]) else { return nil }
+        var address = fields["address"].flatMap { text($0) }
+        if let text = address, let node = fields["address"], Self.webAddress(text) == nil {
+            error("must be like https://mail.example.com:8443: https, a name in lower case, and nothing after the port", at: node)
+            address = nil
+        }
+        let providers = fields["providers"].map { table($0, "provider") { $0.provider($1, $2) } }
+        if let providers, let node = fields["providers"], !providers.isUnreadable {
+            if providers.entries.isEmpty { error("at least one provider is needed", at: node) }
+            if providers.entries.count > 10 { error("there can't be more than 10 providers", at: node) }
+            var seen: Set<String> = []
+            for entry in providers.entries {
+                guard let provider = entry.value, !seen.insert(provider.issuer).inserted else { continue }
+                error("another provider has this issuer already", at: entry.node)
+            }
+        }
+        guard let address, let providers, providers.values.count == providers.entries.count, !providers.isUnreadable else { return nil }
+        return .init(address: address, providers: providers.values)
+    }
+
+    private mutating func provider(_ name: String, _ node: Node) -> MailConfiguration.SignInSettings.Provider? {
+        let isName = (1...64).contains(name.utf8.count) && name.utf8.allSatisfy { byte in
+            switch byte {
+            case 0x30...0x39, 0x61...0x7A, 0x2D: true
+            default: false
+            }
+        }
+        if !isName {
+            report(
+                .error, "the name of a provider is part of an address, so it can only have lower case letters, digits and -",
+                offset: node.start, path: node.path)
+        }
+        guard let fields = fields(of: node, [Key("issuer"), Key("clientID")]) else { return nil }
+        let issuer = fields["issuer"].flatMap { text($0) }
+        let clientID = fields["clientID"].flatMap { plainText($0, limit: 256) }
+        guard isName, let issuer, let clientID, let place = fields["issuer"] else { return nil }
+        // Never without TLS, not even on this machine: another program could take the provider's port while it isn't
+        // running, and then sign in as anybody.
+        guard (try? ProviderConfiguration(name: name, issuer: issuer, clientID: clientID)) != nil else {
+            error("must be the https address of the provider, exactly as it writes it itself, without a query", at: place)
+            return nil
+        }
+        return .init(name: name, issuer: issuer, clientID: clientID)
+    }
+
+    /// People use browsers, which keep the cookies of a sign-in only with HTTPS.
+    private mutating func check(
+        _ signIn: MailConfiguration.SignInSettings, _ listening: MailConfiguration.Listening?, isListening: Bool, hasDataFolder: Bool, at node: Node
+    ) {
+        if !hasDataFolder {
+            error("\"dataFolder\" is missing: PhotonMail keeps the secrets for signing in there; for example \"dataFolder\": \"/var/lib/photonmail\"", at: node)
+        }
+        guard isListening, let listening, let (host, port) = Self.webAddress(signIn.address) else { return }
+        if listening.tls == nil {
+            error("signing in needs HTTPS: \"certificate\" and \"privateKey\" are missing in \"listen\"", at: node)
+        }
+        if !(listening.names.isEmpty ? ["localhost"] : listening.names).contains(host) {
+            error("the name in \"address\" must be one of the \"names\" in \"listen\"", at: node)
+        }
+        if listening.port != 0, listening.port != port {
+            error("\"address\" leads to port \(port), but \"listen\" says \(listening.port)", at: node)
+        }
+    }
+
+    /// The name and the port of an address like `https://mail.example.com:8443`, or `nil` if it is anything else.
+    private static func webAddress(_ text: String) -> (host: String, port: UInt16)? {
+        guard text.hasPrefix("https://"), text == text.lowercased() else { return nil }
+        let parts = text.dropFirst(8).split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+        guard let host = parts.first, isServerName(String(host)) else { return nil }
+        guard parts.count == 2 else { return (String(host), 443) }
+        // Browsers leave out the usual port, and compare the whole address.
+        guard let port = UInt16(parts[1]), port > 0, port != 443, String(port) == parts[1] else { return nil }
+        return (String(host), port)
     }
 
     private mutating func server(_ node: Node, portsWithoutTLS: Set<Int>) -> MailConfiguration.Server? {

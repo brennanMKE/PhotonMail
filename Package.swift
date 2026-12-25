@@ -60,10 +60,10 @@ let package = Package(
         library("SMTP", ["MailCore", "MailTransport", "Outbox"]),
         // No Outbox here, so agent code can't reach the approval functions.
         library("AgentInterface", ["MailCore", "Policy", photon("HTTPCore")]),
-        // The only target that connects the parts.
+        // The only target that connects the parts. The only one with OpenIDConnect too, so nothing else can sign anybody in.
         library("PhotonMail", [
             "MailCore", "MailTransport", "IMAP", "SMTP", "Policy", "Outbox", "AuditLog", "AgentInterface",
-            photon("HTTPCore"),
+            photon("HTTPCore"), photon("OpenIDConnect"), photon("Auth"),
         ]),
         // Not named "photonmail": it would collide with PhotonMail on a case-insensitive disk.
         .executableTarget(
@@ -88,7 +88,11 @@ let package = Package(
         tests("Outbox"),
         tests("SMTP", ["MailTestSupport", "Outbox", "AuditLog", "Policy"]),
         tests("AgentInterface", [photon("HTTPCore")]),
-        tests("PhotonMail", ["AgentInterface", "MailCore", "MailTestSupport", "Outbox", photon("HTTP1"), photon("HTTPServer"), photon("HTTPTestSupport")]),
+        tests("PhotonMail", [
+            "AgentInterface", "MailCore", "MailTestSupport", "Outbox", photon("HTTP1"), photon("HTTPServer"), photon("HTTPTestSupport"),
+            // For the identity provider that tests invent: it signs with keys that exist only in memory.
+            photon("ACME"), photon("Auth"), photon("NetworkTransport"), photon("OpenIDConnect"),
+        ]),
         tests("PhotonMailCommand", ["AgentInterface", "IMAP", "MailTransport", "MailTestSupport", photon("HTTP1"), photon("HTTPServer"), photon("HTTPTestSupport"), photon("NetworkTransport")]),
         tests("MailTestSupport", [photon("HTTPTestSupport")]),
     ],
