@@ -21,6 +21,8 @@ struct HTMLPage {
     static let markLimit = 3
     /// Empty lines in a row. More could push what follows out of sight.
     static let emptyLineLimit = 2
+    /// Spaces in a row. More could do the same, because lines are wrapped.
+    static let spaceLimit = 40
 
     private(set) var bytes: [UInt8] = []
 
@@ -49,8 +51,7 @@ struct HTMLPage {
     /// One line of text. Everything that can't be seen, also a line break, is shown as its number.
     mutating func text(_ text: String) {
         markup("<bdi>")
-        var (canCombine, marks) = (false, 0)
-        for scalar in text.unicodeScalars { add(scalar, &canCombine, &marks) }
+        line(text)
         markup("</bdi>")
     }
 
@@ -66,11 +67,32 @@ struct HTMLPage {
             }
             endEmptyLines(&empty)
             if index > 0 { markup("\n") }
-            var (canCombine, marks) = (false, 0)
-            for scalar in line.unicodeScalars { add(scalar, &canCombine, &marks) }
+            self.line(line)
         }
         endEmptyLines(&empty)
         markup("</div>")
+    }
+
+    private mutating func line(_ text: some StringProtocol) {
+        var (canCombine, marks, spaces) = (false, 0, 0)
+        func hidden(_ page: inout HTMLPage) {
+            if spaces > Self.spaceLimit {
+                page.markup("<mark>")
+                page.number(spaces - Self.spaceLimit)
+                page.markup(" more spaces</mark>")
+                // A mark must not change the end of ours.
+                canCombine = false
+            }
+            spaces = 0
+        }
+        for scalar in text.unicodeScalars {
+            if scalar == " " {
+                spaces += 1
+                if spaces > Self.spaceLimit { continue }
+            } else { hidden(&self) }
+            add(scalar, &canCombine, &marks)
+        }
+        hidden(&self)
     }
 
     private mutating func endEmptyLines(_ count: inout Int) {

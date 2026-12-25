@@ -233,6 +233,19 @@ private let firstPage = "/mail/people"
             == "<div class=\"text\" dir=\"auto\">a\n\n\nb\n\n\n<mark>498 more empty lines</mark>\nc\n\n\n<mark>3 more empty lines</mark></div>")
     }
 
+    /// The spaces would push what follows out of sight.
+    @Test func manySpacesHideNothing() {
+        let shown = String(repeating: " ", count: HTMLPage.spaceLimit), many = String(repeating: " ", count: 100_000)
+        var page = HTMLPage(title: "x")
+        let start = page.bytes.count
+        page.text("a\(shown)b")
+        page.text("a\(many)\u{301}b")
+        page.lines("a\(many)b\nc\(many)")
+        let mark = "\(shown)<mark>99960 more spaces</mark>"
+        #expect(String(decoding: page.bytes[start...], as: UTF8.self) == "<bdi>a\(shown)b</bdi><bdi>a\(mark)<mark>U+0301</mark>b</bdi>"
+            + "<div class=\"text\" dir=\"auto\">a\(mark)b\nc\(mark)</div>")
+    }
+
     @Test func theMessageIsShownAsItWouldGoOut() async throws {
         try await PeopleWorld.run { (world: PeopleWorld) async throws in
             try await world.submit("{\"to\":[\"bob@example.com\"],\"cc\":[\"dan@example.com\"],\"bcc\":[\"carol@example.org\"],"
