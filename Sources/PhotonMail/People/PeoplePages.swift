@@ -207,6 +207,8 @@ struct PeoplePages: HTTPHandler {
     /// Whether anything is sent at all. Only for the owner of the server.
     private func show(_ sending: OwnerDecisions.SendingState?, _ answer: OwnerDecisions.Answer?, in page: inout HTMLPage) {
         page.markup("<h2>Sending</h2>")
+        // What is known about sending may be from before the decision.
+        guard answer != .beingChecked else { return page.markup("<p>Your decision is being checked.</p>") }
         if case .refused(let reason) = answer { warn(reason, in: &page) }
         switch sending {
         case nil: page.markup("<p>One moment.</p>")
