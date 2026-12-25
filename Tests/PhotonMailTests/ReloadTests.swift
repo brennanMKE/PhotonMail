@@ -1,3 +1,4 @@
+import MailTestSupport
 import AgentInterface
 import Foundation
 import HTTP1
@@ -76,7 +77,7 @@ private struct Running {
             defer { group.cancelAll() }
             _ = try await server.waitUntilRunning()
             // The mail system starts a moment after the server.
-            while try await running.request("GET /mail/status", running.other).hasPrefix("HTTP/1.1 503 ") { await Task.yield() }
+            while try await running.request("GET /mail/status", running.other).hasPrefix("HTTP/1.1 503 ") { try await pause() }
             try await body(running)
             server.requestShutdown()
             try await group.waitForAll()

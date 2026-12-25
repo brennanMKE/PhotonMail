@@ -3,7 +3,7 @@
 import copy
 import unittest
 
-from check_rules import ledger_problems, owner_problems, package_problems, source_problems, test_run_problems
+from check_rules import ledger_problems, owner_problems, package_problems, source_problems, test_run_problems, waiting_problems
 
 
 def target(name, *dependencies, kind="regular"):
@@ -105,6 +105,14 @@ class LedgerRules(unittest.TestCase):
             self.assertEqual(len(ledger_problems({allowed: line + "\n" + line})), 1)
             self.assertEqual(len(ledger_problems({"PhotonMailCommand/ConfiguredServer.swift": line})), 1, line)
         self.assertEqual(ledger_problems({"PhotonMail/A.swift": "/// Never call SendLedger.create(folder:)."}), [])
+
+
+class WaitingRules(unittest.TestCase):
+    def test_a_wait_must_end(self):
+        for line in ("while !isReady { await Task.yield() }", "    await Task.yield()", "while a { for _ in 0..<n { b() }; await Task.yield() }"):
+            self.assertEqual(len(waiting_problems({"ATests/A.swift": line})), 1, line)
+        for line in ("while !isReady { try await pause() }", "for _ in 0..<50 { await Task.yield() }", "/// Not `Task.yield()`."):
+            self.assertEqual(waiting_problems({"ATests/A.swift": line}), [], line)
 
 
 class TestRunRules(unittest.TestCase):

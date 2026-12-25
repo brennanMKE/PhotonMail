@@ -125,7 +125,7 @@ struct ReadingServer: Sendable {
                 group.addTask { try await mail.background.run { try await mail.server.run() } }
                 defer { group.cancelAll() }
                 _ = try await mail.server.waitUntilRunning()
-                while !mail.service.handOff.isOpen { await Task.yield() }
+                while !mail.service.handOff.isOpen { try await pause() }
                 try await body(mail)
                 mail.server.requestShutdown()
                 try await stopping(mail)

@@ -170,7 +170,7 @@ private struct Schemas {
             func get(_ path: String) async throws -> Response { try Response(Array(try await mail.request("GET", "/mail" + path).utf8)) }
             let stream = try await mail.openEvents()
             _ = try await mail.submit("stall")
-            while mail.worker.performed.withLock({ $0 }) == 0 { await Task.yield() }
+            while mail.worker.performed.withLock({ $0 }) == 0 { try await pause() }
             _ = try await mail.submit("waiting")
             for form in ReadingForm.allCases { try check(try await post(form.rawValue), "post", command + form.rawValue) }
             try check(try await get("/accounts/work/events"), "get", events)

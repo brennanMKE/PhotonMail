@@ -70,11 +70,11 @@ final class ScriptedConnector: MailConnector {
         try await Self.run([first, SessionTests.login + Self.noop], clock: clock) { mailbox, connector in
             try await Self.noop(mailbox)
             // Once only, when the idle timer runs: a clock that goes on would time out the logout.
-            while !clock.requestedSleeps.contains(.init(offset: .seconds(300))) { await Task.yield() }
+            while !clock.requestedSleeps.contains(.init(offset: .seconds(300))) { try await pause() }
             #expect(!connector.connections[0].client.base.base.isClosed)
             clock.advance(by: .seconds(300))
-            while !connector.connections[0].client.base.base.isClosed { await Task.yield() }
-            while clock.sleeperCount > 0 { await Task.yield() }
+            while !connector.connections[0].client.base.base.isClosed { try await pause() }
+            while clock.sleeperCount > 0 { try await pause() }
             try await Self.noop(mailbox)
             #expect(connector.count == 2)
         }
@@ -137,7 +137,7 @@ final class ScriptedConnector: MailConnector {
         try await Self.run([SessionTests.login + [.expectTagged("NOOP"), .send("* 1 EXISTS"), .expectEnd], SessionTests.login + Self.noop]) { mailbox, connector in
             let request = Task { try await Self.noop(mailbox) }
             // Greeting, login, and the line after the command, which shows that the server has it.
-            while connector.connections[0].counts.receives < 3 { await Task.yield() }
+            while connector.connections[0].counts.receives < 3 { try await pause() }
             request.cancel()
             await #expect(throws: CancellationError.self) { try await request.value }
             try await Self.noop(mailbox)
@@ -154,7 +154,7 @@ final class ScriptedConnector: MailConnector {
         try await Self.run(scripts, clock: clock) { mailbox, connector in
             for index in 0..<limit {
                 let request = Task { try await Self.noop(mailbox) }
-                while connector.connections[index].counts.receives < 3 { await Task.yield() }
+                while connector.connections[index].counts.receives < 3 { try await pause() }
                 request.cancel()
                 await #expect(throws: CancellationError.self) { try await request.value }
             }

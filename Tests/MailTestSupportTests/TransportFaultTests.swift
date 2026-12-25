@@ -29,11 +29,11 @@ import Testing
         #expect(await Self.readOnce(connection) == .failure(.connectionLost))
     }
 
-    @Test func stalledPeer() async {
+    @Test func stalledPeer() async throws {
         let connection = TestConnection()
         let clock = ManualClock()
         async let result = Self.readOnce(connection, clock: clock, timeout: .seconds(300))
-        await clock.waitForSleeper(within: .seconds(300))
+        try await clock.waitForSleeper(within: .seconds(300))
         clock.advance(by: .seconds(300))
         #expect(await result == .failure(.timedOut))
     }

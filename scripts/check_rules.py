@@ -69,6 +69,18 @@ def ledger_problems(files):
     return problems
 
 
+def waiting_problems(files):
+    """Loops in `files`, a dictionary of path below Tests/ to text, that go on after the test's time limit."""
+    problems = []
+    for path, text in sorted(files.items()):
+        for number, line in enumerate(text.split("\n"), 1):
+            code = re.sub(r"//.*", "", line)
+            # A few turns are fine: `for _ in 0..<50 { await Task.yield() }`.
+            if re.search(r"\bTask\s*\.\s*yield\b", code) and not re.search(r"\bfor \w+ in [^{]*\{ await Task\.yield\(\) \}", code):
+                problems.append(f"{path}:{number}: use `try await pause()`, because a loop that only yields never ends")
+    return problems
+
+
 IMPORT = re.compile(
     r"^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:(?:public|package|internal|fileprivate|private)\s+)?"
     r"import\s+(?:(?:struct|class|enum|protocol|func|var|let|typealias)\s+)?(\w+)", re.M)

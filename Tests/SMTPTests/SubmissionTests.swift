@@ -370,7 +370,7 @@ import Testing
                 input: input, output: output, clock: clock, credentials: CommandTests.credentials, envelope: Self.envelope(), timeouts: timeouts
             ).submit(maySend: { true }) { chunks.popFirst() }
         }
-        await clock.waitForSleeper(within: .seconds(seconds))
+        try await clock.waitForSleeper(within: .seconds(seconds))
         clock.advance(by: .seconds(seconds))
         let result = try await ended
         if replies == 7 {
@@ -398,7 +398,7 @@ import Testing
                 timeouts: timeouts
             ).submit(maySend: { true }) { chunks.popFirst() }
         }
-        await clock.waitForSleeper(within: .seconds(10))
+        try await clock.waitForSleeper(within: .seconds(10))
         clock.advance(by: .seconds(10))
         let result = try await ended
         #expect(result == .notSent(.init(reason: .interrupted(.connection(.timedOut)), reply: nil)))
@@ -426,7 +426,7 @@ import Testing
                         ).submit(maySend: { true }) { chunks.popFirst() }
                     }
                 }
-                await clock.waitForSleeper(within: .seconds(1))
+                try await clock.waitForSleeper(within: .seconds(1))
                 client.cancelAll()
                 let result = try await client.next()
                 #expect(result == .uncertain(.init(reason: .connection(.cancelled), reply: nil)))

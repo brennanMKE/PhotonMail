@@ -1,3 +1,4 @@
+import MailTestSupport
 import HTTPCore
 import Synchronization
 import Testing
@@ -249,7 +250,7 @@ extension TokenRegistry {
         let keptAgent = agent("kept", "kept")
         let kept = try registry.issue(to: keptAgent)
         let revoked = Atomic<Int>(0)
-        await withTaskGroup(of: Void.self) { group in
+        try await withThrowingTaskGroup(of: Void.self) { group in
             for _ in 0..<4 {
                 group.addTask {
                     while true {
@@ -259,15 +260,16 @@ extension TokenRegistry {
                         }
                         if registry.agent(for: kept) != keptAgent { Issue.record("another token was refused") }
                         if count == agents.count { return }
-                        await Task.yield()
+                        try await pause()
                     }
                 }
             }
             for n in agents.indices {
                 #expect(registry.revoke("\(n)"))
                 revoked.store(n + 1, ordering: .releasing)
-                await Task.yield()
+                try await pause()
             }
+            try await group.waitForAll()
         }
     }
 }

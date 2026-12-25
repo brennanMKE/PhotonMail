@@ -1,3 +1,4 @@
+import MailTestSupport
 import Foundation
 import HTTPCore
 import MailCore
@@ -44,7 +45,7 @@ import Testing
     }
 
     private func wait(_ mail: ReadingServer, for state: String, of id: String) async throws {
-        while try await !status(mail, id).contains(#""state":"\#(state)""#) { await Task.yield() }
+        while try await !status(mail, id).contains(#""state":"\#(state)""#) { try await pause() }
     }
 
     @Test(arguments: [false, true]) func aSentMessageIsNotSentAgain(isReply: Bool) async throws {
@@ -86,7 +87,7 @@ import Testing
         var files: [(state: String?, bytes: Data)] = []
         try await run(world) { mail in
             id = try await submit(mail).id
-            await world.server.waitForAttempts(1)
+            try await world.server.waitForAttempts(1)
             // Accepted, and not on its way.
             files.append((nil, try #require(FileManager.default.contents(atPath: ledger))))
             world.server.set(.holdsData)
@@ -95,7 +96,7 @@ import Testing
                 mail.clock.advance(by: .seconds(1))
                 for _ in 0..<50 { await Task.yield() }
             }
-            await world.server.waitUntilHolding()
+            try await world.server.waitUntilHolding()
             // It has a permit, and the server doesn't have it yet.
             files.append(("unknown", try #require(FileManager.default.contents(atPath: ledger))))
             world.server.set(.holdsAnswer)
@@ -204,11 +205,11 @@ import Testing
             let id = try await submit(mail).id
             try await wait(mail, for: "sent", of: id)
             mail.clock.advance(by: Submissions.lifetime)
-            while try await mail.request("GET", "/mail/accounts/work/operations/\(id)").status != 404 { await Task.yield() }
+            while try await mail.request("GET", "/mail/accounts/work/operations/\(id)").status != 404 { try await pause() }
             let again = try await submit(mail)
             #expect(again.id == id && again.state == "sent")
             mail.clock.advance(by: .seconds(16 * 60))
-            while try await mail.request("GET", "/mail/accounts/work/operations/\(id)").status != 404 { await Task.yield() }
+            while try await mail.request("GET", "/mail/accounts/work/operations/\(id)").status != 404 { try await pause() }
             #expect(try await submit(mail, SubmittingTests.message.replacing("Hello", with: "Bye")).text.contains("This key was used for another message."))
         }
         #expect(world.server.sent.count == 1)

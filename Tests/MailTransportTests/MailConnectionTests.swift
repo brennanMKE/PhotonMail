@@ -67,13 +67,13 @@ import Testing
         let clock = ManualClock()
         try await MailConnection.run(over: client, clock: clock) { input, output in
             async let advancing: Void = {
-                await clock.waitForSleeper(within: .seconds(30))
+                try await clock.waitForSleeper(within: .seconds(30))
                 clock.advance(by: .seconds(30))
             }()
             await #expect(throws: MailConnectionError.timedOut) {
                 _ = try await Self.read(input, deadline: clock.now.advanced(by: .seconds(30)))
             }
-            await advancing
+            try await advancing
             // Everything after a timeout fails, and says nothing was sent.
             await #expect(throws: MailSendError(reason: .timedOut, delivery: .nothingSent)) {
                 try await output.send(ByteBuffer("x"))
@@ -86,14 +86,14 @@ import Testing
         let clock = ManualClock()
         try await MailConnection.run(over: client, clock: clock) { _, output in
             async let advancing: Void = {
-                await clock.waitForSleeper(within: .seconds(10))
+                try await clock.waitForSleeper(within: .seconds(10))
                 clock.advance(by: .seconds(10))
             }()
             // Nobody reads, so the write stops partway.
             await #expect(throws: MailSendError(reason: .timedOut, delivery: .uncertain)) {
                 try await output.send(ByteBuffer("a long enough message"), deadline: clock.now.advanced(by: .seconds(10)))
             }
-            await advancing
+            try await advancing
         }
         #expect(client.isClosed)
     }
@@ -171,15 +171,15 @@ import Testing
                     return nil
                 } catch { return error }
             }()
-            await clock.waitForSleeper(within: .seconds(1000))
+            try await clock.waitForSleeper(within: .seconds(1000))
             async let advancing: Void = {
-                await clock.waitForSleeper(within: .seconds(5))
+                try await clock.waitForSleeper(within: .seconds(5))
                 clock.advance(by: .seconds(5))
             }()
             await #expect(throws: MailSendError(reason: .timedOut, delivery: .uncertain)) {
                 try await output.send(ByteBuffer("a long enough message"), deadline: ManualClock.Instant(offset: .seconds(5)))
             }
-            await advancing
+            try await advancing
             #expect(await reading == .timedOut)
         }
     }

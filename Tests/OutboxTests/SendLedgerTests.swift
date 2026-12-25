@@ -1,3 +1,4 @@
+import MailTestSupport
 import Foundation
 @testable import Outbox
 import Testing
@@ -158,14 +159,21 @@ import Testing
     @Test func stoppingHoldsWithoutTheTask() async throws {
         let ledger = makeLedger()
         let requests = try (0..<SendLedger.waitingLimit).map { try makeRequest($0, count: 1) }
-        await withTaskGroup(of: SendRefusal?.self) { group in
+        try await withThrowingTaskGroup(of: SendRefusal?.self) { group in
             for request in requests { group.addTask { await send(ledger, request) } }
-            while ledger.waitingCount < SendLedger.waitingLimit { await Task.yield() }
+            do { while ledger.waitingCount < SendLedger.waitingLimit { try await pause() } } catch {
+                // The requests that wait would wait forever, and the test with them.
+                await withTaskGroup(of: Void.self) { runner in
+                    runner.cancelAll()
+                    runner.addTask { await ledger.run() }
+                }
+                throw error
+            }
             let error = await attempt { () async throws(LedgerError) in try await ledger.stop() }
             #expect(error == .notAccepted)
-            await withTaskGroup(of: Void.self) { runner in
+            try await withThrowingTaskGroup(of: Void.self) { runner in
                 runner.addTask { await ledger.run() }
-                for await refusal in group { #expect(refusal == .stopped) }
+                for try await refusal in group { #expect(refusal == .stopped) }
                 runner.cancelAll()
             }
         }

@@ -248,7 +248,7 @@ private final class Reports: Sendable {
 
         // The mail system starts a moment after the server.
         while try await TLSClient.status(port: port, expecting: certificate, host: mailName, token: folder.token) == "503" {
-            await Task.yield()
+            try await pause()
         }
         for (host, token, status) in [
             ("mail.example.com:\(port)", folder.token, "200"), (mailName, nil, "401"), (mailName, .random(), "401"),
@@ -310,10 +310,10 @@ private final class Reports: Sendable {
         let clock = ManualClock()
         let reports = Reports()
         /// Lets the files be looked at once, and gives what was reported.
-        func look() async -> [String] {
-            await clock.waitForSleeper(within: CertificateFiles.interval)
+        func look() async throws -> [String] {
+            try await clock.waitForSleeper(within: CertificateFiles.interval)
             clock.advance(by: CertificateFiles.interval)
-            await clock.waitForSleeper(within: CertificateFiles.interval)
+            try await clock.waitForSleeper(within: CertificateFiles.interval)
             return reports.take()
         }
 
@@ -324,18 +324,18 @@ private final class Reports: Sendable {
             }
             defer { group.cancelAll() }
             let port = try #require(try await server.waitUntilRunning().first?.port)
-            while try await TLSClient.status(port: port, expecting: old, token: folder.token) == "503" { await Task.yield() }
+            while try await TLSClient.status(port: port, expecting: old, token: folder.token) == "503" { try await pause() }
             let open = try await TLSClient(port: port, expecting: old)
             #expect(try await open.status(token: folder.token) == "200")
-            #expect(await look() == [])
+            #expect(try await look() == [])
 
             /// The files can't be used: reported once, and the old certificate stays.
             func expectOld(_ message: String, sourceLocation: SourceLocation = #_sourceLocation) async throws {
-                let reported = await look()
+                let reported = try await look()
                 #expect(reported.count == 1 && reported.first?.contains(message) == true, "\(reported)", sourceLocation: sourceLocation)
                 #expect(reported.first?.hasPrefix("the old certificate stays in use") == true, sourceLocation: sourceLocation)
                 #expect(reported.first?.contains("hunter2") == false, sourceLocation: sourceLocation)
-                #expect(await look() == [], sourceLocation: sourceLocation)
+                #expect(try await look() == [], sourceLocation: sourceLocation)
                 #expect(try await TLSClient.status(port: port, expecting: old, token: folder.token) == "200", sourceLocation: sourceLocation)
             }
             try folder.write("-----BEGIN CERTIFICATE-----\nhunter2\n-----END hunter2-----\n", to: "cert.pem")
@@ -351,9 +351,9 @@ private final class Reports: Sendable {
             try await expectOld("can't open it")
 
             try folder.write(new.keyPEM, to: "key.pem")
-            let reported = await look()
+            let reported = try await look()
             #expect(reported.count == 1 && reported.first?.hasPrefix("new connections use the new certificate") == true, "\(reported)")
-            #expect(await look() == [])
+            #expect(try await look() == [])
             #expect(try await TLSClient.status(port: port, expecting: new, token: folder.token) == "200")
             await #expect(throws: (any Error).self) { _ = try await TLSClient(port: port, expecting: old) }
             // It was never closed.
@@ -381,10 +381,10 @@ private final class Reports: Sendable {
         let reports: Reports
 
         /// Lets the file be looked at once, and gives what was reported.
-        func look() async -> [String] {
-            await clock.waitForSleeper(within: ConfiguredServer.reloadInterval)
+        func look() async throws -> [String] {
+            try await clock.waitForSleeper(within: ConfiguredServer.reloadInterval)
             clock.advance(by: ConfiguredServer.reloadInterval)
-            await clock.waitForSleeper(within: ConfiguredServer.reloadInterval)
+            try await clock.waitForSleeper(within: ConfiguredServer.reloadInterval)
             return reports.take()
         }
 
@@ -400,13 +400,13 @@ private final class Reports: Sendable {
 
         /// The file has a mistake or isn't safe: that is reported once, and the token works on.
         func expectNoChange(_ message: String, sourceLocation: SourceLocation = #_sourceLocation) async throws {
-            let reported = await look()
+            let reported = try await look()
             #expect(reported.count == 1 && reported.first?.contains(message) == true, "\(reported)", sourceLocation: sourceLocation)
             #expect(reported.first?.contains("was applied, so tokens that it revokes still work: ") == true, sourceLocation: sourceLocation)
             for secret in ["pmail_", "hunter2", folder.token.hash.description] {
                 #expect(reported.first?.contains(secret) == false, sourceLocation: sourceLocation)
             }
-            #expect(await look() == [], sourceLocation: sourceLocation)
+            #expect(try await look() == [], sourceLocation: sourceLocation)
             #expect(try await status(folder.token) == "200", sourceLocation: sourceLocation)
         }
     }
@@ -425,7 +425,7 @@ private final class Reports: Sendable {
             group.addTask { await server.watchConfiguration(clock: clock) { reports.add($0) } }
             defer { group.cancelAll() }
             let port = try #require(try await running.waitUntilRunning().first?.port)
-            while try await TLSClient.status(port: port, expecting: certificate, token: folder.token) == "503" { await Task.yield() }
+            while try await TLSClient.status(port: port, expecting: certificate, token: folder.token) == "503" { try await pause() }
             try await body(Running(
                 folder: folder, original: try String(contentsOfFile: folder.configuration, encoding: .utf8), port: port,
                 certificate: certificate, clock: clock, reports: reports))
@@ -435,33 +435,33 @@ private final class Reports: Sendable {
 
     @Test func aRevokedTokenStopsWithoutARestart() async throws {
         try await Self.run { server in
-            #expect(await server.look() == [])
+            #expect(try await server.look() == [])
             let new = AgentToken.random()
             let entry = #"{"id": "h2", "sha256": "\#(server.folder.token.hash)"}"#
             try server.write(replacing: entry, with: entry.dropLast() + #", "revoked": true}, {"id": "h3", "sha256": "\#(new.hash)"}"#)
             // Not before the file was looked at.
             #expect(try await server.status(server.folder.token) == "200")
-            #expect(await server.look() == [#"the changed configuration is in use: revoked token: "h2"; new token: "h3""#])
+            #expect(try await server.look() == [#"the changed configuration is in use: revoked token: "h2"; new token: "h3""#])
             #expect(try await server.status(server.folder.token) == "401")
             #expect(try await server.status(new) == "200")
-            #expect(await server.look() == [])
+            #expect(try await server.look() == [])
 
             // The old file again. The old token can't come back, and the new one isn't in it.
             try server.folder.write(server.original, to: "c.json")
-            let reported = await server.look()
+            let reported = try await server.look()
             #expect(reported.count == 1 && reported.first?.contains(#"the token "h2" was revoked or taken out since PhotonMail started"#) == true, "\(reported)")
-            #expect(await server.look() == [])
+            #expect(try await server.look() == [])
             #expect(reported.first?.contains(#"revoked token: "h3"; no token works now, so nobody can connect. Nothing else was applied"#) == true)
             for token in [server.folder.token, new] { #expect(try await server.status(token) == "401") }
 
             // Without a token that works, and then with one again.
             try server.write(replacing: entry, with: entry.dropLast() + #", "revoked": true}"#)
-            #expect(await server.look() == [
+            #expect(try await server.look() == [
                 "the changed configuration is in use: no token or role is different; no token works now, so nobody can connect",
             ])
             let next = AgentToken.random()
             try server.write(replacing: entry, with: #"{"id": "h4", "sha256": "\#(next.hash)"}"#)
-            #expect(await server.look() == [#"the changed configuration is in use: new token: "h4""#])
+            #expect(try await server.look() == [#"the changed configuration is in use: new token: "h4""#])
             #expect(try await server.status(next) == "200")
         }
     }
@@ -489,11 +489,11 @@ private final class Reports: Sendable {
             try await server.expectNoChange("can't open it")
             // Back again: nothing to say, and the next change counts.
             try server.write(replacing: #""address": "127.0.0.1""#, with: #""address": "0.0.0.0""#)
-            #expect(await server.look() == [])
+            #expect(try await server.look() == [])
             try server.folder.write(server.original, to: "c.json")
-            #expect(await server.look() == ["the changed configuration is in use: no token or role is different"])
+            #expect(try await server.look() == ["the changed configuration is in use: no token or role is different"])
             try server.folder.write(server.original.replacingOccurrences(of: #""id": "h2""#, with: #""id": "h2", "revoked": true"#), to: "c.json")
-            #expect(await server.look().count == 1)
+            #expect(try await server.look().count == 1)
             #expect(try await server.status(server.folder.token) == "401")
         }
     }
@@ -509,18 +509,18 @@ private final class Reports: Sendable {
             try await server.expectNoChange("listen.port: must be a number")
 
             try server.folder.write(good.replacingOccurrences(of: #""port": 0"#, with: #""port": 8443"#), to: "c.json")
-            let reported = await server.look()
+            let reported = try await server.look()
             #expect(reported.count == 1)
             let report = try #require(reported.first)
             #expect(report.hasPrefix("the changed configuration \"") && report.hasSuffix(
                 #"c.json" can't be used as a whole: revoked token: "h2"; no token works now, so nobody can connect. "#
                     + #"Nothing else was applied, also not the token "h3": these changes need a restart: listen.port"#), "\(report)")
             for secret in ["pmail_", server.folder.token.hash.description, new.hash.description] { #expect(!report.contains(secret)) }
-            #expect(await server.look() == [])
+            #expect(try await server.look() == [])
             for token in [server.folder.token, new] { #expect(try await server.status(token) == "401") }
 
             try server.folder.write(good, to: "c.json")
-            #expect(await server.look() == [#"the changed configuration is in use: new token: "h3""#])
+            #expect(try await server.look() == [#"the changed configuration is in use: new token: "h3""#])
             #expect(try await server.status(new) == "200")
             #expect(try await server.status(server.folder.token) == "401")
         }
@@ -535,11 +535,11 @@ private final class Reports: Sendable {
         let text = try String(contentsOfFile: folder.configuration, encoding: .utf8)
         try folder.write(text.replacingOccurrences(of: #""id": "h2""#, with: #""id": "h2", "revoked": true"#), to: "c.json")
         let (clock, reports) = (ManualClock(), Reports())
-        await withTaskGroup(of: Void.self) { group in
+        try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask { await server.watchConfiguration(clock: clock) { reports.add($0) } }
-            await clock.waitForSleeper(within: ConfiguredServer.reloadInterval)
+            try await clock.waitForSleeper(within: ConfiguredServer.reloadInterval)
             clock.advance(by: ConfiguredServer.reloadInterval)
-            await clock.waitForSleeper(within: ConfiguredServer.reloadInterval)
+            try await clock.waitForSleeper(within: ConfiguredServer.reloadInterval)
             #expect(reports.take() == [#"the changed configuration is in use: revoked token: "h2"; no token works now, so nobody can connect"#])
             group.cancelAll()
         }

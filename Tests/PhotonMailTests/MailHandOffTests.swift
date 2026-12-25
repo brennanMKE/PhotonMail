@@ -54,13 +54,13 @@ private func requestsDoNotSuspend(_ handOff: FakeHandOff) throws {
             let stream = try await fixture.openStream()
             let id = try fixture.submit(.change("x"), key: "k")
             #expect(await stream.outcome(of: id) == "did x")
-            await fixture.clock.waitForSleeper(within: .seconds(60))
+            try await fixture.clock.waitForSleeper(within: .seconds(60))
             fixture.clock.advance(by: .seconds(59))
             #expect(fixture.result(id) == "did x")
             fixture.clock.advance(by: .seconds(1))
             #expect(fixture.result(id) == nil)
             // Its memory is freed without another request.
-            while store.counts.results > 0 { await Task.yield() }
+            while store.counts.results > 0 { try await pause() }
             #expect(store.counts.agents == 0)
             // The key was forgotten with it.
             #expect(try fixture.submit(.change("x"), key: "k") == id)
@@ -119,7 +119,7 @@ private func requestsDoNotSuspend(_ handOff: FakeHandOff) throws {
             #expect(try fixture.submit(command, key: "k") == id)
             let second = try fixture.submit(.change("y"), key: "l")
             #expect(try fixture.submit(.change("y"), key: "l") == second)
-            while fixture.places > 1 { await Task.yield() }
+            while fixture.places > 1 { try await pause() }
             fixture.worker.release()
             #expect(await stream.outcome(of: id) == "did x")
             #expect(await stream.outcome(of: second) == "did y")
@@ -299,7 +299,7 @@ private func requestsDoNotSuspend(_ handOff: FakeHandOff) throws {
                         while stream == nil {
                             do throws(HandOffRefusal) { stream = try fixture.handOff.openStream(for: agent, on: work) } catch {
                                 guard error == .full else { throw error }
-                                await Task.yield()
+                                try await pause()
                             }
                         }
                         if n % 2 == 0 {
@@ -470,7 +470,7 @@ private func requestsDoNotSuspend(_ handOff: FakeHandOff) throws {
             let last = try await fixture.openStream()
             general.leave()
             last.leave()
-            while fixture.result(read) == nil { await Task.yield() }
+            while fixture.result(read) == nil { try await pause() }
             #expect(fixture.result(read) == "not done: nobodyWaiting")
             fixture.worker.release()
             guard case .finished(_, let outcome) = await own.next() else { return #expect(Bool(false)) }
@@ -507,7 +507,7 @@ private func requestsDoNotSuspend(_ handOff: FakeHandOff) throws {
         let fixture = try Fixture()
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask { await fixture.handOff.run() }
-            while !fixture.isOpen { await Task.yield() }
+            while !fixture.isOpen { try await pause() }
             let running = try fixture.handOff.follow(.read("running", stalls: true), from: alice, to: work)
             #expect(await fixture.worker.nextStart() == "running")
             let waiting = try fixture.handOff.follow(.change("waiting"), from: alice, to: work)
@@ -598,10 +598,10 @@ private func requestsDoNotSuspend(_ handOff: FakeHandOff) throws {
             // A read is stopped, so it does make room.
             try fixture.handOff.follow(.read("read"), from: bob, to: work).leave()
             // A read that nobody has seen leave yet may still start.
-            while fixture.places > 3 { await Task.yield() }
+            while fixture.places > 3 { try await pause() }
             fixture.worker.release()
             for index in 0..<3 { #expect(await fixture.worker.nextStart() == "\(index)") }
-            while fixture.places > 1 { await Task.yield() }
+            while fixture.places > 1 { try await pause() }
             let stream = try fixture.handOff.follow(.change("last"), from: alice, to: work)
             guard case .finished = await stream.next() else { return #expect(Bool(false)) }
             #expect(!fixture.worker.started.contains("read"))
@@ -615,7 +615,7 @@ private func requestsDoNotSuspend(_ handOff: FakeHandOff) throws {
         let fixture = try Fixture()
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask { await fixture.handOff.run() }
-            while !fixture.isOpen { await Task.yield() }
+            while !fixture.isOpen { try await pause() }
             let stream = try fixture.handOff.follow(.change("running", stalls: true), key: "k", from: alice, to: work)
             #expect(await fixture.worker.nextStart() == "running")
             fixture.handOff.shutDown()
@@ -631,7 +631,7 @@ private func requestsDoNotSuspend(_ handOff: FakeHandOff) throws {
         let fixture = try Fixture()
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask { await fixture.handOff.run() }
-            while !fixture.isOpen { await Task.yield() }
+            while !fixture.isOpen { try await pause() }
             let stream = try await fixture.openStream()
             let running = try fixture.submit(.change("running", stalls: true))
             #expect(await fixture.worker.nextStart() == "running")
@@ -657,7 +657,7 @@ private func requestsDoNotSuspend(_ handOff: FakeHandOff) throws {
         let fixture = try Fixture()
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask { await fixture.handOff.run() }
-            while !fixture.isOpen { await Task.yield() }
+            while !fixture.isOpen { try await pause() }
             let stream = try await fixture.openStream()
             let read = try fixture.submit(.read("read", stalls: true))
             #expect(await fixture.worker.nextStart() == "read")
@@ -672,7 +672,7 @@ private func requestsDoNotSuspend(_ handOff: FakeHandOff) throws {
         let fixture = try Fixture()
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask { await fixture.handOff.run() }
-            while !fixture.isOpen { await Task.yield() }
+            while !fixture.isOpen { try await pause() }
             let running = try fixture.submit(.change("running", stalls: true))
             #expect(await fixture.worker.nextStart() == "running")
             let waiting = try fixture.submit(.change("waiting"))
@@ -694,9 +694,9 @@ private func requestsDoNotSuspend(_ handOff: FakeHandOff) throws {
             limits.resultsPerAgent = 1000
             let fixture = try Fixture(limits: limits)
             let accepted = Mutex<[(id: OperationID, agent: Agent, name: String)]>([])
-            await withTaskGroup(of: Void.self) { group in
+            try await withThrowingTaskGroup(of: Void.self) { group in
                 group.addTask { await fixture.handOff.run() }
-                while !fixture.isOpen { await Task.yield() }
+                while !fixture.isOpen { try await pause() }
                 for n in 0..<8 {
                     group.addTask {
                         let agent = Agent(id: AgentID("agent \(n)"), tokenID: "")
@@ -707,12 +707,12 @@ private func requestsDoNotSuspend(_ handOff: FakeHandOff) throws {
                                 accepted.withLock { $0.append((id, agent, name)) }
                             } catch {
                                 if error == .closed { return }
-                                await Task.yield()
+                                try await pause()
                             }
                         }
                     }
                 }
-                while fixture.worker.started.count < 50 { await Task.yield() }
+                while fixture.worker.started.count < 50 { try await pause() }
                 fixture.handOff.shutDown()
             }
             let started = Set(fixture.worker.started)
@@ -740,7 +740,7 @@ private func requestsDoNotSuspend(_ handOff: FakeHandOff) throws {
                                 ids.append(try fixture.handOff.submit(command, key: command.text, from: agent, to: work))
                             } catch {
                                 guard error == .full || error == .agentLimit else { throw error }
-                                await Task.yield()
+                                try await pause()
                             }
                         }
                         return ids
@@ -749,7 +749,7 @@ private func requestsDoNotSuspend(_ handOff: FakeHandOff) throws {
                 return try await group.reduce(into: Set()) { $0.formUnion($1) }
             }
             #expect(ids.count == 16 * 50)
-            while fixture.places > 0 || fixture.worker.started.count < ids.count { await Task.yield() }
+            while fixture.places > 0 || fixture.worker.started.count < ids.count { try await pause() }
             let expected = Set((0..<16).flatMap { agent in (0..<50).map { "\(agent).\($0)" } })
             #expect(fixture.worker.started.count == expected.count)
             #expect(Set(fixture.worker.started) == expected)
@@ -766,7 +766,7 @@ extension Fixture {
         while true {
             let stream = try handOff.openStream(for: alice, on: work)
             if case .opened = await stream.next() { return stream }
-            await Task.yield()
+            try await pause()
         }
     }
 }
