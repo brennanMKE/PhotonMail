@@ -72,9 +72,12 @@ A message of an agent whose role needs an approval waits for at most 24 hours. T
 
 - **Each approval needs a sign-in of its own,** at that moment, by the person whose account it is. It is good for exactly the bytes and
   recipients that you saw.
-- **The provider's clock must not be behind PhotonMail's.** If it says that you signed in before you pressed the button, nothing is approved.
 - "Turn down" needs no sign-in, because it only stops something. The agent hears that the message wasn't sent. If the message is on
   its way already, it may be too late: the page says so, and the list says what became of it.
+- **The provider's clock must not be behind PhotonMail's, and at most 5 seconds ahead.** If it says that you signed in before you pressed the
+  button, or in the future, nothing is approved. A sign-in that PhotonMail knew before doesn't count either.
+  One gap is left: a provider that doesn't ask you again, and whose clock is ahead by up to 5 seconds, could name a sign-in from up to 5
+  seconds before the button that PhotonMail doesn't know of, because it was for something else, or before PhotonMail was started again.
 - **At most 100 approvals a day for each person,** and 900 for all but the server's owner together.
 - The file `approvals` in the `dataFolder` has the sign-ins that were used, for a day. If it can't be read or written, nothing is
   approved, and `serve` says why. Don't remove it while PhotonMail runs.

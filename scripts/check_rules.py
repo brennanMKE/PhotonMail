@@ -146,7 +146,7 @@ def approval_problems(files):
                 problems.append(f"{path}: only PhotonHTTP may make an Approval")
             continue
         if path == SITE:
-            code = re.sub(r"\bapproved: FreshSignIn\.receiver \{", "", code, count=1)
+            code = re.sub(r"\bapproved: FreshSignIn\.receiver\(at: people\.now\) \{", "", code, count=1)
         if "OpenIDConnect" in code and re.search(r"(?<!\.)\bApproval\b|\bapproved\s*:|OpenIDConnect\s*\.\s*Approval", code):
             problems.append(f"{path}: only {FRESH} may use an Approval")
         if re.search(r"\brequestApproval\b|\bFreshSignIn\s*\.\s*receiver\b|\bextension\s+FreshSignIn\b", code):

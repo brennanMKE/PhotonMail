@@ -185,6 +185,8 @@ package struct AuditRecord: Sendable, Hashable {
         case otherPerson
         /// The sign-in was from before the question, so it proves nothing.
         case signInTooOld
+        /// The provider's clock is ahead, so nobody knows whether the sign-in came after the question.
+        case signInInFuture
         /// It approved something already, or a later one did.
         case signInUsed
         /// It couldn't be written down that it is used, also because there are too many.
@@ -228,6 +230,7 @@ package struct AuditRecord: Sendable, Hashable {
             case .unknownPerson: "unknownPerson"
             case .otherPerson: "otherPerson"
             case .signInTooOld: "signInTooOld"
+            case .signInInFuture: "signInInFuture"
             case .signInUsed: "signInUsed"
             case .signInNotRecorded: "signInNotRecorded"
             case .notStopped: "notStopped"

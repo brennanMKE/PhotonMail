@@ -142,7 +142,7 @@ class ApprovalRules(unittest.TestCase):
         self.assertEqual(len(approval_problems({self.FRESH: good.replace("private ", "")})), 1)
 
     def test_nobody_else_touches_approvals(self):
-        site = "import OpenIDConnect\nSignIn(approved: FreshSignIn.receiver { fresh in use(fresh) })"
+        site = "import OpenIDConnect\nSignIn(approved: FreshSignIn.receiver(at: people.now) { fresh in use(fresh) })"
         self.assertEqual(approval_problems({self.SITE: site}), [])
         self.assertEqual(len(approval_problems({"PhotonMail/A.swift": site})), 2)
         for line in ("SignIn(approved: { approval in use(approval) })", "let approval = Approval(id: id)", "signIn.requestApproval(of: text)",

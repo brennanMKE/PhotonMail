@@ -25,6 +25,8 @@ extension Browser {
 
     /// Reads the message and asks to approve it. Returns the address of the provider's page.
     fileprivate func ask(_ message: String) async throws -> String {
+        // A sign-in counts only if it is later than the one of the session.
+        world.time.advance(1)
         let page = try await get(message)
         let left = try await post(try #require(page.link("/approve"), "\(page.text)"), page.fields)
         try #require(left.status == 200 && left.location == nil, "\(left.raw)")
@@ -240,13 +242,14 @@ extension PeopleWorld {
             let second = try await world.submit(#"{"to":["dora@example.net"],"subject":"Second","text":"Two"}"#)
             let ann = try await world.browser(of: PeopleWorld.ann)
             let one = try await ann.message("Boat"), two = try await ann.message("Second")
+            world.provider.change { [now = world.time.now] in $0.claims["auth_time"] = "\(now + 2)" }
             _ = try await ann.agree(to: one, as: PeopleWorld.ann)
             await world.waitForSent(1)
             #expect(try await ann.agree(to: two, as: PeopleWorld.ann).text.contains("was used before"))
             #expect(try await world.refusal(2) == "signInUsed")
             #expect(try await world.state(second) == "waiting_for_approval" && world.smtp.sent.count == 1)
             // A new one counts.
-            world.time.advance(1)
+            world.provider.change { $0.claims["auth_time"] = nil }
             _ = try await ann.agree(to: two, as: PeopleWorld.ann)
             await world.waitForSent(2)
         }
@@ -269,7 +272,8 @@ extension PeopleWorld {
             back = try provider.signIn(PeopleWorld.ann, at: try await ann.ask(try await ann.onlyMessage()))
             cookies = ann.cookies
         }
-        time.advance(-1)
+        // So that the next question comes in the same second as the one that was approved.
+        time.advance(-3)
         try await PeopleWorld.run(in: folder, time: time, provider: provider) { (world: PeopleWorld) async throws in
             let id = try await world.submit(#"{"to":["dora@example.net"],"subject":"Left","text":"Two"}"#)
             let ann = world.browser()
@@ -453,6 +457,39 @@ extension PeopleWorld {
         #expect((CallbackGate.perMinute - 5...CallbackGate.perMinute).contains(passed))
         let own = (0..<100).filter { gate.check("code=ann-\($0)", hasAttempt: true, person: ann, address: "192.0.2.1", at: 0) == .pass }.count
         #expect((CallbackGate.perPerson - 2...CallbackGate.perPerson).contains(own))
+    }
+
+    // MARK: Clocks
+
+    /// The provider doesn't ask again, and its clock is ahead, so the old sign-in looks later than the question.
+    @Test func aSignInThatWasKnownBeforeProvesNothing() async throws {
+        try await PeopleWorld.run { (world: PeopleWorld) async throws in
+            let id = try await world.submit()
+            world.provider.change { [now = world.time.now] in $0.claims["auth_time"] = "\(now + 4)" }
+            let ann = try await world.browser(of: PeopleWorld.ann)
+            let message = try await ann.onlyMessage()
+            #expect(try await ann.agree(to: message, as: PeopleWorld.ann).text.contains("ask you to sign in again"))
+            #expect(try await world.refusal() == "signInTooOld")
+            try await world.expectWaiting(id)
+        }
+    }
+
+    @Test func aSignInFromTheFutureProvesNothing() async throws {
+        try await PeopleWorld.run { (world: PeopleWorld) async throws in
+            let id = try await world.submit()
+            let ann = try await world.browser(of: PeopleWorld.ann)
+            let message = try await ann.onlyMessage()
+            // Asking takes a second.
+            let future = world.time.now + 1 + OwnerDecisions.tolerance + 1
+            world.provider.change { $0.claims["auth_time"] = "\(future)" }
+            #expect(try await ann.agree(to: message, as: PeopleWorld.ann).text.contains("clock is ahead"))
+            #expect(try await world.refusal() == "signInInFuture")
+            // Later it isn't in the future any more, but it is still the same.
+            world.time.advance(OwnerDecisions.tolerance)
+            #expect(try await ann.agree(to: message, as: PeopleWorld.ann).text.contains("ask you to sign in again"))
+            #expect(try await world.refusal(2) == "signInTooOld")
+            try await world.expectWaiting(id)
+        }
     }
 
     // MARK: One person and the others

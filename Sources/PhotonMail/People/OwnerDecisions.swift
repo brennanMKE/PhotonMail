@@ -17,6 +17,8 @@ final class OwnerDecisions: Sendable {
     /// How many of one person may wait, of those that turn down a message and of the others, each. So nobody can fill the queue, and somebody
     /// with a copied session can't keep the person from approving.
     static let share = 3
+    /// How far a provider's clock may be ahead, in seconds.
+    static let tolerance: Int64 = 5
     /// How many answers are kept for the pages.
     static let answerLimit = 200
     /// How old the state of the ledger may be when a page shows it, in seconds.
@@ -40,7 +42,7 @@ final class OwnerDecisions: Sendable {
     }
 
     enum Reason: Sendable, Equatable, CaseIterable {
-        case notWaiting, tooOld, used, tooMany, noFile, noRecord, notStopped, ledger
+        case notWaiting, tooOld, clock, used, tooMany, noFile, noRecord, notStopped, ledger
     }
 
     /// Whether mail can be sent, for the owner of the server.
@@ -244,9 +246,16 @@ final class OwnerDecisions: Sendable {
     /// Whether the sign-in is recent and wasn't used before. Afterwards it is used, whatever happens next.
     ///
     /// It must have come after the question, without any tolerance. PhotonHTTP alone allows a minute, and then a provider that doesn't
-    /// ask again could pass off a sign-in from just before. So the provider's clock must not be behind PhotonMail's.
+    /// ask again could pass off a sign-in from just before. So the provider's clock must not be behind PhotonMail's. If it is ahead, an
+    /// earlier sign-in can look like a later one. So it may be ahead only a little, and no sign-in counts that was known before.
     private func reasonToRefuse(_ fresh: FreshSignIn) async -> (Reason, AuditRecord.Reason)? {
         guard fresh.signedInAt >= fresh.askedAt else { return (.tooOld, .signInTooOld) }
+        guard fresh.signedInAt <= fresh.arrivedAt.addingReportingOverflow(Self.tolerance).partialValue else {
+            // It must not count for a later question either, once PhotonMail's clock is there.
+            directory.noteSignIn(of: fresh.person, at: fresh.signedInAt)
+            return (.clock, .signInInFuture)
+        }
+        guard fresh.signedInAt > directory.lastSignIn(of: fresh.person) ?? .min else { return (.tooOld, .signInTooOld) }
         do throws(UsedSignIns.Problem) {
             try await used.use(fresh.id, of: fresh.person, signedInAt: fresh.signedInAt, at: now(), isOwner: directory.member(fresh.person)?.person.isOwner == true)
             return nil

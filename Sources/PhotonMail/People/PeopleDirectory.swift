@@ -40,6 +40,8 @@ final class PeopleDirectory: Sendable {
         /// When somebody was last taken out.
         var ended: [PersonID: Int64] = [:]
         var count = 0
+        /// The latest time that a provider named for each person. Only of people who were in the configuration.
+        var signIns: [PersonID: Int64] = [:]
     }
 
     private let first = AtomicLazyReference<Gate>()
@@ -62,6 +64,17 @@ final class PeopleDirectory: Sendable {
 
     /// `nil` for everybody who may not sign in.
     func member(_ id: PersonID) -> Member? { state.withLock { $0.members[id] } }
+
+    /// The provider says that this person signed in then, by its clock.
+    func noteSignIn(of id: PersonID, at time: Int64) {
+        state.withLock { state in
+            guard state.members[id] != nil else { return }
+            state.signIns[id] = max(time, state.signIns[id] ?? .min)
+        }
+    }
+
+    /// `nil` if nothing is known since PhotonMail started.
+    func lastSignIn(of id: PersonID) -> Int64? { state.withLock { $0.signIns[id] } }
 
     /// Ends the sessions of these people and lets them in no more. It holds when it returns.
     func end(_ ids: [PersonID], at time: Int64) {

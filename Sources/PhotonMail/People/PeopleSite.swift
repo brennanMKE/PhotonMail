@@ -57,7 +57,7 @@ struct PeopleSite: Sendable {
             // No path is open: a spelling that was forgotten here then needs a session and isn't let through.
             keys: keys, access: .required(), signInPath: home + "/sign-in", signOutPath: home + "/sign-out", cookieSuffix: "mail",
             transport: setup.transport, clock: AuthClock(people.now), accepts: { directory.accepts($0) },
-            approved: FreshSignIn.receiver { [decisions = people.decisions] fresh in PeoplePages.cameBack(fresh, home: home, decisions) },
+            approved: FreshSignIn.receiver(at: people.now) { [decisions = people.decisions] fresh in PeoplePages.cameBack(fresh, home: home, decisions) },
             log: { reports.add($0) },
             admits: { token, _ in
                 let id = PersonID(token.identity)
@@ -65,6 +65,8 @@ struct PeopleSite: Sendable {
                     desk.noteStranger(id)
                     return false
                 }
+                // Even if they aren't let in: a sign-in from before a question proves nothing, and this one is known now.
+                if let time = token.authenticatedAt { directory.noteSignIn(of: id, at: time) }
                 return desk.noteSignIn(of: member)
             })
         pages = PeoplePages(home: home, people: people, submissions: submissions, signIn: signIn)

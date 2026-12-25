@@ -395,6 +395,7 @@ struct PeoplePages: HTTPHandler {
         case .notWaiting: "Nothing was approved. This message doesn't wait for you any more."
         case .tooOld:
             "Nothing was approved. Your identity provider didn't ask you to sign in again, or its clock is behind PhotonMail's."
+        case .clock: "Nothing was approved. Your identity provider's clock is ahead of PhotonMail's."
         case .tooMany: "Nothing was approved. Too many sign-ins were used in the last day. Those from a day ago stop counting."
         case .used: "Nothing was approved. This sign-in was used before. Please try again."
         case .noFile: "Nothing was approved, because PhotonMail couldn't write down that you signed in. Its output says why."

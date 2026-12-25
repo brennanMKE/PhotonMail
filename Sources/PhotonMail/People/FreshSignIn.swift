@@ -27,6 +27,8 @@ struct FreshSignIn: Sendable {
     let askedAt: Int64
     /// When the person signed in, by the provider's clock.
     let signedInAt: Int64
+    /// When they came back, by PhotonMail's clock.
+    private(set) var arrivedAt: Int64 = .min
 
     private init?(_ approval: Approval) {
         let parts = approval.action.split(separator: " ", omittingEmptySubsequences: false)
@@ -54,9 +56,12 @@ struct FreshSignIn: Sendable {
     }
 
     /// What `SignIn` calls when somebody comes back from the provider.
-    static func receiver(_ use: @escaping @Sendable (FreshSignIn) -> HTTPResponse) -> @Sendable (Approval) async throws -> HTTPResponse {
+    static func receiver(
+        at now: @escaping @Sendable () -> Int64, _ use: @escaping @Sendable (FreshSignIn) -> HTTPResponse
+    ) -> @Sendable (Approval) async throws -> HTTPResponse {
         { approval in
-            guard let fresh = FreshSignIn(approval) else { return PeoplePages.problem(.badRequest, "Nothing was approved. Please start again.") }
+            guard var fresh = FreshSignIn(approval) else { return PeoplePages.problem(.badRequest, "Nothing was approved. Please start again.") }
+            fresh.arrivedAt = now()
             return use(fresh)
         }
     }
