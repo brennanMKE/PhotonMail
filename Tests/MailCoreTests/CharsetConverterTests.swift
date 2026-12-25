@@ -101,6 +101,12 @@ import Testing
         ("iso-2022-jp", Array("a\u{1B}(I1\u{1B}$@$\"\u{1B}(J~\u{1B}$(D0!\u{1B}(B.".utf8), "a\u{FF71}\u{3042}~\u{4E02}."),
         ("iso-2022-kr", Array("\u{1B}$)Ca\u{0E}0!\u{0F}b".utf8), "a\u{AC00}b"),
         ("hz-gb-2312", Array("a~~~{VP~}~\nb".utf8), "a~\u{4E2D}b"),
+        // Other names that macOS knows for the same sets.
+        ("iso2022-jp", Array("a\u{1B}$B$\"$$\u{1B}(Bb".utf8), "a\u{3042}\u{3044}b"),
+        ("iso2022-jp1", Array("a\u{1B}$B$\"$$\u{1B}(Bb".utf8), "a\u{3042}\u{3044}b"),
+        ("iso2022-kr", Array("\u{1B}$)Ca\u{0E}0!0!\u{0F}b".utf8), "a\u{AC00}\u{AC00}b"),
+        ("hz-gb2312", Array("a~{VPVP~}b".utf8), "a\u{4E2D}\u{4E2D}b"),
+        ("hz8", Array("a~{VPVP~}b".utf8), "a\u{4E2D}\u{4E2D}b"),
         ("utf-7", Array("1+-1 +MEIwQg-a+2D3eAA. +MEI".utf8), "1+1 \u{3042}\u{3042}a\u{1F600}. \u{3042}"),
         ("utf-16", [0x00, 0x41], "A"), ("utf-16", [0xFE, 0xFF, 0x00, 0x41], "A"),
         ("utf-16", [0xFF, 0xFE, 0x41, 0x00, 0x3D, 0xD8, 0x00, 0xDE, 0xFF, 0xFE], "A\u{1F600}\u{FEFF}"),
