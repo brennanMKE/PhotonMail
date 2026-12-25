@@ -144,7 +144,7 @@ extension PeopleWorld {
                 #expect(try await ann.send("POST", path, ["Authorization: Bearer \(world.tokens["helper"]!.reveal())", "Origin: \(PeopleWorld.origin)"], body: body)
                     .status == 403)
             }
-            for name in ["approve", "approve_message", "resume", "continue"] {
+            for name in ["approve", "approve_message", "resume_sending", "continue"] {
                 #expect(try await world.agent("helper", "POST", "/mail/accounts/work/commands/\(name)", body: "{}").status == 404)
             }
             // Time alone does nothing either.
