@@ -7,12 +7,20 @@ import Testing
 @testable import PhotonMail
 
 private let firstPage = "/mail/people"
+private let evilMessage = #"{"to":["eve@example.net"],"subject":"Evil","text":"Two"}"#
+
 
 extension Browser {
     /// The address of the page of the only message that waits.
     fileprivate func onlyMessage() async throws -> String {
         let page = try await get(firstPage)
         return try #require(page.link("/messages/"), "\(page.text)")
+    }
+
+    /// The address of the page of a message that waits, by a part of its subject.
+    fileprivate func message(_ subject: String) async throws -> String {
+        let links = try await get(firstPage).text.matches(of: /href="([^"]*\/messages\/[^"]*)">(.*?)<\/a>/).map { (String($0.1), String($0.2)) }
+        return try #require(links.first { $0.1.contains(subject) }).0
     }
 
     /// Reads the message and asks to approve it. Returns the address of the provider's page.
@@ -164,11 +172,13 @@ extension PeopleWorld {
                 for action in ["/approve", "/reject"] { #expect(try await browser.post(message + action, fields).status == 404) }
             }
             // Bo signs in where Ann was asked to, in the same browser.
-            let address = try await ann.ask(annsMessage)
+            var address = try await ann.ask(annsMessage)
             #expect(try await ann.copy().get(try world.provider.signIn(PeopleWorld.bo, at: address)).status == 403)
+            address = try await ann.ask(annsMessage)
             // Bo takes Ann's question into another browser, also with the cookie of the question.
             let mixed = bo.copy()
             #expect(try await mixed.get(try world.provider.signIn(PeopleWorld.ann, at: address)).status == 400)
+            address = try await ann.ask(annsMessage)
             for (name, value) in ann.cookies where mixed.cookies[name] == nil { mixed.cookies[name] = value }
             #expect(try await mixed.get(try world.provider.signIn(PeopleWorld.ann, at: address)).status == 403)
             try await world.expectWaiting(forAnn)
@@ -216,20 +226,20 @@ extension PeopleWorld {
             let copy = ann.copy()
             #expect(try await ann.get(back).status == 200)
             _ = try await world.audit("approve", 1)
-            #expect(try await copy.get(back).status == 200)
-            #expect(try await world.refusal(2) == "notApproved")
-            #expect(try await world.audit("approve", 2).filter { $0["result"] as? String == "allowed" }.count == 1)
+            #expect(try await copy.get(back).status == 400)
+            // Nor with another code for the same question.
+            #expect(try await copy.get(back.replacing("code=", with: "code=x")).status == 400)
+            #expect(try world.auditLines().filter { $0["action"] as? String == "approve" }.count == 1)
         }
     }
 
-    /// One sign-in at the provider is good for one message, even if two were asked for at once.
+    /// One sign-in at the provider is good for one message, even if the provider names it again for the next.
     @Test func oneSignInApprovesOneMessage() async throws {
         try await PeopleWorld.run { (world: PeopleWorld) async throws in
             try await world.submit()
             let second = try await world.submit(#"{"to":["dora@example.net"],"subject":"Second","text":"Two"}"#)
             let ann = try await world.browser(of: PeopleWorld.ann)
-            let links = try await ann.get(firstPage).text.matches(of: /href="([^"]*\/messages\/[^"]*)">(.*?)<\/a>/).map { (String($0.1), String($0.2)) }
-            let one = try #require(links.first { $0.1.contains("Boat") }).0, two = try #require(links.first { $0.1.contains("Second") }).0
+            let one = try await ann.message("Boat"), two = try await ann.message("Second")
             _ = try await ann.agree(to: one, as: PeopleWorld.ann)
             await world.waitForSent(1)
             #expect(try await ann.agree(to: two, as: PeopleWorld.ann).text.contains("was used before"))
@@ -336,6 +346,113 @@ extension PeopleWorld {
             #expect(world.smtp.sent.isEmpty)
             #expect(try world.auditLines().allSatisfy { $0["action"] as? String != "approve" })
         }
+    }
+
+    // MARK: With a copied session
+
+    /// Ann signs in for her own question, but the page of the provider is that of somebody else's question, for another message. Her browser
+    /// gets the code, and it fails there. It must not work anywhere else afterwards.
+    @Test(arguments: ["code=", "c%6Fde=", "x=1&code="]) func aCodeThatArrivedNeverCountsAgain(spelling: String) async throws {
+        try await PeopleWorld.run { (world: PeopleWorld) async throws in
+            let ids = [try await world.submit(), try await world.submit(evilMessage)]
+            let ann = try await world.browser(of: PeopleWorld.ann)
+            let good = try await ann.message("Boat"), evil = try await ann.message("Evil")
+            let agent = ann.copy()
+            _ = try await ann.ask(good)
+            let address = try await agent.ask(evil)
+            let back = try world.provider.signIn(PeopleWorld.ann, at: address)
+            #expect(try await ann.get(back).status == 400)
+            #expect(try await agent.get(back.replacing("code=", with: spelling)).status == 400)
+
+            // The same if the state was changed, so that only the code is known, or so that the whole query is no good.
+            for state in ["other", "%FF", "x&state=y"] {
+                let address = try await agent.ask(evil)
+                let back = try world.provider.signIn(PeopleWorld.ann, at: address)
+                #expect(try await ann.get(back.replacing(/state=[^&]*/, with: "state=" + state)).status == 400)
+                #expect(try await agent.get(back).status == 400, "\(state)")
+            }
+            for id in ids { #expect(try await world.state(id) == "waiting_for_approval") }
+            #expect(world.smtp.sent.isEmpty)
+            // Ann can still approve what she wants.
+            _ = try await ann.agree(to: good, as: PeopleWorld.ann)
+            await world.waitForSent(1)
+            #expect(world.smtp.sent[0].recipients.contains("bob@example.com"))
+        }
+    }
+
+    // MARK: The gate
+
+    @Test func theGateForgetsNothingEarly() {
+        let gate = CallbackGate(bits: 1 << 16)
+        func check(_ query: String, at time: Int64) -> CallbackGate.Verdict { gate.check(query, hasAttempt: true, person: nil, address: "a", at: time) }
+        // Something that is added just before the end of a time span is there for as long again. Asking adds it once more, so each has its own gate.
+        let late = CallbackGate.memory - 1
+        for time in [late + 1, late + 600, late + CallbackGate.memory] {
+            let gate = CallbackGate(bits: 1 << 16)
+            for (query, time) in [("code=first", 0), ("code=late", late), ("code=other", CallbackGate.memory)] {
+                _ = gate.check(query, hasAttempt: true, person: nil, address: "a", at: time)
+            }
+            #expect(gate.check("code=late", hasAttempt: true, person: nil, address: "a", at: time) == .used, "\(time)")
+        }
+        #expect(check("code=a&state=1", at: 0) == .pass)
+        #expect(check("code=b&state=1", at: 1) == .used && check("code=a&state=2", at: 1) == .used && check("code=b&state=3", at: 1) == .used)
+        #expect(check("code=a&state=4", at: 10 * CallbackGate.memory) == .pass)
+        // The clock went back.
+        #expect(check("code=a", at: 0) == .used)
+        // Without the cookie of a sign-in nothing passes, but it is remembered.
+        #expect(gate.check("code=c&state=c", hasAttempt: false, person: nil, address: "b", at: 0) == .used && check("code=c", at: 1) == .used)
+    }
+
+    /// Full means that it refuses, and never that it forgets.
+    @Test func aFullGateRefusesEverything() {
+        let gate = CallbackGate(bits: 64)
+        for number in 0..<500 { _ = gate.check("code=\(number)", hasAttempt: false, person: nil, address: nil, at: 0) }
+        for number in 0..<600 { #expect(gate.check("code=\(number)", hasAttempt: true, person: nil, address: nil, at: 0) == .used) }
+    }
+
+    @Test(arguments: [
+        ("code=a+b&state=%41", ["ca b", "sA"]), ("c%6fde=x&%63ode=y", ["cx", "cy"]), ("code=%zz&code=a", ["ca"]), ("code&state", []), ("", []),
+        ("codes=a&Code=b&code=a=b", ["ca=b"]),
+    ]) func theGateReadsAsSignInDoes(query: String, expected: [String]) {
+        #expect(CallbackGate.values(in: query) == expected.map { Array($0.utf8) })
+    }
+
+    /// Codes that somebody made up reach the provider only a few times, and Ann isn't kept out.
+    @Test func inventedCodesDoNotFloodTheProvider() async throws {
+        try await PeopleWorld.run { (world: PeopleWorld) async throws in
+            let id = try await world.submit()
+            let ann = try await world.browser(of: PeopleWorld.ann)
+            let message = try await ann.onlyMessage()
+            let before = world.provider.forms.count
+            // One question that is asked again and again, and then many.
+            let stranger = world.browser()
+            func callback(_ code: String) async throws -> String {
+                let address = try #require(try await stranger.get(firstPage).location)
+                let state = try #require(Form.decode(String(address.split(separator: "?")[1]))["state"])
+                return firstPage + "/sign-in/home/callback?" + Form.encode([("code", code), ("state", state), ("iss", world.provider.issuer)])
+            }
+            let one = try await callback("made-up")
+            for number in 0..<20 { _ = try await stranger.copy().get(one + "&x=\(number)") }
+            #expect(world.provider.forms.count == before + 1)
+            var statuses: Set<Int> = []
+            for number in 0..<60 { statuses.insert(try await stranger.get(try await callback("made-up-\(number)")).status) }
+            #expect(statuses.contains(429) && world.provider.forms.count <= before + CallbackGate.perAddress)
+
+            _ = try await ann.agree(to: message, as: PeopleWorld.ann)
+            try await world.waitForState(id, "sent")
+            // And a minute later anybody can sign in again.
+            world.time.advance(60)
+            #expect(try await world.browser().signIn(as: PeopleWorld.bo).status == 200)
+        }
+    }
+
+    @Test func strangersShareALimit() {
+        let gate = CallbackGate(bits: 1 << 20), ann = PersonID(issuer: "https://id.example.com", subject: "ann-1")
+        var passed = 0
+        for number in 0..<1000 where gate.check("code=\(number)", hasAttempt: true, person: nil, address: "192.0.2.\(number % 200)", at: 0) == .pass { passed += 1 }
+        #expect((CallbackGate.perMinute - 5...CallbackGate.perMinute).contains(passed))
+        let own = (0..<100).filter { gate.check("code=ann-\($0)", hasAttempt: true, person: ann, address: "192.0.2.1", at: 0) == .pass }.count
+        #expect((CallbackGate.perPerson - 2...CallbackGate.perPerson).contains(own))
     }
 
     /// "Turned down" would be a promise that nobody can keep.

@@ -131,6 +131,7 @@ together with another:
 | The token registry (#0032) | Copies a reference to the list of token hashes, then compares outside the lock |
 | The roles of the agents (#0044) | Copies a reference to them. They change with the configuration |
 | The people (#0054), only for their pages | Copies one person's entry. Whether a session counts is asked without a lock |
+| The answers of identity providers that arrived (#0055), only when somebody comes back from one | Looks up and adds a few bits in a table of fixed size |
 | The outbox and the list of submissions, only for people's pages | Copies references to the messages |
 
 A request also reads the map of accounts, which never changes, and its own stream, which it shares

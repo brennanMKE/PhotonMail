@@ -104,7 +104,8 @@ file `sign-in` as described below.
 ## What protects the pages
 
 - **A session lasts 8 hours.** It is a signed cookie, only for this name and only over HTTPS. Signing out removes it from the browser.
-  A copy of it would work until it ends.
+- **A flood of invented answers** reaches the provider at most 120 times a minute, and 30 times from one address. While it lasts, nobody new may be able to
+  sign in. Who is signed in has a limit of their own and can approve, unless there are millions of answers within 15 minutes: then all may be refused.
 - **Agents' tokens open no page,** and a session is no token. A request with an `Authorization` is refused there.
 - Forms of other sites are refused. No page can be shown inside another, none has a script, and browsers keep no copy.
 - Text from mail and agents is shown as text. What can't be seen, such as direction marks, is shown as its number.

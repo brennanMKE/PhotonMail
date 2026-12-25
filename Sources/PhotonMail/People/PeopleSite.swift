@@ -34,6 +34,8 @@ struct PeopleSite: Sendable {
     private let access: AccessRules
     private let signIn: SignIn
     private let pages: PeoplePages
+    private let callbacks = CallbackGate()
+    private let now: @Sendable () -> Int64
     /// The path of the first page.
     private let home: String
     /// PhotonMail's address for browsers, and the `Host` that they send with it.
@@ -67,6 +69,7 @@ struct PeopleSite: Sendable {
             })
         pages = PeoplePages(home: home, people: people, submissions: submissions, signIn: signIn)
         self.home = home
+        now = people.now
         address = settings.address
         host = String(settings.address.dropFirst("https://".count))
         var access = access
@@ -91,7 +94,26 @@ struct PeopleSite: Sendable {
         if path == signIn.signInPath, request.method == .get, !request.string(of: request.query).contains("return_to=") {
             return .redirect(path + "?return_to=" + home)
         }
+        // With any method, and before anything else can refuse it: a code that was seen here never counts again.
+        if path.hasPrefix(signIn.signInPath + "/"), path.hasSuffix("/callback") {
+            let person = signIn.session(of: request).map { PersonID($0.identity) }
+            switch callbacks.check(
+                request.string(of: request.query), hasAttempt: hasAttempt(request), person: person, address: context.connection.remoteAddress?.host, at: now()
+            ) {
+            case .pass: break
+            case .used:
+                return PeoplePages.problem(.badRequest, "This sign-in didn't begin in this browser, or was used already. Nothing was approved. Please start again.")
+            case .tooMany:
+                return PeoplePages.problem(.tooManyRequests, "Too many people are signing in. Nothing was approved. Please start again in a minute.")
+            }
+        }
         return try await signIn.handle(request, context: context, next: pages).forPeople()
+    }
+
+    /// Whether there is a cookie of a sign-in in progress. `SignIn` checks what is in it.
+    private func hasAttempt(_ request: HTTPRequest) -> Bool {
+        let headers = request.headers
+        return (0..<headers.count).contains { headers[$0].name == .cookie && headers.valueString(at: $0).contains("__Host-photon-sign-in-mail=") }
     }
 
     private func isAtAddress(_ request: HTTPRequest) -> Bool {
