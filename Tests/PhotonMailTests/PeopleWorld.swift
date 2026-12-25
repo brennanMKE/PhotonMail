@@ -107,7 +107,7 @@ final class PeopleWorld: Sendable {
                 group.addTask { [mail = world.mail] in try await mail.run { try await server.run() } }
                 defer { group.cancelAll() }
                 _ = try await server.waitUntilRunning()
-                while try await world.agent("helper", "GET", "/mail/status").status == 503 { await Task.yield() }
+                while try await world.agent("helper", "GET", "/mail/status").status == 503 { try await pause() }
                 try await body(world)
                 server.requestShutdown()
                 try await group.waitForAll()
@@ -143,7 +143,7 @@ final class PeopleWorld: Sendable {
         let id = try #require(try accepted.json()["operation"] as? String)
         while true {
             let outcome = try await self.agent(agent, "GET", "/mail/accounts/\(account)/operations/\(id)")
-            if outcome.status == 404 { await Task.yield(); continue }
+            if outcome.status == 404 { try await pause(); continue }
             try #require(outcome.text.contains("waiting_for_approval"), "\(outcome.text)")
             return id
         }
@@ -156,7 +156,7 @@ final class PeopleWorld: Sendable {
         let operation = try #require(try accepted.json()["operation"] as? String, "\(accepted.text)")
         while true {
             let outcome = try await self.agent(agent, "GET", "/mail/accounts/\(account)/operations/\(operation)")
-            if outcome.status == 404 { await Task.yield(); continue }
+            if outcome.status == 404 { try await pause(); continue }
             let list = (try outcome.json()["result"] as? [String: Any])?["submissions"] as? [[String: Any]]
             return try #require(list?.first?["state"] as? String, "\(outcome.text)")
         }
@@ -182,7 +182,7 @@ final class PeopleWorld: Sendable {
         while true {
             let found = try auditLines().filter { $0["action"] as? String == action }
             if found.count >= count { return found }
-            await Task.yield()
+            try await pause()
         }
     }
 }

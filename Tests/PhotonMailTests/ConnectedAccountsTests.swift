@@ -136,7 +136,7 @@ private struct World {
                 group.addTask { [mail = world.mail] in try await mail.run { try await server.run() } }
                 defer { group.cancelAll() }
                 _ = try await server.waitUntilRunning()
-                while try await world.request("GET", "/mail/status").status == 503 { await Task.yield() }
+                while try await world.request("GET", "/mail/status").status == 503 { try await pause() }
                 try await body(world)
                 server.requestShutdown()
                 try await stopping(world)
@@ -221,11 +221,11 @@ private struct World {
 
     func waitForState(_ state: String, of id: String, in account: String = "work", as token: AgentToken? = nil) async throws {
         while try await !command("submission_status", #"{"submission":"\#(id)"}"#, in: account, as: token).contains(#""state":"\#(state)""#) {
-            await Task.yield()
+            try await pause()
         }
     }
 
-    func waitForReports(_ count: Int) async { while reports.all.count < count { await Task.yield() } }
+    func waitForReports(_ count: Int) async throws { while reports.all.count < count { try await pause() } }
 
     func auditText() throws -> String { String(decoding: try Data(contentsOf: URL(filePath: folder + "/audit.jsonl")), as: UTF8.self) }
 
@@ -281,9 +281,9 @@ private let search = #"{"folder":"INBOX"}"#
             #expect(mail.passwords.asked == ["work"])
             mail.passwords.set(.password("hunter2-new"), for: "work")
             // The connection was unused for long enough.
-            await mail.clock.waitForSleeper(within: .seconds(300))
+            try await mail.clock.waitForSleeper(within: .seconds(300))
             mail.clock.advance(by: .seconds(300))
-            while mail.work.imap.commands.last != "LOGOUT" { await Task.yield() }
+            while mail.work.imap.commands.last != "LOGOUT" { try await pause() }
             #expect(try await mail.command("list_folders").contains("INBOX"))
             #expect(mail.passwords.asked == ["work", "work"])
             #expect(mail.work.logins.all == [World.login("work", "hunter2-work"), World.login("work", "hunter2-new")])
@@ -313,7 +313,7 @@ private let search = #"{"folder":"INBOX"}"#
                 name: work.name, address: work.address, user: work.user, imap: work.imap, smtp: .init(name: "smtp.example.org", port: 465), limit: work.limit)
             try file.store("hunter2-other", for: other, owner: geteuid())
             _ = try await mail.start("submit_message", World.message)
-            await mail.waitForReports(3)
+            try await mail.waitForReports(3)
             #expect(mail.reports.all.last?.contains("its password was stored for another server or user name") == true)
             #expect(mail.work.smtp.logins == [])
         }
@@ -364,7 +364,7 @@ private let search = #"{"folder":"INBOX"}"#
             let place = #"account "work", SMTP server smtp.work.example.com, port 465: "#
             mail.work.smtp.set(.fails)
             let id = try await mail.start("submit_message", World.message)
-            await mail.waitForReports(1)
+            try await mail.waitForReports(1)
             #expect(mail.reports.all == [place + "the connection broke. It is tried again later. Other accounts aren't affected"])
             let other = try await mail.start("submit_message", World.message, in: "home")
             try await mail.waitForState("sent", of: other, in: "home")
@@ -404,8 +404,8 @@ private let search = #"{"folder":"INBOX"}"#
         try await World.run(passwords: passwords) { (mail: World) async throws in
             let id = try await mail.start("list_folders")
             if case .hangs = answer {
-                while mail.passwords.asked == [] { await Task.yield() }
-                await mail.clock.waitForSleeper(within: PasswordRequest.limit)
+                while mail.passwords.asked == [] { try await pause() }
+                try await mail.clock.waitForSleeper(within: PasswordRequest.limit)
                 mail.clock.advance(by: PasswordRequest.limit)
             }
             #expect(try await mail.outcome(id).contains(unavailable))
@@ -425,7 +425,7 @@ private let search = #"{"folder":"INBOX"}"#
         try await World.run { (mail: World) async throws in
             mail.work.smtp.set(.fails)
             _ = try await mail.start("submit_message", World.message)
-            await mail.work.smtp.waitForAttempts(1)
+            try await mail.work.smtp.waitForAttempts(1)
             let new = AgentToken.random()
             switch how {
             case .token: #expect(try mail.mail.apply(mail.configuration([("h2", new)])).revoked == ["h1"])
@@ -452,7 +452,7 @@ private let search = #"{"folder":"INBOX"}"#
         try await World.run(limit: nil, actions: #""headers""#) { (mail: World) async throws in
             mail.work.imap.setFault { $0.hasPrefix("LIST") ? .hold : nil }
             _ = try await mail.start("list_folders")
-            await mail.work.imap.waitForCommand("LIST")
+            try await mail.work.imap.waitForCommand("LIST")
             _ = try await mail.start("read_text", #"{"message":"7.5.INBOX"}"#)
             let new = AgentToken.random()
             let change = try World.configuration(mail.folder, tokens: [("h2", new)], actions: #""headers", "read""#, limit: nil)
@@ -547,7 +547,7 @@ private let search = #"{"folder":"INBOX"}"#
             kept.withLock { $0 = mail }
             _ = try await mail.start("list_folders")
             _ = try await mail.start("submit_message", World.message, in: "home")
-            while mail.passwords.asked.count < 2 { await Task.yield() }
+            while mail.passwords.asked.count < 2 { try await pause() }
         }
         #expect(kept.withLock { $0?.reports.all } == [])
     }
@@ -556,16 +556,16 @@ private let search = #"{"folder":"INBOX"}"#
         let done = Texts()
         try await World.run(stopping: { (mail: World) async throws in
             // The server has the whole message, and PhotonMail has stopped answering.
-            await mail.work.smtp.waitUntilHolding()
-            while await mail.isAnswering() { await Task.yield() }
+            try await mail.work.smtp.waitUntilHolding()
+            while await mail.isAnswering() { try await pause() }
             #expect(try !mail.auditText().contains(#""result":"done""#))
             mail.work.smtp.release()
-            while try !mail.auditText().contains(#""result":"done""#) { await Task.yield() }
+            while try !mail.auditText().contains(#""result":"done""#) { try await pause() }
             done.add("done")
         }) { (mail: World) async throws in
             mail.work.smtp.set(.holdsAnswer)
             _ = try await mail.start("submit_message", World.message)
-            await mail.work.smtp.waitUntilHolding()
+            try await mail.work.smtp.waitUntilHolding()
         }
         #expect(done.all == ["done"])
     }

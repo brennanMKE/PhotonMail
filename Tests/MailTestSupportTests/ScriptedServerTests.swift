@@ -148,7 +148,7 @@ import Testing
     @Test func waitUsesTheTestClock() async throws {
         let clock = ManualClock()
         _ = try await ScriptedServer.run([.wait(.seconds(600)), .send("late")], clock: clock) { input, _ in
-            await clock.waitForSleeper(within: .seconds(600))
+            try await clock.waitForSleeper(within: .seconds(600))
             clock.advance(by: .seconds(600))
             var lines = Lines()
             let line = try await lines.next(from: input)

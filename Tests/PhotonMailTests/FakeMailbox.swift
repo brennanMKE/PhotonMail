@@ -155,8 +155,8 @@ final class FakeMailbox: MailConnector {
     func release() { _ = gate.trySend(()) }
     func stop() { accepted.finish() }
 
-    func waitForCommand(_ part: String) async {
-        while !commands.contains(where: { $0.contains(part) }) { await Task.yield() }
+    func waitForCommand(_ part: String) async throws {
+        while !commands.contains(where: { $0.contains(part) }) { try await pause() }
     }
 
     func connect() async throws -> TestConnection.Client {

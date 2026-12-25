@@ -16,7 +16,7 @@ package final class ManualClock: Clock, Sendable {
         var now = Instant(offset: .zero)
         var nextID = 0
         var sleepers: [Int: (deadline: Instant, continuation: CheckedContinuation<Void, any Error>)] = [:]
-        var waiters: [(until: Instant, continuation: CheckedContinuation<Void, Never>)] = []
+        var waiters: [(id: Int, until: Instant, continuation: CheckedContinuation<Void, any Error>)] = []
         var requested: [Instant] = []
     }
 
@@ -45,7 +45,7 @@ package final class ManualClock: Clock, Sendable {
         }
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                let (due, waiters) = state.withLock { state -> (Bool, [CheckedContinuation<Void, Never>]) in
+                let (due, waiters) = state.withLock { state -> (Bool, [CheckedContinuation<Void, any Error>]) in
                     // Checked under the lock, so a cancellation can't slip in between.
                     if Task.isCancelled || deadline <= state.now { return (true, []) }
                     state.sleepers[id] = (deadline, continuation)
@@ -79,16 +79,27 @@ package final class ManualClock: Clock, Sendable {
     /// Waits until some task sleeps with a deadline no later than `duration` from now.
     ///
     /// Call it before ``advance(by:)``, so the clock doesn't move before the code under test has
-    /// started its timer. The test's time limit covers a sleeper that never comes.
-    package func waitForSleeper(within duration: Duration) async {
-        await withCheckedContinuation { continuation in
-            let ready = state.withLock { state in
-                let until = state.now.advanced(by: duration)
-                if state.sleepers.values.contains(where: { $0.deadline <= until }) { return true }
-                state.waiters.append((until, continuation))
-                return false
+    /// started its timer. If the sleeper never comes, it throws when the test's time limit is over.
+    package func waitForSleeper(within duration: Duration) async throws {
+        let id = state.withLock { state in
+            state.nextID += 1
+            return state.nextID
+        }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let isOver = state.withLock { state in
+                    let until = state.now.advanced(by: duration)
+                    // Checked under the lock, so a cancellation can't slip in between.
+                    if Task.isCancelled || state.sleepers.values.contains(where: { $0.deadline <= until }) { return true }
+                    state.waiters.append((id, until, continuation))
+                    return false
+                }
+                if isOver { continuation.resume(with: Result { try Task.checkCancellation() }) }
             }
-            if ready { continuation.resume() }
+        } onCancel: {
+            state.withLock { state in
+                state.waiters.firstIndex { $0.id == id }.map { state.waiters.remove(at: $0).continuation }
+            }?.resume(throwing: CancellationError())
         }
     }
 }

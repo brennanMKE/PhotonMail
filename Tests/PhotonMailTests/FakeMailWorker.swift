@@ -108,7 +108,7 @@ struct Fixture {
         let fixture = try Fixture(limits: limits)
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask { await fixture.handOff.run() }
-            while !fixture.isOpen { await Task.yield() }
+            while !fixture.isOpen { try await pause() }
             defer { group.cancelAll() }
             try await body(fixture)
             fixture.handOff.shutDown()

@@ -130,7 +130,7 @@ struct MailServer {
             group.addTask { try await mail.server.run() }
             defer { group.cancelAll() }
             _ = try await mail.server.waitUntilRunning()
-            while !mail.handOff.isOpen { await Task.yield() }
+            while !mail.handOff.isOpen { try await pause() }
             try await body(mail)
             mail.server.requestShutdown()
             try await group.waitForAll()
@@ -327,14 +327,14 @@ struct MailServer {
     @Test func heartbeatFindsAClientThatIsGone() async throws {
         try await MailServer.run { mail in
             let events = try await mail.openEvents()
-            await mail.clock.waitForSleeper(within: .seconds(15))
+            try await mail.clock.waitForSleeper(within: .seconds(15))
             mail.clock.advance(by: .seconds(15))
             _ = try await events.read { $0.contains(":\n\n") }
 
             await events.transport.close(.abort)
             while mail.server.openConnectionCount > 0 {
                 mail.clock.advance(by: .seconds(15))
-                await Task.yield()
+                try await pause()
             }
         }
     }

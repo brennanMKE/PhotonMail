@@ -51,8 +51,8 @@ final class FakeSubmissionServer: MailConnector {
     func set(_ connecting: Connecting) { state.withLock { $0.connecting = connecting } }
     func set(_ fault: Fault?) { state.withLock { $0.fault = fault } }
     func release() { _ = gate.trySend(()) }
-    func waitUntilHolding() async { while !state.withLock({ $0.isHolding }) { await Task.yield() } }
-    func waitForAttempts(_ count: Int) async { while attempts < count { await Task.yield() } }
+    func waitUntilHolding() async throws { while !state.withLock({ $0.isHolding }) { try await pause() } }
+    func waitForAttempts(_ count: Int) async throws { while attempts < count { try await pause() } }
     func stop() { accepted.finish() }
 
     func connect() async throws -> TestConnection.Client {

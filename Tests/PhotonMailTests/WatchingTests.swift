@@ -378,7 +378,7 @@ private func newMail(_ messages: String..., in folder: String = "INBOX") -> Stri
             mail.mailbox.deliver(FakeMail(uid: 6, header: ann))
             for _ in 0..<48 {
                 mail.clock.advance(by: .seconds(1800))
-                await Task.yield()
+                try await pause()
             }
             #expect(mail.clock.requestedSleeps.count == sleeps && mail.clock.sleeperCount == 0 && mail.mailbox.connections == connections)
             #expect(try mail.auditSteps() == ["watch allowed", "watch done", "watch allowed", "watch done"])
@@ -420,10 +420,4 @@ private final class Counter: Sendable {
             return count
         }
     }
-}
-
-/// Lets others go on. A test that waits for ever ends at its time limit.
-private func pause() async throws {
-    try Task.checkCancellation()
-    await Task.yield()
 }

@@ -1,3 +1,4 @@
+import MailTestSupport
 import AuditLog
 import Foundation
 import HTTPCore
@@ -282,7 +283,7 @@ private let firstPage = "/mail/people"
             #expect(try await ann.get(firstPage).text.contains("Boat"))
             #expect(try await world.state(id) == "waiting_for_approval")
             // And after a restart no cookie from before works, whoever is in the file then.
-            while try await SignInFile(dataFolder: world.folder).prepare().cookieKey == key { await Task.yield() }
+            while try await SignInFile(dataFolder: world.folder).prepare().cookieKey == key { try await pause() }
         }
     }
 

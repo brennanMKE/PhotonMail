@@ -269,7 +269,7 @@ import Testing
         // The command may start after the first advance, so go on until it gives up.
         while !isDone.load(ordering: .relaxed) {
             clock.advance(by: .seconds(60))
-            await Task.yield()
+            try await pause()
         }
         let (error, _) = try await ended
         #expect(error == .timedOut)

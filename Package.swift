@@ -84,10 +84,10 @@ let package = Package(
         tests("MailTransport", ["MailTestSupport", photon("HTTPTestSupport"), photon("NetworkTransport")]),
         tests("IMAP", ["MailTestSupport"]),
         tests("Policy"),
-        tests("AuditLog"),
-        tests("Outbox"),
+        tests("AuditLog", ["MailTestSupport"]),
+        tests("Outbox", ["MailTestSupport"]),
         tests("SMTP", ["MailTestSupport", "Outbox", "AuditLog", "Policy"]),
-        tests("AgentInterface", [photon("HTTPCore")]),
+        tests("AgentInterface", ["MailTestSupport", photon("HTTPCore")]),
         tests("PhotonMail", [
             "AgentInterface", "MailCore", "MailTestSupport", "Outbox", photon("HTTP1"), photon("HTTPServer"), photon("HTTPTestSupport"),
             // For the identity provider that tests invent: it signs with keys that exist only in memory.

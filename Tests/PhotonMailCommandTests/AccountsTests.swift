@@ -197,12 +197,12 @@ private struct FixedPassword: PasswordSource {
             defer { group.cancelAll() }
             let port = try #require(await ports.next())
             let body = #"{"to":["bob@example.com"],"subject":"Boat","text":"Hello"}"#
-            while try await Self.post(port, folder.token, body) == "503" { await Task.yield() }
-            await smtp.waitUntilHolding()
+            while try await Self.post(port, folder.token, body) == "503" { try await pause() }
+            try await smtp.waitUntilHolding()
 
             // The handler is there since before the server listened.
             kill(getpid(), SIGTERM)
-            while (try? await Self.post(port, folder.token, body)) != nil { await Task.yield() }
+            while (try? await Self.post(port, folder.token, body)) != nil { try await pause() }
             #expect(!audit().contains(#""result":"done""#))
             smtp.release()
             try await group.waitForAll()
@@ -236,7 +236,7 @@ private final class HeldSubmissionServer: MailConnector {
 
     func connect() async throws -> TestConnection.Client { connection.client }
     func release() { _ = gate.trySend(()) }
-    func waitUntilHolding() async { while !isHolding.load(ordering: .relaxed) { await Task.yield() } }
+    func waitUntilHolding() async throws { while !isHolding.load(ordering: .relaxed) { try await pause() } }
 
     func run() async throws {
         var buffer = ByteBuffer()

@@ -108,7 +108,7 @@ import Testing
                 var isFirst = true
                 return await changer.saveDraft(draft.message) {
                     guard isFirst else {
-                        await clock.waitForSleeper(within: .seconds(1))
+                        try await clock.waitForSleeper(within: .seconds(1))
                         clock.advance(by: .seconds(1))
                         throw Gone()
                     }
@@ -151,7 +151,7 @@ import Testing
             async let change = Self.setSeen(mailbox)
             // The login, the folder, the message and the change were sent. The time for the change began before
             // it was sent, so the clock can move now.
-            while connector.connections[0].counts.sends < 4 { await Task.yield() }
+            while connector.connections[0].counts.sends < 4 { try await pause() }
             clock.advance(by: .seconds(301))
             let result = try await change
             #expect(ChangeTests.doubt(result) == .interrupted(.timedOut))

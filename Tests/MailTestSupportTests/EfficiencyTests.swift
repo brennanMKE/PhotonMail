@@ -78,10 +78,10 @@ import Testing
                 return nil as MailConnectionError?
             } catch { return error }
         }
-        await clock.waitForSleeper(within: .seconds(30 * 60))
+        try await clock.waitForSleeper(within: .seconds(30 * 60))
         for _ in 0..<29 {
             clock.advance(by: .seconds(60))
-            await Task.yield()
+            try await pause()
         }
         #expect(clock.wakeUps(in: start..<limit) == 0)
         #expect(connection.counts.sends == 0)

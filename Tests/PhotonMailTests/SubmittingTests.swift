@@ -40,15 +40,15 @@ extension ReadingServer {
 
     /// Asks until the message has this state.
     fileprivate func wait(for state: String, of id: String) async throws {
-        while try await self.state(id) != state { await Task.yield() }
+        while try await self.state(id) != state { try await pause() }
     }
 
     /// Moves the clock, a second at a time, until `isEnough`. Returns the seconds. On a busy machine there can be
     /// more than needed, never fewer. The clock stands still while `isBusy`.
     @discardableResult
-    fileprivate func pass(atMost limit: Int, pausingWhile isBusy: () -> Bool = { false }, until isEnough: () -> Bool) async -> Int {
+    fileprivate func pass(atMost limit: Int, pausingWhile isBusy: () -> Bool = { false }, until isEnough: () -> Bool) async throws -> Int {
         for second in 0..<limit {
-            while isBusy(), !isEnough() { await Task.yield() }
+            while isBusy(), !isEnough() { try await pause() }
             for _ in 0..<20 {
                 if isEnough() { return second }
                 for _ in 0..<50 { await Task.yield() }
@@ -222,7 +222,7 @@ private func detail(_ outcome: Response) throws -> String { try #require(try out
         world.server.set(.fails)
         try await ReadingServer.run(mails, role: try direct(), sending: world) { mail in
             let (id, _) = try await mail.submit()
-            await world.server.waitForAttempts(1)
+            try await world.server.waitForAttempts(1)
             switch what {
             case "token": _ = mail.service.revoke(alice.tokenID)
             case "role": mail.roles[alice.id] = try makeRole([.headers])
@@ -230,7 +230,7 @@ private func detail(_ outcome: Response) throws -> String { try #require(try out
             }
             world.server.set(.works)
             let steps = { (try? mail.auditSteps()) ?? [] }
-            await mail.pass(atMost: 400) { steps().contains { $0.hasPrefix("send refused") } }
+            try await mail.pass(atMost: 400) { steps().contains { $0.hasPrefix("send refused") } }
             #expect(world.server.sent.isEmpty)
             if what == "role" { try await mail.wait(for: "not_sent", of: id) }
         }
@@ -240,14 +240,14 @@ private func detail(_ outcome: Response) throws -> String { try #require(try out
         world.server.set(.fails)
         try await ReadingServer.run(mails, role: try direct(), sending: world) { mail in
             let (id, _) = try await mail.submit()
-            await world.server.waitForAttempts(1)
+            try await world.server.waitForAttempts(1)
             var seconds: [Int] = []
-            for count in 2...7 { seconds.append(await mail.pass(atMost: 400) { world.server.attempts >= count }) }
+            for count in 2...7 { seconds.append(try await mail.pass(atMost: 400) { world.server.attempts >= count }) }
             for (second, wait) in zip(seconds, [10, 20, 40, 80, 120, 120]) { #expect(second >= wait - 1, "\(seconds)") }
             #expect(try await mail.state(id) == "ready")
             #expect(try mail.auditSteps() == ["submit allowed"])
             world.server.set(.works)
-            await mail.pass(atMost: 400) { world.server.sent.count == 1 }
+            try await mail.pass(atMost: 400) { world.server.sent.count == 1 }
             try await mail.wait(for: "sent", of: id)
         }
     }
@@ -260,11 +260,11 @@ private func detail(_ outcome: Response) throws -> String { try #require(try out
             for _ in 0..<4 { ids.append(try await mail.submit().id) }
             try await mail.wait(for: "not_sent", of: ids[0])
             var seconds: [Int] = []
-            for count in 2...3 { seconds.append(await mail.pass(atMost: 400, pausingWhile: { world.server.isBusy }) { world.server.logins.count >= count }) }
+            for count in 2...3 { seconds.append(try await mail.pass(atMost: 400, pausingWhile: { world.server.isBusy }) { world.server.logins.count >= count }) }
             for (second, wait) in zip(seconds, [60, 120]) { #expect(second >= wait - 1, "\(seconds)") }
             // It works again, so nothing is held back any more.
             world.server.set(nil)
-            await mail.pass(atMost: 400, pausingWhile: { world.server.isBusy }) { world.server.sent.count == 1 }
+            try await mail.pass(atMost: 400, pausingWhile: { world.server.isBusy }) { world.server.sent.count == 1 }
             try await mail.wait(for: "sent", of: ids[3])
             let (last, _) = try await mail.submit()
             try await mail.wait(for: "sent", of: last)
@@ -275,9 +275,9 @@ private func detail(_ outcome: Response) throws -> String { try #require(try out
         world.server.set(.hangs)
         try await ReadingServer.run(mails, role: try direct(), sending: world) { mail in
             let (id, _) = try await mail.submit()
-            await world.server.waitForAttempts(1)
+            try await world.server.waitForAttempts(1)
             world.server.set(.works)
-            let seconds = await mail.pass(atMost: 400) { world.server.sent.count == 1 }
+            let seconds = try await mail.pass(atMost: 400) { world.server.sent.count == 1 }
             #expect(seconds >= 39)
             try await mail.wait(for: "sent", of: id)
         }
@@ -288,13 +288,13 @@ private func detail(_ outcome: Response) throws -> String { try #require(try out
         try await ReadingServer.run(mails, role: try direct(), sending: world) { mail in
             let events = try await events(mail)
             let (id, _) = try await mail.submit()
-            await world.server.waitForAttempts(1)
+            try await world.server.waitForAttempts(1)
             world.advance(minutes: 16)
-            await mail.pass(atMost: 400) { (try? mail.auditSteps().contains("expire done")) == true }
+            try await mail.pass(atMost: 400) { (try? mail.auditSteps().contains("expire done")) == true }
             _ = try await events.read { $0.contains("event: submission\ndata: {\"submission\":\"\(id)\",\"state\":\"expired\"") }
             world.server.set(.works)
             let end = mail.clock.now.offset + .seconds(30)
-            await mail.pass(atMost: 31) { mail.clock.now.offset >= end }
+            try await mail.pass(atMost: 31) { mail.clock.now.offset >= end }
             #expect(world.server.sent.isEmpty)
         }
     }
@@ -332,7 +332,7 @@ private func detail(_ outcome: Response) throws -> String { try #require(try out
 
                 // Never tried again.
                 #expect(world.server.sent.count == (wasReceived ? 1 : 0))
-                await mail.pass(atMost: 40) { mail.clock.now.offset >= .seconds(30) }
+                try await mail.pass(atMost: 40) { mail.clock.now.offset >= .seconds(30) }
                 #expect(world.server.attempts == 1)
             }
         }
@@ -379,7 +379,7 @@ private func detail(_ outcome: Response) throws -> String { try #require(try out
         world.server.set(inTime ? .holdsData : .holdsAnswer)
         try await ReadingServer.run(mails, role: try direct(), sending: world) { mail in
             let (id, _) = try await mail.submit()
-            await world.server.waitUntilHolding()
+            try await world.server.waitUntilHolding()
             #expect(try await mail.state(id) == "sending")
             let (_, outcome) = try await mail.command("cancel_submission", about(id))
             #expect(try result(outcome)["state"] as? String == "sending")
@@ -394,12 +394,12 @@ private func detail(_ outcome: Response) throws -> String { try #require(try out
         world.server.set(.fails)
         try await ReadingServer.run(mails, role: try direct(), sending: world) { mail in
             let (id, _) = try await mail.submit()
-            await world.server.waitForAttempts(1)
+            try await world.server.waitForAttempts(1)
             let (_, outcome) = try await mail.command("cancel_submission", about(id))
             #expect(try result(outcome)["state"] as? String == "cancelled")
             world.server.set(.works)
             let end = mail.clock.now.offset + .seconds(30)
-            await mail.pass(atMost: 31) { mail.clock.now.offset >= end }
+            try await mail.pass(atMost: 31) { mail.clock.now.offset >= end }
             #expect(world.server.sent.isEmpty && world.server.attempts == 1)
         }
     }
@@ -417,13 +417,13 @@ private func detail(_ outcome: Response) throws -> String { try #require(try out
 
             // The hand-off forgets it after 15 minutes. The submission is still known.
             mail.clock.advance(by: .seconds(16 * 60))
-            while try await mail.request("GET", "/mail/accounts/work/operations/\(id)").status != 404 { await Task.yield() }
+            while try await mail.request("GET", "/mail/accounts/work/operations/\(id)").status != 404 { try await pause() }
             let (late, outcome) = try await mail.submit(key: "k")
             #expect(late == id)
             #expect(try result(outcome)["state"] as? String == "sent")
             #expect(world.server.sent.count == 1)
             mail.clock.advance(by: .seconds(16 * 60))
-            while try await mail.request("GET", "/mail/accounts/work/operations/\(id)").status != 404 { await Task.yield() }
+            while try await mail.request("GET", "/mail/accounts/work/operations/\(id)").status != 404 { try await pause() }
             let (_, other) = try await mail.submit(Self.message.replacing("Hello", with: "Bye"), key: "k")
             #expect(try detail(other).contains("This key was used for another message."))
             #expect(world.server.sent.count == 1)
@@ -442,7 +442,7 @@ private func detail(_ outcome: Response) throws -> String { try #require(try out
         world.server.set(.holdsAnswer)
         try await ReadingServer.run(mails, role: try direct(), sending: world) { mail in
             _ = try await mail.submit()
-            await world.server.waitUntilHolding()
+            try await world.server.waitUntilHolding()
             let (second, outcome) = try await mail.submit()
             #expect(try result(outcome)["state"] as? String == "ready")
             let (_, read) = try await mail.command("read_text", #"{"message":"7.5.INBOX"}"#)
@@ -485,14 +485,14 @@ private func detail(_ outcome: Response) throws -> String { try #require(try out
         world.server.set(.holdsAnswer)
         try await ReadingServer.run(mails, role: try direct(), sending: world, stopping: { mail in
             // All connections are closed, and a second message isn't started.
-            while mail.service.handOff.isOpen || mail.server.openConnectionCount > 0 { await Task.yield() }
+            while mail.service.handOff.isOpen || mail.server.openConnectionCount > 0 { try await pause() }
             for _ in 0..<500 { await Task.yield() }
             #expect(try mail.auditSteps().filter { $0.hasPrefix("send") } == ["send allowed"])
             world.server.release()
-            while try !mail.auditSteps().contains("send done") { await Task.yield() }
+            while try !mail.auditSteps().contains("send done") { try await pause() }
         }) { mail in
             _ = try await mail.submit()
-            await world.server.waitUntilHolding()
+            try await world.server.waitUntilHolding()
             _ = try await mail.submit()
         }
         #expect(world.server.attempts == 1 && world.server.sent.count == 1)
@@ -523,14 +523,14 @@ private func detail(_ outcome: Response) throws -> String { try #require(try out
     @Test func shuttingDownWaitsNoLongerThanItsLimit() async throws {
         world.server.set(.holdsAnswer)
         try await ReadingServer.run(mails, role: try direct(), sending: world, stopping: { mail in
-            while mail.service.handOff.isOpen { await Task.yield() }
+            while mail.service.handOff.isOpen { try await pause() }
             let steps = { (try? mail.auditSteps()) ?? [] }
-            let seconds = await mail.pass(atMost: 400) { steps().contains("send unknown") }
+            let seconds = try await mail.pass(atMost: 400) { steps().contains("send unknown") }
             #expect((9...60).contains(seconds))
             world.server.release()
         }) { mail in
             _ = try await mail.submit()
-            await world.server.waitUntilHolding()
+            try await world.server.waitUntilHolding()
         }
     }
 
@@ -538,7 +538,7 @@ private func detail(_ outcome: Response) throws -> String { try #require(try out
         world.server.set(.hangs)
         try await ReadingServer.run(mails, role: try direct(), sending: world) { mail in
             _ = try await mail.submit()
-            await world.server.waitForAttempts(1)
+            try await world.server.waitForAttempts(1)
         }
         // The clock never moved.
         #expect(world.server.sent.isEmpty)

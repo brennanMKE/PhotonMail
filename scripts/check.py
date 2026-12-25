@@ -9,7 +9,8 @@ import sys
 import threading
 import time
 
-from check_rules import approval_problems, ledger_problems, owner_problems, package_problems, source_problems, test_run_problems
+from check_rules import (approval_problems, ledger_problems, owner_problems, package_problems, source_problems, test_run_problems,
+                         waiting_problems)
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 DEADLINE = time.monotonic() + int(os.environ.get("CHECK_TIMEOUT", "900"))
@@ -63,7 +64,7 @@ def main():
     sources = {str(p.relative_to(ROOT / "Sources")): p.read_text() for p in (ROOT / "Sources").rglob("*.swift")}
     tests = {str(p.relative_to(ROOT / "Tests")): p.read_text() for p in (ROOT / "Tests").rglob("*.swift")}
     problems = package_problems(package) + source_problems(sources) + ledger_problems(sources)
-    problems += approval_problems(sources) + owner_problems(sources) + owner_problems(tests)
+    problems += approval_problems(sources) + owner_problems(sources) + owner_problems(tests) + waiting_problems(tests)
     if not problems and sys.platform == "darwin":
         # The install scripts, with an invented Mac.
         run(sys.executable, "scripts/macos/test_service.py")

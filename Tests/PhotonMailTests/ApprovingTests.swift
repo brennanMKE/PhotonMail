@@ -1,3 +1,4 @@
+import MailTestSupport
 import Foundation
 import HTTP1
 import HTTPCore
@@ -53,7 +54,7 @@ extension Browser {
         while true {
             let page = try await get(address)
             if !page.text.contains("being checked"), !page.text.contains("One moment") { return page }
-            await Task.yield()
+            try await pause()
         }
     }
 
@@ -67,9 +68,9 @@ extension Browser {
 }
 
 extension PeopleWorld {
-    fileprivate func waitForSent(_ count: Int) async { while smtp.sent.count < count { await Task.yield() } }
+    fileprivate func waitForSent(_ count: Int) async throws { while smtp.sent.count < count { try await pause() } }
     /// Waits until the agent hears that it ended.
-    fileprivate func waitForState(_ id: String, _ expected: String) async throws { while try await state(id) != expected { await Task.yield() } }
+    fileprivate func waitForState(_ id: String, _ expected: String) async throws { while try await state(id) != expected { try await pause() } }
 
     /// Nothing went out, and the message still waits.
     fileprivate func expectWaiting(_ id: String, _ place: SourceLocation = #_sourceLocation) async throws {
@@ -111,7 +112,7 @@ extension PeopleWorld {
             let back = try await ann.send("GET", try world.provider.signIn(PeopleWorld.ann, at: address))
             #expect(back.status == 303 && back.location == message)
 
-            await world.waitForSent(1)
+            try await world.waitForSent(1)
             try await world.waitForState(id, "sent")
             #expect(world.smtp.sent.map(\.recipients) == [["bob@example.com", "carol@example.org"]])
             let after = try await ann.settled(message)
@@ -256,14 +257,14 @@ extension PeopleWorld {
             let one = try await ann.message("Boat"), two = try await ann.message("Second")
             world.provider.change { [now = world.time.now] in $0.claims["auth_time"] = "\(now + 2)" }
             _ = try await ann.agree(to: one, as: PeopleWorld.ann)
-            await world.waitForSent(1)
+            try await world.waitForSent(1)
             #expect(try await ann.agree(to: two, as: PeopleWorld.ann).text.contains("was used before"))
             #expect(try await world.refusal(2) == "signInUsed")
             #expect(try await world.state(second) == "waiting_for_approval" && world.smtp.sent.count == 1)
             // A new one counts.
             world.provider.change { $0.claims["auth_time"] = nil }
             _ = try await ann.agree(to: two, as: PeopleWorld.ann)
-            await world.waitForSent(2)
+            try await world.waitForSent(2)
         }
     }
 
@@ -277,7 +278,7 @@ extension PeopleWorld {
             try await world.submit()
             let ann = try await world.browser(of: PeopleWorld.ann)
             _ = try await ann.agree(to: try await ann.onlyMessage(), as: PeopleWorld.ann)
-            await world.waitForSent(1)
+            try await world.waitForSent(1)
             // Another one is left at the provider.
             time.advance(1)
             try await world.submit(#"{"to":["dora@example.net"],"subject":"Left","text":"Two"}"#)
@@ -394,7 +395,7 @@ extension PeopleWorld {
             // Ann can still approve what she wants, once the other question is over.
             world.time.advance(PeopleDirectory.questionLifetime)
             _ = try await ann.agree(to: good, as: PeopleWorld.ann)
-            await world.waitForSent(1)
+            try await world.waitForSent(1)
             #expect(world.smtp.sent[0].recipients.contains("bob@example.com"))
         }
     }
@@ -513,7 +514,7 @@ extension PeopleWorld {
             try await world.expectWaiting(id)
             // The old one didn't close the new one.
             _ = try await ann.get(try world.provider.signIn(PeopleWorld.ann, at: second))
-            await world.waitForSent(1)
+            try await world.waitForSent(1)
             #expect(!world.reports.all.contains { $0.contains("two things at once") })
         }
     }
@@ -542,7 +543,7 @@ extension PeopleWorld {
             let first = try await ann.ask(try await ann.onlyMessage()), second = try await bo.ask(try await bo.onlyMessage())
             _ = try await ann.get(try world.provider.signIn(PeopleWorld.ann, at: first))
             _ = try await bo.get(try world.provider.signIn(PeopleWorld.bo, at: second))
-            await world.waitForSent(2)
+            try await world.waitForSent(2)
         }
     }
 
@@ -778,7 +779,7 @@ extension PeopleWorld {
             // The server has all of it, and hasn't answered yet.
             world.smtp.set(.holdsAnswer)
             _ = try await ann.get(try world.provider.signIn(PeopleWorld.ann, at: try await ann.ask(message)))
-            await world.smtp.waitUntilHolding()
+            try await world.smtp.waitUntilHolding()
             _ = try await ann.settled(message)
             for _ in 0..<5 {
                 #expect(try await ann.post(message + "/reject").location == message)
@@ -813,7 +814,7 @@ extension PeopleWorld {
 
             try FileManager.default.removeItem(atPath: world.approvals)
             _ = try await ann.agree(to: message, as: PeopleWorld.ann)
-            await world.waitForSent(1)
+            try await world.waitForSent(1)
             #expect(try FileManager.default.attributesOfItem(atPath: world.approvals)[.posixPermissions] as? Int == 0o600)
         }
     }
@@ -930,7 +931,7 @@ extension PeopleWorld {
             let first = try await ask(), browser = ann.copy()
             let second = try await ask()
             #expect(try await ann.get(try world.provider.signIn(PeopleWorld.ann, at: second)).status == 200)
-            while try await ledger.status().stop != nil { await Task.yield() }
+            while try await ledger.status().stop != nil { try await pause() }
             let record = try #require(try await world.audit("continueSending", 2).last)
             #expect(record["result"] as? String == "allowed" && record["person"] as? String == "Ann" && record["agent"] is NSNull)
             #expect(try await ann.settled(firstPage).text.contains("Mail can be sent"))

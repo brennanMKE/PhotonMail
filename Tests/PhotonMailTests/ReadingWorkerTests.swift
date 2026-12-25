@@ -448,7 +448,7 @@ private func isRefusal(_ outcome: Outcome) -> Bool {
         try await ReadingFixture.run(["INBOX": [pdf]], role: try makeRole()) { fixture in
             fixture.server.setFault { $0.contains("BODYSTRUCTURE") ? .hang : nil }
             let read = Task { await fixture.perform(.text(reference(5))) }
-            await fixture.server.waitForCommand("BODYSTRUCTURE")
+            try await fixture.server.waitForCommand("BODYSTRUCTURE")
             read.cancel()
             let outcome = await read.value
             #expect(outcome == .failure(.failed("This was stopped before it was done.")))
@@ -469,15 +469,15 @@ private func isRefusal(_ outcome: Outcome) -> Bool {
             let handOff = MailHandOff(workers: [work: fixture.worker], secret: secret, clock: ManualClock()) { !revoked.contains($0.tokenID) }
             let running = Task { await handOff.run() }
             defer { running.cancel() }
-            while !handOff.isOpen { await Task.yield() }
+            while !handOff.isOpen { try await pause() }
 
             fixture.server.setFault { $0.contains("HEADER.FIELDS") ? .hold : nil }
             let first = try handOff.submit(.header(reference(5)), from: alice, to: work)
-            await fixture.server.waitForCommand("HEADER.FIELDS")
+            try await fixture.server.waitForCommand("HEADER.FIELDS")
             let second = try handOff.submit(.folders, from: Agent(id: alice.id, tokenID: "a2"), to: work)
             revoked.insert("a2")
             fixture.server.release()
-            while handOff.result(of: second, for: alice, in: work) == nil { await Task.yield() }
+            while handOff.result(of: second, for: alice, in: work) == nil { try await pause() }
             guard case .done(.header) = handOff.result(of: first, for: alice, in: work) else { return #expect(Bool(false)) }
             guard case .notDone(.tokenRefused) = handOff.result(of: second, for: alice, in: work) else { return #expect(Bool(false)) }
             #expect(!fixture.server.commands.contains { $0.hasPrefix("LIST") })
@@ -493,7 +493,7 @@ private func isRefusal(_ outcome: Outcome) -> Bool {
             for isRevoked in [false, true] {
                 if isRevoked { mail.roles.onLookup.withLock { $0 = { [tokens = mail.tokens] in _ = tokens.revoke("a1") } } }
                 let id = try handOff.submit(.folders, from: alice, to: work)
-                while handOff.result(of: id, for: alice, in: work) == nil { await Task.yield() }
+                while handOff.result(of: id, for: alice, in: work) == nil { try await pause() }
                 switch handOff.result(of: id, for: alice, in: work) {
                 case .done where !isRevoked: break
                 case .notDone(.refused) where isRevoked: break

@@ -1,3 +1,4 @@
+import MailTestSupport
 import AuditLog
 import Foundation
 import HTTPCore
@@ -407,7 +408,7 @@ private func run(_ role: Role? = try! makeRole(everyChange), _ body: (ReadingFix
                 let commands = ["UID STORE", "UID MOVE", "APPEND"]
                 fixture.server.setFault { command in commands.contains { command.hasPrefix($0) } ? .hold : nil }
                 let change = Task { await fixture.perform(.change(request)) }
-                while fixture.server.changes.isEmpty { await Task.yield() }
+                while fixture.server.changes.isEmpty { try await pause() }
                 change.cancel()
                 fixture.server.release()
                 let outcome = await change.value

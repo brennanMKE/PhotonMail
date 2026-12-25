@@ -1,3 +1,4 @@
+import MailTestSupport
 @testable import AuditLog
 import Foundation
 import Synchronization
@@ -24,8 +25,20 @@ import Testing
         }
     }
 
-    private func waitForRecords(_ count: Int, in log: AuditLog) async {
-        while log.waitingCount < count { await Task.yield() }
+    private func waitForRecords(_ count: Int, in log: AuditLog) async throws {
+        do { while log.waitingCount < count { try await pause() } } catch {
+            // The records that wait would wait forever, and the test with them.
+            await stop(log)
+            throw error
+        }
+    }
+
+    /// Runs the log only for what waits already.
+    private func stop(_ log: AuditLog) async {
+        await withTaskGroup(of: Void.self) { runner in
+            runner.cancelAll()
+            runner.addTask { await log.run() }
+        }
     }
 
     /// The UIDs in the files, oldest first.
@@ -75,12 +88,12 @@ import Testing
         let records = try (0..<20).map { uid in
             try makeRecord(uid: UInt32(uid), action: uid % 2 == 0 ? .read : .send(to: [try address("ann@example.com")]))
         }
-        await withTaskGroup(of: AuditLogError?.self) { group in
+        try await withThrowingTaskGroup(of: AuditLogError?.self) { group in
             for record in records { group.addTask { await attempt(log, record) } }
-            await waitForRecords(20, in: log)
-            await withTaskGroup(of: Void.self) { runner in
+            try await waitForRecords(20, in: log)
+            try await withThrowingTaskGroup(of: Void.self) { runner in
                 runner.addTask { await log.run() }
-                for await error in group { #expect(error == nil) }
+                for try await error in group { #expect(error == nil) }
                 runner.cancelAll()
             }
         }
@@ -94,12 +107,12 @@ import Testing
         let log = makeLog()
         let records = try (0..<10).map { try makeRecord(uid: UInt32($0)) }
         calls.set { $0.room = 500 }
-        await withTaskGroup(of: AuditLogError?.self) { group in
+        try await withThrowingTaskGroup(of: AuditLogError?.self) { group in
             for record in records { group.addTask { await attempt(log, record) } }
-            await waitForRecords(10, in: log)
-            await withTaskGroup(of: Void.self) { runner in
+            try await waitForRecords(10, in: log)
+            try await withThrowingTaskGroup(of: Void.self) { runner in
                 runner.addTask { await log.run() }
-                for await error in group { #expect(error == .system(.write, code: ENOSPC)) }
+                for try await error in group { #expect(error == .system(.write, code: ENOSPC)) }
                 calls.set { $0.room = nil }
                 let error = await attempt(log, records[3])
                 #expect(error == nil)
@@ -113,14 +126,11 @@ import Testing
     @Test func stoppingWritesWhatIsWaitingAndAcceptsNoMore() async throws {
         let log = makeLog()
         let record = try makeRecord(uid: 1)
-        await withTaskGroup(of: AuditLogError?.self) { group in
+        try await withThrowingTaskGroup(of: AuditLogError?.self) { group in
             for _ in 0..<5 { group.addTask { await attempt(log, record) } }
-            await waitForRecords(5, in: log)
-            await withTaskGroup(of: Void.self) { runner in
-                runner.cancelAll()
-                runner.addTask { await log.run() }
-            }
-            for await error in group { #expect(error == nil) }
+            try await waitForRecords(5, in: log)
+            await stop(log)
+            for try await error in group { #expect(error == nil) }
         }
         let late = await attempt(log, record)
         #expect(late == .notAccepted)
@@ -131,16 +141,13 @@ import Testing
     @Test func tooManyWaitingRecordsAreRefused() async throws {
         let log = makeLog { $0.waitingLimit = 2 }
         let record = try makeRecord()
-        await withTaskGroup(of: AuditLogError?.self) { group in
+        try await withThrowingTaskGroup(of: AuditLogError?.self) { group in
             for _ in 0..<2 { group.addTask { await attempt(log, record) } }
-            await waitForRecords(2, in: log)
+            try await waitForRecords(2, in: log)
             let error = await attempt(log, record)
             #expect(error == .notAccepted)
-            await withTaskGroup(of: Void.self) { runner in
-                runner.cancelAll()
-                runner.addTask { await log.run() }
-            }
-            for await error in group { #expect(error == nil) }
+            await stop(log)
+            for try await error in group { #expect(error == nil) }
         }
     }
 

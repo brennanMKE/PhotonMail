@@ -365,9 +365,3 @@ extension ManualClock {
         }
     }
 }
-
-/// Lets others go on. A test that waits for ever ends at its time limit.
-private func pause() async throws {
-    try Task.checkCancellation()
-    await Task.yield()
-}

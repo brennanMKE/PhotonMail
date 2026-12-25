@@ -229,9 +229,9 @@ private func inWork(_ arguments: String) -> String { #"{"account":"work""# + (ar
                 "POST", "/mail/mcp", headers: ReadingServer.mcpHeaders("tools/call", tool: "search_messages") + [mail.authorization],
                 body: ReadingServer.mcpBody("tools/call", ReadingServer.callParams("search_messages", arguments)))
             _ = try await client.read { $0.contains("\r\n\r\n") }
-            while mail.worker.performed.withLock({ $0 }) == before { await Task.yield() }
+            while mail.worker.performed.withLock({ $0 }) == before { try await pause() }
             // Time passes, and the stream stays open with a sign of life.
-            await mail.clock.waitForSleeper(within: .seconds(15))
+            try await mail.clock.waitForSleeper(within: .seconds(15))
             mail.clock.advance(by: .seconds(15))
             _ = try await client.read { $0.contains(":\n\n") }
             mail.worker.release()
@@ -251,13 +251,13 @@ private func inWork(_ arguments: String) -> String { #"{"account":"work""# + (ar
                 "POST", "/mail/mcp", headers: ReadingServer.mcpHeaders("tools/call", tool: "search_messages") + [mail.authorization],
                 body: ReadingServer.mcpBody("tools/call", ReadingServer.callParams("search_messages", #"{"account":"work","folder":"stall"}"#)))
             _ = try await client.read { $0.contains("\r\n\r\n") }
-            while mail.worker.performed.withLock({ $0 }) == 0 { await Task.yield() }
+            while mail.worker.performed.withLock({ $0 }) == 0 { try await pause() }
             let id = try await mail.submit("other")
             await client.transport.close(.abort)
             // Found out at the next sign of life.
             while mail.worker.stopped.withLock({ $0 }) == 0 {
                 mail.clock.advance(by: .seconds(15))
-                await Task.yield()
+                try await pause()
             }
             _ = try await events.read { $0.contains("\(id)\",\"outcome\":\"done\"") }
         }
@@ -283,10 +283,10 @@ private func inWork(_ arguments: String) -> String { #"{"account":"work""# + (ar
             }
             while mail.server.openConnectionCount > 0 {
                 mail.clock.advance(by: .seconds(15))
-                await Task.yield()
+                try await pause()
             }
             // Nothing holds a place, so the agent can go on.
-            while mail.handOff.accounts[work]?.store.counts.places != 0 { await Task.yield() }
+            while mail.handOff.accounts[work]?.store.counts.places != 0 { try await pause() }
             #expect(try await mail.search("after").hasPrefix("HTTP/1.1 202 "))
         }
     }
@@ -340,18 +340,18 @@ private func inWork(_ arguments: String) -> String { #"{"account":"work""# + (ar
             "POST", "/mail/mcp", headers: ReadingServer.mcpHeaders("tools/call", tool: "set_flag") + [mail.authorization],
             body: ReadingServer.mcpBody("tools/call", ReadingServer.callParams("set_flag", Self.flagging)))
         _ = try await client.read { $0.contains("\r\n\r\n") }
-        await mail.mailbox.waitForCommand("UID STORE")
+        try await mail.mailbox.waitForCommand("UID STORE")
         return client
     }
 
     @Test func leavingAnMCPCallDoesNotStopItsChange() async throws {
         try await ReadingServer.run(["INBOX": [pdf]], role: try makeRole(everyChange)) { mail in
             let client = try await heldChange(mail)
-            await mail.clock.waitForSleeper(within: .seconds(15))
+            try await mail.clock.waitForSleeper(within: .seconds(15))
             await client.transport.close(.abort)
             // Found out at the next sign of life. Then the call has given back its place.
             mail.clock.advance(by: .seconds(15))
-            while mail.service.handOff.accounts.values.contains(where: { $0.store.counts.places != 0 }) { await Task.yield() }
+            while mail.service.handOff.accounts.values.contains(where: { $0.store.counts.places != 0 }) { try await pause() }
             mail.mailbox.release()
             // The key finds the first outcome, whether or not the change is done by now.
             let again = try await mail.call("set_flag", Self.flagging)
@@ -372,7 +372,7 @@ private func inWork(_ arguments: String) -> String { #"{"account":"work""# + (ar
                 #expect(end.contains(isRevoked ? "The token isn't valid any more." : "PhotonMail stopped before there was a result."))
                 #expect(end.contains("The change may have been made all the same. Don't repeat it") && end.contains(#""isError":true"#))
                 mail.mailbox.release()
-                while !mail.mailbox.mail(in: "INBOX")[0].flags.contains(#"\Flagged"#) { await Task.yield() }
+                while !mail.mailbox.mail(in: "INBOX")[0].flags.contains(#"\Flagged"#) { try await pause() }
             }
         }
     }
@@ -551,11 +551,11 @@ private func inWork(_ arguments: String) -> String { #"{"account":"work""# + (ar
             try await client.send(
                 "POST", "/mail/mcp", headers: ReadingServer.mcpHeaders("tools/call", tool: "search_messages") + [mail.authorization],
                 body: ReadingServer.mcpBody("tools/call", ReadingServer.callParams("search_messages", #"{"account":"work","folder":"stall"}"#)))
-            while mail.worker.performed.withLock({ $0 }) == 0 { await Task.yield() }
+            while mail.worker.performed.withLock({ $0 }) == 0 { try await pause() }
             #expect(mail.service.revoke("t1"))
             let end = try await client.read { $0.hasSuffix("0\r\n\r\n") }
             #expect(end.contains("The token isn't valid any more.") && end.contains(#""isError":true"#))
-            while mail.worker.stopped.withLock({ $0 }) == 0 { await Task.yield() }
+            while mail.worker.stopped.withLock({ $0 }) == 0 { try await pause() }
         }
     }
 

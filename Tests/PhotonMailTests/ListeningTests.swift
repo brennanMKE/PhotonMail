@@ -1,3 +1,4 @@
+import MailTestSupport
 import AgentInterface
 import Foundation
 import HTTP1
@@ -192,7 +193,7 @@ private let noNames = (old: #", "names": ["Mail.example.com", "box.example.com"]
                     let response = try await client.read()
                     // The mail system starts a moment after the server.
                     guard response.hasPrefix("HTTP/1.1 503 ") else { return response }
-                    await Task.yield()
+                    try await pause()
                 }
             }
             server.requestShutdown()
