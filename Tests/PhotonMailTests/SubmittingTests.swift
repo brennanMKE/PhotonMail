@@ -468,6 +468,8 @@ private func detail(_ outcome: Response) throws -> String { try #require(try out
 
     @Test func withoutALedgerNothingIsSent() async throws {
         try await ReadingServer.run(mails, role: try direct(), sending: world) { mail in
+            // At the start, the ledger is read and written anew with the same counts. Deleting it in between wouldn't hold.
+            _ = try await #require(mail.background.ledger).status()
             try FileManager.default.removeItem(atPath: mail.logFolder + "/ledger/ledger")
             let (_, outcome) = try await mail.submit()
             // Refused at once, or held back later: it is never made again.
