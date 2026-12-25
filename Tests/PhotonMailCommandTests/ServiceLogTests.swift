@@ -77,7 +77,11 @@ private final class LogFolder: Sendable {
     @Test func moreFilesMayBeOpen() {
         func limit() -> rlimit {
             var limit = rlimit()
+            #if canImport(Glibc)
+            getrlimit(__rlimit_resource_t(RLIMIT_NOFILE.rawValue), &limit)
+            #else
             getrlimit(RLIMIT_NOFILE, &limit)
+            #endif
             return limit
         }
         let before = limit()

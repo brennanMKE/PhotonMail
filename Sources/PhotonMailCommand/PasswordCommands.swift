@@ -14,7 +14,11 @@ enum PasswordCommands {
     static func set(account: String, configuration path: String, input: Int32 = STDIN_FILENO) async -> Int32 {
         // A core file could have the password in it.
         var none = rlimit()
+        #if canImport(Glibc)
+        setrlimit(__rlimit_resource_t(RLIMIT_CORE.rawValue), &none)
+        #else
         setrlimit(RLIMIT_CORE, &none)
+        #endif
         do {
             // Everything that can go wrong before somebody types a password.
             let setup = try await PasswordSetup.open(configuration: path)
