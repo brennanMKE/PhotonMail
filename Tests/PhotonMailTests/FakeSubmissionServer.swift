@@ -34,6 +34,7 @@ final class FakeSubmissionServer: MailConnector {
         var sent: [Sent] = []
         var logins: [String] = []
         var isHolding = false
+        var open = 0
     }
 
     private let state = Mutex(State())
@@ -41,6 +42,8 @@ final class FakeSubmissionServer: MailConnector {
     private let gate = BoundedAsyncQueue<Void>(capacity: 10)
 
     var attempts: Int { state.withLock { $0.attempts } }
+    /// Whether a connection is open. Time that passes then can end it in the middle.
+    var isBusy: Bool { state.withLock { $0.open > 0 } }
     /// Every message that got here with its final dot.
     var sent: [Sent] { state.withLock { $0.sent } }
     /// Each login, in base64 as it came.
@@ -63,6 +66,7 @@ final class FakeSubmissionServer: MailConnector {
         case .hangs: _ = await BoundedAsyncQueue<Void>(capacity: 1).next()
         }
         let connection = TestConnection()
+        state.withLock { $0.open += 1 }
         _ = accepted.trySend(connection)
         return connection.client
     }
@@ -73,6 +77,7 @@ final class FakeSubmissionServer: MailConnector {
                 group.addTask {
                     try? await self.serve(connection.server)
                     await connection.server.close(.normal)
+                    self.state.withLock { $0.open -= 1 }
                 }
             }
         }
