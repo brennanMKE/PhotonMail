@@ -21,6 +21,8 @@ extension MailConfiguration.Person {
 final class PeopleDirectory: Sendable {
     /// Everybody who was in the configuration since PhotonMail started. Each stays here until a restart.
     static let limit = 1024
+    /// How long a question stays open, in seconds. As long as PhotonHTTP lets a sign-in take.
+    static let questionLifetime: Int64 = 600
 
     /// One person's place in a list that only grows, so that ``accepts(_:)`` needs no lock.
     private final class Gate: Sendable {
@@ -35,6 +37,24 @@ final class PeopleDirectory: Sendable {
         }
     }
 
+    /// What came of asking for something that needs a fresh sign-in.
+    enum Asked: Sendable, Equatable {
+        case open(mark: String)
+        /// Another question was open. Both are cancelled, and the pause begins.
+        case overlap
+        /// There was an overlap not long ago. It has the seconds that are left.
+        case paused(Int64)
+    }
+
+    /// What somebody was sent to the provider for. Each person has at most one.
+    private struct Question {
+        let mark: String
+        let action: OwnerAction
+        let askedAt: Int64
+
+        func isOpen(at time: Int64) -> Bool { time < askedAt.addingReportingOverflow(PeopleDirectory.questionLifetime).partialValue }
+    }
+
     private struct State {
         var members: [PersonID: Member]
         /// When somebody was last taken out.
@@ -42,6 +62,10 @@ final class PeopleDirectory: Sendable {
         var count = 0
         /// The latest time that a provider named for each person. Only of people who were in the configuration.
         var signIns: [PersonID: Int64] = [:]
+        /// Only of members.
+        var questions: [PersonID: Question] = [:]
+        /// Until when nothing can be asked, after an overlap. It stays when somebody is taken out, so that coming back doesn't end it.
+        var pauses: [PersonID: Int64] = [:]
     }
 
     private let first = AtomicLazyReference<Gate>()
@@ -76,12 +100,47 @@ final class PeopleDirectory: Sendable {
     /// `nil` if nothing is known since PhotonMail started.
     func lastSignIn(of id: PersonID) -> Int64? { state.withLock { $0.signIns[id] } }
 
+    // MARK: Questions
+
+    /// Opens a question. The same question again takes the place of the first.
+    ///
+    /// If one about something else is open, both are cancelled. The provider's page doesn't say what it is for, so with two of them
+    /// somebody could sign in for the wrong one. Then nothing can be asked until every page of the provider from before has expired.
+    /// Otherwise somebody with a copied session would only have to ask twice. Asking during the pause doesn't make it longer.
+    func ask(for action: OwnerAction, by id: PersonID, at time: Int64) -> Asked {
+        let mark = String(UInt64.random(in: 0 ... .max), radix: 16)
+        return state.withLock { state -> Asked in
+            if let end = state.pauses[id] {
+                if time < end { return .paused(end - time) }
+                state.pauses[id] = nil
+            }
+            if let open = state.questions[id], open.isOpen(at: time), open.action != action {
+                state.questions[id] = nil
+                state.pauses[id] = time.addingReportingOverflow(Self.questionLifetime).partialValue
+                return .overlap
+            }
+            // Nobody can answer the question of somebody who was just taken out.
+            if state.members[id] != nil { state.questions[id] = Question(mark: mark, action: action, askedAt: time) }
+            return .open(mark: mark)
+        }
+    }
+
+    /// Whether this question is still open. Then it is closed, so that it is answered once.
+    func close(_ mark: String, for action: OwnerAction, by id: PersonID, at time: Int64) -> Bool {
+        state.withLock { state in
+            guard let open = state.questions[id], open.mark == mark, open.action == action else { return false }
+            state.questions[id] = nil
+            return open.isOpen(at: time)
+        }
+    }
+
     /// Ends the sessions of these people and lets them in no more. It holds when it returns.
     func end(_ ids: [PersonID], at time: Int64) {
         for id in ids { gate(of: id)?.opened.store(.max, ordering: .releasing) }
         state.withLock { state in
             for id in ids {
                 state.members[id] = nil
+                state.questions[id] = nil
                 state.ended[id] = time
             }
         }

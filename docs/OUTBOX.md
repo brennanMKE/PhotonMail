@@ -29,11 +29,15 @@ Only the person whose account it is, with a fresh sign-in at their identity prov
 [SIGNING-IN.md](SIGNING-IN.md#approving-a-message) describes it for them. In the code:
 
 1. `PeoplePages` shows the whole preview, and below it a button that has the hash.
-2. `FreshSignIn` sends the person to the provider. The ID and the hash of the message, and the time, are in the signed cookie of
-   this sign-in. When they come back, PhotonHTTP has checked the provider's token, and that it is the same person in the same session.
+2. `PeopleDirectory` opens a question for this person, with a random mark, in memory only. If one about something else is open, both are
+   cancelled and nobody is sent anywhere, also not for 10 minutes after that. The same one again replaces the first.
+   `FreshSignIn` then sends the person to the provider. The ID and the hash of the message, the mark, and the time, are in the signed cookie
+   of this sign-in. When they come back, `CallbackGate` first makes sure that the provider's answer was never seen before. PhotonHTTP checks
+   the provider's token, and that it is the same person in the same session.
 3. The request only puts the `FreshSignIn` into a queue. It waits for nothing.
-4. `OwnerDecisions`, one task, checks in this order: the person has this account now; the message waits, with this hash; the sign-in came
-   after the question; it wasn't used before, which is then forced to the disk in the file `approvals`; the person still has the account.
+4. `OwnerDecisions`, one task, closes the question before anything else, and checks in this order: the person has this account now; the
+   message waits, with this hash; its question was still open; the sign-in came after the question, isn't in the future and wasn't known
+   before; it wasn't used before, which is then forced to the disk in the file `approvals`; the person still has the account.
 5. It makes the `OwnerProof` and calls `approve`, which writes the audit record with the person and checks again.
 
 If anything is in doubt, nothing is approved, and the message goes on waiting. **After a crash between 4 and 5 the sign-in is used and nothing

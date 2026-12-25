@@ -1,5 +1,8 @@
 import Foundation
+import HTTP1
 import HTTPCore
+import HTTPServer
+import HTTPTestSupport
 import MailCore
 import OpenIDConnect
 @testable import Outbox
@@ -9,6 +12,11 @@ import Testing
 private let firstPage = "/mail/people"
 private let evilMessage = #"{"to":["eve@example.net"],"subject":"Evil","text":"Two"}"#
 
+/// Only the pages for people.
+private struct OnlyPeople: HTTPHandler {
+    let site: PeopleSite
+    func handle(_ request: HTTPRequest, context: RequestContext) async throws -> HTTPResponse { try await site.answer(request, context: context) }
+}
 
 extension Browser {
     /// The address of the page of the only message that waits.
@@ -23,12 +31,16 @@ extension Browser {
         return try #require(links.first { $0.1.contains(subject) }).0
     }
 
-    /// Reads the message and asks to approve it. Returns the address of the provider's page.
-    fileprivate func ask(_ message: String) async throws -> String {
-        // A sign-in counts only if it is later than the one of the session.
+    /// Reads the message and presses the button. A second passes first, because a sign-in counts only if it is later than the one of the session.
+    fileprivate func press(_ message: String) async throws -> Page {
         world.time.advance(1)
         let page = try await get(message)
-        let left = try await post(try #require(page.link("/approve"), "\(page.text)"), page.fields)
+        return try await post(try #require(page.link("/approve"), "\(page.text)"), page.fields)
+    }
+
+    /// Reads the message and asks to approve it. Returns the address of the provider's page.
+    fileprivate func ask(_ message: String) async throws -> String {
+        let left = try await press(message)
         try #require(left.status == 200 && left.location == nil, "\(left.raw)")
         let address = try #require(left.link("/authorize?"))
         // The link and the automatic way are the same.
@@ -362,7 +374,9 @@ extension PeopleWorld {
             let ann = try await world.browser(of: PeopleWorld.ann)
             let good = try await ann.message("Boat"), evil = try await ann.message("Evil")
             let agent = ann.copy()
+            // So long ago that it isn't open any more. Otherwise the other question would be refused.
             _ = try await ann.ask(good)
+            world.time.advance(PeopleDirectory.questionLifetime)
             let address = try await agent.ask(evil)
             let back = try world.provider.signIn(PeopleWorld.ann, at: address)
             #expect(try await ann.get(back).status == 400)
@@ -377,11 +391,249 @@ extension PeopleWorld {
             }
             for id in ids { #expect(try await world.state(id) == "waiting_for_approval") }
             #expect(world.smtp.sent.isEmpty)
-            // Ann can still approve what she wants.
+            // Ann can still approve what she wants, once the other question is over.
+            world.time.advance(PeopleDirectory.questionLifetime)
             _ = try await ann.agree(to: good, as: PeopleWorld.ann)
             await world.waitForSent(1)
             #expect(world.smtp.sent[0].recipients.contains("bob@example.com"))
         }
+    }
+
+    // MARK: One open question
+
+    /// The agent asks first, and Ann signs in on its page. Its code never reaches PhotonMail before the agent brings it, as with another
+    /// `response_mode`.
+    @Test func aSwapFailsIfTheAgentAskedFirst() async throws {
+        try await PeopleWorld.run { (world: PeopleWorld) async throws in
+            let id = try await world.submit(), other = try await world.submit(evilMessage)
+            let ann = try await world.browser(of: PeopleWorld.ann)
+            let good = try await ann.message("Boat"), evil = try await ann.message("Evil")
+            let agent = ann.copy()
+            let address = try await agent.ask(evil)
+            let page = try await ann.press(good)
+            #expect(page.status == 409 && page.link("/authorize?") == nil && page.location == nil)
+            #expect(page.text.contains("nothing was approved") && page.link("/sign-out") != nil && page.link("/messages/") == good)
+            #expect(world.reports.all.contains { $0.contains("\"Ann\" asked to approve two things at once") })
+
+            #expect(try await agent.get(try world.provider.signIn(PeopleWorld.ann, at: address)).status == 200)
+            #expect(try await world.refusal() == "signInCancelled")
+            #expect(try await agent.settled(evil).text.contains("This sign-in was cancelled"))
+            for id in [id, other] { try await world.expectWaiting(id) }
+
+            // The next question works after the pause.
+            #expect(try await ann.press(good).status == 409)
+            world.time.advance(PeopleDirectory.questionLifetime)
+            _ = try await ann.agree(to: good, as: PeopleWorld.ann)
+            try await world.waitForState(id, "sent")
+            #expect(try await world.state(other) == "waiting_for_approval" && world.smtp.sent.count == 1)
+        }
+    }
+
+    @Test func aSwapFailsIfThePersonAskedFirst() async throws {
+        try await PeopleWorld.run { (world: PeopleWorld) async throws in
+            let id = try await world.submit(), other = try await world.submit(evilMessage)
+            let ann = try await world.browser(of: PeopleWorld.ann)
+            let good = try await ann.message("Boat"), evil = try await ann.message("Evil")
+            let agent = ann.copy()
+            let address = try await ann.ask(good)
+            // The agent gets no page of the provider that it could show to Ann.
+            let page = try await agent.press(evil)
+            #expect(page.status == 409 && page.link("/authorize?") == nil && page.location == nil)
+            // Ann's own question is cancelled too.
+            #expect(try await ann.get(try world.provider.signIn(PeopleWorld.ann, at: address)).status == 200)
+            #expect(try await ann.settled(good).text.contains("This sign-in was cancelled"))
+            #expect(try await world.refusal() == "signInCancelled")
+            for id in [id, other] { try await world.expectWaiting(id) }
+
+            world.time.advance(PeopleDirectory.questionLifetime)
+            _ = try await ann.agree(to: good, as: PeopleWorld.ann)
+            try await world.waitForState(id, "sent")
+            #expect(try await world.state(other) == "waiting_for_approval" && world.smtp.sent.count == 1)
+        }
+    }
+
+    /// The agent cancels Ann's question, and asks again while she is at the provider. She would sign in on the page that it shows her.
+    @Test func aSwapFailsIfTheAgentAsksTwice() async throws {
+        try await PeopleWorld.run { (world: PeopleWorld) async throws in
+            let ids = [try await world.submit(), try await world.submit(evilMessage)]
+            let ann = try await world.browser(of: PeopleWorld.ann)
+            let good = try await ann.message("Boat"), evil = try await ann.message("Evil")
+            let agent = ann.copy()
+            let address = try await ann.ask(good)
+            #expect(try await agent.press(evil).status == 409)
+            let page = try await agent.press(evil)
+            #expect(page.status == 409 && page.location == nil)
+            if let stolen = page.link("/authorize?") {
+                // It must not come to this. If it does, this is how the agent goes on.
+                _ = try await agent.get(try world.provider.signIn(PeopleWorld.ann, at: stolen))
+                _ = try await agent.settled(evil)
+            } else {
+                // Ann's own page is no good to anybody either.
+                _ = try await ann.get(try world.provider.signIn(PeopleWorld.ann, at: address))
+                #expect(try await world.refusal() == "signInCancelled")
+            }
+            for id in ids { try await world.expectWaiting(id) }
+        }
+    }
+
+    @Test func thePauseEndsByItself() async throws {
+        try await PeopleWorld.run { (world: PeopleWorld) async throws in
+            let id = try await world.submit(), other = try await world.submit(evilMessage)
+            let ann = try await world.browser(of: PeopleWorld.ann)
+            let good = try await ann.message("Boat"), evil = try await ann.message("Evil")
+            _ = try await ann.ask(good)
+            let page = try await ann.press(evil)
+            #expect(page.status == 409 && page.text.contains("Minutes until you can approve something again: 10."))
+            // Whatever is pressed, also in the last second, and it takes no longer because of that. Each press takes a second.
+            world.time.advance(300)
+            #expect(try await ann.press(good).status == 409)
+            world.time.advance(PeopleDirectory.questionLifetime - 303)
+            let last = try await ann.press(evil)
+            #expect(last.status == 409 && last.text.contains("something again: 1."))
+            // Turning down works all the time.
+            #expect(try await ann.post(evil + "/reject").location == evil)
+            try await world.waitForState(other, "not_sent")
+            _ = try await ann.agree(to: good, as: PeopleWorld.ann)
+            try await world.waitForState(id, "sent")
+            #expect(world.reports.all.filter { $0.contains("two things at once") }.count == 1)
+        }
+    }
+
+    /// Somebody closed the provider's page and presses the button again.
+    @Test func theSameQuestionAgainReplacesTheFirst() async throws {
+        try await PeopleWorld.run { (world: PeopleWorld) async throws in
+            let id = try await world.submit()
+            let ann = try await world.browser(of: PeopleWorld.ann)
+            let message = try await ann.onlyMessage()
+            let first = try await ann.ask(message), old = ann.copy()
+            let second = try await ann.ask(message)
+            _ = try await old.get(try world.provider.signIn(PeopleWorld.ann, at: first))
+            #expect(try await world.refusal() == "signInCancelled")
+            #expect(try await ann.settled(message).status == 200)
+            try await world.expectWaiting(id)
+            // The old one didn't close the new one.
+            _ = try await ann.get(try world.provider.signIn(PeopleWorld.ann, at: second))
+            await world.waitForSent(1)
+            #expect(!world.reports.all.contains { $0.contains("two things at once") })
+        }
+    }
+
+    @Test func aQuestionEndsAfterTenMinutes() async throws {
+        try await PeopleWorld.run { (world: PeopleWorld) async throws in
+            try await world.submit()
+            let other = try await world.submit(evilMessage)
+            let ann = try await world.browser(of: PeopleWorld.ann)
+            let one = try await ann.message("Boat"), two = try await ann.message("Evil")
+            let address = try await ann.ask(one), old = ann.copy()
+            world.time.advance(PeopleDirectory.questionLifetime)
+            #expect(try await old.get(try world.provider.signIn(PeopleWorld.ann, at: address)).status == 400)
+            #expect(world.smtp.sent.isEmpty)
+            // It isn't in the way of the next.
+            _ = try await ann.agree(to: two, as: PeopleWorld.ann)
+            try await world.waitForState(other, "sent")
+        }
+    }
+
+    @Test func questionsOfTwoPeopleAreApart() async throws {
+        try await PeopleWorld.run { (world: PeopleWorld) async throws in
+            try await world.submit()
+            try await world.submit(by: "mate", in: "boat")
+            let ann = try await world.browser(of: PeopleWorld.ann), bo = try await world.browser(of: PeopleWorld.bo)
+            let first = try await ann.ask(try await ann.onlyMessage()), second = try await bo.ask(try await bo.onlyMessage())
+            _ = try await ann.get(try world.provider.signIn(PeopleWorld.ann, at: first))
+            _ = try await bo.get(try world.provider.signIn(PeopleWorld.bo, at: second))
+            await world.waitForSent(2)
+        }
+    }
+
+    /// The sign-in is back and waits in the queue. Then somebody asks for something else.
+    @Test func aQuestionCanBeCancelledWhileItsAnswerWaits() async throws {
+        try await PeopleWorld.run { (world: PeopleWorld) async throws in
+            let ids = [try await world.submit(), try await world.submit(evilMessage)]
+            let ann = try await world.browser(of: PeopleWorld.ann)
+            let one = try await ann.message("Boat"), two = try await ann.message("Evil")
+            // The same people and messages, but the task that decides doesn't run yet.
+            let background = try #require(world.mail.background), people = try #require(background.people)
+            let decisions = OwnerDecisions(
+                directory: people.directory, outbox: try #require(people.outbox), ledger: try #require(background.ledger), log: background.log,
+                used: UsedSignIns(dataFolder: world.folder), now: people.now, report: { _ in })
+            let configuration = try world.configuration(), file = SignInFile(dataFolder: world.folder)
+            let setup = PeopleSetup(
+                configuration: configuration, signIn: try #require(configuration.signIn), secrets: try await file.prepare(), file: file,
+                transport: world.provider, report: { _ in })
+            var access = AccessRules()
+            access.hostNames = ["mail.example.com"]
+            let site = try PeopleSite(
+                setup, below: "/mail", access: access,
+                people: PeopleAccess(directory: people.directory, desk: people.desk, outbox: people.outbox, decisions: decisions, now: people.now),
+                submissions: nil)
+            let listener = InMemoryListener()
+            let server = Server(listeners: [listener], protocols: [HTTP1()], handler: OnlyPeople(site: site))
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                group.addTask { try await server.run() }
+                defer { group.cancelAll() }
+                _ = try await server.waitUntilRunning()
+                ann.listener = listener
+                let back = try world.provider.signIn(PeopleWorld.ann, at: try await ann.ask(one))
+                #expect(try await ann.send("GET", back).status == 303)
+                let person = PersonID(issuer: world.provider.issuer, subject: PeopleWorld.ann), message = String(one.split(separator: "/").last!)
+                #expect(decisions.answer(for: message, to: person) == .beingChecked)
+                #expect(try await ann.press(two).status == 409)
+                decisions.stop()
+                await decisions.run()
+                #expect(decisions.answer(for: message, to: person) == .refused(.cancelled))
+                server.requestShutdown()
+                try await group.waitForAll()
+            }
+            #expect(try await world.refusal() == "signInCancelled")
+            for id in ids { try await world.expectWaiting(id) }
+        }
+    }
+
+    @Test func theDirectoryKeepsOneQuestionForEach() throws {
+        let configuration = try #require(checkPeople().configuration), directory = PeopleDirectory(configuration)
+        let ann = PersonID(issuer: "https://id.example.com", subject: "ann-1"), bo = PersonID(issuer: "https://id.example.com", subject: "bo-2")
+        let one = OwnerAction.approve(message: "1", digest: .zero), changed = OwnerAction.approve(message: "1", digest: .one)
+        let two = OwnerAction.continueSending(mark: "1")
+        let end = PeopleDirectory.questionLifetime
+        func ask(_ action: OwnerAction, at time: Int64) throws -> String {
+            guard case .open(let mark) = directory.ask(for: action, by: ann, at: time) else { throw CancellationError() }
+            return mark
+        }
+        // Once, for exactly this person and action, and also with another digest or stop mark it is something else.
+        var mark = try ask(one, at: 0)
+        #expect(!directory.close(mark, for: one, by: bo, at: 1) && !directory.close(mark, for: changed, by: ann, at: 1))
+        #expect(!directory.close("0", for: one, by: ann, at: 1))
+        #expect(directory.close(mark, for: one, by: ann, at: 1) && !directory.close(mark, for: one, by: ann, at: 1))
+        // The time.
+        mark = try ask(one, at: 0)
+        #expect(directory.close(mark, for: one, by: ann, at: end - 1))
+        mark = try ask(one, at: 0)
+        #expect(!directory.close(mark, for: one, by: ann, at: end))
+        // An overlap, and the pause after it. Bo isn't in it.
+        for (other, start) in [(changed, Int64(0)), (two, 10 * end)] {
+            mark = try ask(one, at: start)
+            #expect(directory.ask(for: other, by: ann, at: start + 1) == .overlap && !directory.close(mark, for: one, by: ann, at: start + 1))
+            #expect(directory.ask(for: other, by: ann, at: start + 1) == .paused(end) && directory.ask(for: one, by: ann, at: start + end) == .paused(1))
+            guard case .open = directory.ask(for: one, by: bo, at: start + 1) else { return #expect(Bool(false)) }
+            mark = try ask(other, at: start + 1 + end)
+            #expect(directory.close(mark, for: other, by: ann, at: start + 1 + end))
+        }
+        // After a restart nobody asked anything.
+        mark = try ask(one, at: 0)
+        #expect(!PeopleDirectory(configuration).close(mark, for: one, by: ann, at: 1))
+        // Somebody who is taken out and let in again has no question either.
+        directory.end([ann], at: 1)
+        directory.use(configuration, at: 2)
+        #expect(!directory.close(mark, for: one, by: ann, at: 3))
+        // But that doesn't end a pause.
+        _ = try ask(one, at: 3)
+        #expect(directory.ask(for: two, by: ann, at: 3) == .overlap)
+        directory.end([ann], at: 4)
+        #expect(directory.ask(for: one, by: ann, at: 4) == .paused(end - 1))
+        directory.use(configuration, at: 5)
+        #expect(directory.ask(for: one, by: ann, at: 5) == .paused(end - 2))
+        _ = try ask(one, at: 3 + end)
     }
 
     // MARK: The gate
@@ -674,17 +926,17 @@ extension PeopleWorld {
             #expect(try await ann.copy().get(try world.provider.signIn(PeopleWorld.bo, at: asked)).status == 403)
             #expect(try await ledger.status().stop == .owner)
 
-            // Two questions about the same stop: the second answer comes after another stop, which it isn't for.
+            // Two questions about the same stop: only the second counts. The first answer comes after another stop, which it isn't for either.
             let first = try await ask(), browser = ann.copy()
             let second = try await ask()
-            #expect(try await browser.get(try world.provider.signIn(PeopleWorld.ann, at: first)).status == 200)
+            #expect(try await ann.get(try world.provider.signIn(PeopleWorld.ann, at: second)).status == 200)
             while try await ledger.status().stop != nil { await Task.yield() }
             let record = try #require(try await world.audit("continueSending", 2).last)
             #expect(record["result"] as? String == "allowed" && record["person"] as? String == "Ann" && record["agent"] is NSNull)
             #expect(try await ann.settled(firstPage).text.contains("Mail can be sent"))
             try await ledger.stop()
             world.time.advance(10)
-            _ = try await ann.get(try world.provider.signIn(PeopleWorld.ann, at: second))
+            _ = try await browser.get(try world.provider.signIn(PeopleWorld.ann, at: first))
             #expect(try await world.refusal(3, of: "continueSending") == "notStopped")
             #expect(try await ledger.status().stop == .owner)
         }

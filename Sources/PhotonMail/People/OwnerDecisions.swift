@@ -42,7 +42,7 @@ final class OwnerDecisions: Sendable {
     }
 
     enum Reason: Sendable, Equatable, CaseIterable {
-        case notWaiting, tooOld, clock, used, tooMany, noFile, noRecord, notStopped, ledger
+        case notWaiting, cancelled, tooOld, clock, used, tooMany, noFile, noRecord, notStopped, ledger
     }
 
     /// Whether mail can be sent, for the owner of the server.
@@ -81,6 +81,8 @@ final class OwnerDecisions: Sendable {
     private let used: UsedSignIns
     private let now: @Sendable () -> Int64
     private let reports: FewReports
+    /// Of their own, because somebody with a copied session can cause many.
+    private let overlaps: FewReports
     private let decisions = BoundedAsyncQueue<Decision>(capacity: limit)
     private let state = Mutex(State())
 
@@ -89,12 +91,25 @@ final class OwnerDecisions: Sendable {
         report: @escaping @Sendable (String) -> Void
     ) {
         (self.directory, self.outbox, self.ledger, self.log, self.used, self.now) = (directory, outbox, ledger, log, used, now)
-        reports = FewReports(now: now, report)
+        (reports, overlaps) = (FewReports(now: now, report), FewReports(now: now, report))
     }
 
     private static func randomMark() -> String { String(UInt64.random(in: 0 ... .max), radix: 16) }
 
     // MARK: Called by the pages. Nothing waits.
+
+    /// Call it before somebody is sent to the provider, which may only happen if the answer has a mark.
+    func ask(for action: OwnerAction, by member: Member, at time: Int64) -> PeopleDirectory.Asked {
+        let asked = directory.ask(for: action, by: member.person.id, at: time)
+        if asked == .overlap {
+            overlaps.add("\(ShownText.quoted(member.person.name)) asked to approve two things at once, and both were cancelled. They can approve nothing for "
+                + "\(PeopleDirectory.questionLifetime / 60) minutes. If they didn't do that, somebody else has a copy of their session")
+        }
+        return asked
+    }
+
+    /// The person couldn't be sent to the provider.
+    func withdraw(_ mark: String, for action: OwnerAction, by member: Member) { _ = directory.close(mark, for: action, by: member.person.id, at: now()) }
 
     /// Returns `false` if too much is waiting, or a decision on the same message. Then nothing is approved.
     func add(_ decision: Decision) -> Bool {
@@ -195,6 +210,8 @@ final class OwnerDecisions: Sendable {
 
     /// In doubt, nothing is approved. Every refusal is written down.
     private func approve(_ message: String, _ digest: MessageDigest, _ fresh: FreshSignIn) async -> Answer {
+        // First, and only now: it may have been cancelled while this waited in the queue. Whatever comes next, it is answered.
+        let wasOpen = directory.close(fresh.mark, for: fresh.action, by: fresh.person, at: now())
         let found = outbox.items().first { $0.id.description == message }
         func refuse(_ reason: Reason, _ words: AuditRecord.Reason) async -> Answer {
             let preview = found?.preview
@@ -208,6 +225,7 @@ final class OwnerDecisions: Sendable {
         guard let item = found else { return await refuse(.notWaiting, .notFound) }
         guard member.accounts.contains(item.submitter.account), let person = member.auditPerson else { return await refuse(.notWaiting, .otherPerson) }
         guard item.digest == digest, item.status == .waitingForApproval else { return await refuse(.notWaiting, .notApproved) }
+        guard wasOpen else { return await refuse(.cancelled, .signInCancelled) }
         if let (reason, words) = await reasonToRefuse(fresh) { return await refuse(reason, words) }
         // Writing it down took a while.
         guard directory.member(fresh.person)?.accounts.contains(item.submitter.account) == true else { return await refuse(.notWaiting, .unknownPerson) }
@@ -219,6 +237,7 @@ final class OwnerDecisions: Sendable {
 
     /// Only for the person who owns the server.
     private func continueSending(_ mark: String, _ fresh: FreshSignIn) async -> Answer {
+        let wasOpen = directory.close(fresh.mark, for: fresh.action, by: fresh.person, at: now())
         func refuse(_ reason: Reason, _ words: AuditRecord.Reason) async -> Answer {
             await record(.continueSending, .refused(words), fresh.person)
             return .refused(reason)
@@ -230,6 +249,7 @@ final class OwnerDecisions: Sendable {
         do throws(LedgerError) {
             guard try await ledger.status().stop != nil else { return await refuse(.notStopped, .notStopped) }
         } catch { return await refuse(.ledger, .ledgerUnavailable) }
+        guard wasOpen else { return await refuse(.cancelled, .signInCancelled) }
         if let (reason, words) = await reasonToRefuse(fresh) { return await refuse(reason, words) }
         guard isOwner() else { return await refuse(.notStopped, .otherPerson) }
         guard await record(.continueSending, .allowed, fresh.person) else { return .refused(.noRecord) }

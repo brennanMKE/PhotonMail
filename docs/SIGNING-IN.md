@@ -67,11 +67,16 @@ A message of an agent whose role needs an approval waits for at most 24 hours. T
 1. **Open it and read all of it.** The page shows what would really go out: every recipient with those in Bcc, the subject, the text and all
    warnings. Look at the addresses, not at the names: the agent chose those.
 2. **Press "Sign in to approve".** The provider asks you to sign in again. It doesn't show the message, so **only sign in there right after
-   you read a message here.** If it asks when you didn't press anything, don't.
+   you read a message here.** If it asks when you didn't press anything, or a second time, don't:
+   that could approve a message that you never saw.
 3. Back in PhotonMail, the page says whether it worked. The message is then sent within 15 minutes, once.
 
 - **Each approval needs a sign-in of its own,** at that moment, by the person whose account it is. It is good for exactly the bytes and
   recipients that you saw.
+- **One at a time.** You have 10 minutes to sign in. If you press the button for the same message again, only the last one counts. If you ask for something
+  else in the meantime, both are cancelled, and you can approve nothing for 10 minutes. Turning down still works. If you see that page and didn't ask
+  twice, somebody may have a copy of your session: don't sign in on any page that is open, and tell the owner of the server. Signing out doesn't end
+  the copy: they have to [sign everybody out](#the-file-sign-in).
 - "Turn down" needs no sign-in, because it only stops something. The agent hears that the message wasn't sent. If the message is on
   its way already, it may be too late: the page says so, and the list says what became of it.
 - **The provider's clock must not be behind PhotonMail's, and at most 5 seconds ahead.** If it says that you signed in before you pressed the
@@ -82,7 +87,7 @@ A message of an agent whose role needs an approval waits for at most 24 hours. T
 - The file `approvals` in the `dataFolder` has the sign-ins that were used, for a day. If it can't be read or written, nothing is
   approved, and `serve` says why. Don't remove it while PhotonMail runs.
 - The [audit log](PLAN.md#audit-log) has `approve`, `reject` and `continueSending` with the person, and the hash of the message. The same hash is in the
-  records about sending it. A refused approval has the reason, such as `signInTooOld`, `signInUsed` or `otherPerson`.
+  records about sending it. A refused approval has the reason, such as `signInTooOld`, `signInCancelled`, `signInUsed` or `otherPerson`.
 
 ### Turning sending on again
 
@@ -108,6 +113,11 @@ file `sign-in` as described below.
 ## What protects the pages
 
 - **A session lasts 8 hours.** It is a signed cookie, only for this name and only over HTTPS. Signing out removes it from the browser.
+  A copy of it works until it ends. Whoever has one sees what you see and can turn messages down. **They may even get you to approve a message of
+  theirs,** if they can also open pages in your browser and see its addresses: [TRUST.md](TRUST.md) says how. PhotonMail accepts each answer of the provider
+  once, from the first browser that brings it, whether or not it worked there, and has one open question for each person. That doesn't help
+  if you sign in on a page that they opened while you have no question open. **So sign in only right after pressing the button yourself.** They can
+  also keep you from approving, for as long as the copy works.
 - **A flood of invented answers** reaches the provider at most 120 times a minute, and 30 times from one address. While it lasts, nobody new may be able to
   sign in. Who is signed in has a limit of their own and can approve, unless there are millions of answers within 15 minutes: then all may be refused.
 - **Agents' tokens open no page,** and a session is no token. A request with an `Authorization` is refused there.

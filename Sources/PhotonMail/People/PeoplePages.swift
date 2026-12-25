@@ -53,19 +53,20 @@ struct PeoplePages: HTTPHandler {
             guard decisions.add(.reject(item.id, by: member.person.id)) else { return Self.tooBusy }
             return .redirect(home + "/messages/\(item.id)")
         }
-        return await askToApprove(item, try await Self.field("digest", of: request), session)
+        return await askToApprove(item, try await Self.field("digest", of: request), member, session, decisions)
     }
 
     // MARK: Decisions
 
     /// Somebody saw the message with this hash, and is sent to sign in for exactly that.
-    private func askToApprove(_ item: MessageOutbox.Item, _ shown: String?, _ session: Session) async -> HTTPResponse {
+    private func askToApprove(
+        _ item: MessageOutbox.Item, _ shown: String?, _ member: Member, _ session: Session, _ decisions: OwnerDecisions
+    ) async -> HTTPResponse {
         guard item.status == .waitingForApproval, shown == SHA256.hex(item.digest.words), Self.isShownWhole(item) else {
             return Self.problem(.conflict, "This message can't be approved, or isn't the one that you saw. Nothing was approved.")
         }
-        return Self.leave(await FreshSignIn.ask(
-            for: .approve(message: item.id.description, digest: item.digest.words), at: people.now(), with: signIn, in: session,
-            returnTo: home + "/messages/\(item.id)"))
+        return await sendToProvider(
+            for: .approve(message: item.id.description, digest: item.digest.words), member, session, decisions, returnTo: home + "/messages/\(item.id)")
     }
 
     private func askToContinue(_ mark: String?, _ member: Member, _ session: Session) async -> HTTPResponse {
@@ -73,7 +74,39 @@ struct PeoplePages: HTTPHandler {
         guard let mark, case .stopped(_, mark) = decisions.sendingState else {
             return Self.problem(.conflict, "Sending isn't stopped any more, or was stopped again. Nothing was changed. Please look again.")
         }
-        return Self.leave(await FreshSignIn.ask(for: .continueSending(mark: mark), at: people.now(), with: signIn, in: session, returnTo: home))
+        return await sendToProvider(for: .continueSending(mark: mark), member, session, decisions, returnTo: home)
+    }
+
+    /// Only if nothing else is open for this person, and wasn't a short time ago.
+    private func sendToProvider(
+        for action: OwnerAction, _ member: Member, _ session: Session, _ decisions: OwnerDecisions, returnTo path: String
+    ) async -> HTTPResponse {
+        let time = people.now()
+        let mark: String
+        switch decisions.ask(for: action, by: member, at: time) {
+        case .open(let new): mark = new
+        case .overlap: return overlap(path, secondsLeft: PeopleDirectory.questionLifetime)
+        case .paused(let seconds): return overlap(path, secondsLeft: seconds)
+        }
+        let response = await FreshSignIn.ask(for: action, mark: mark, at: time, with: signIn, in: session, returnTo: path)
+        if response.status != .seeOther { decisions.withdraw(mark, for: action, by: member) }
+        return Self.leave(response)
+    }
+
+    private func overlap(_ path: String, secondsLeft: Int64) -> HTTPResponse {
+        var page = HTMLPage(title: "Another approval was open")
+        page.markup("""
+            <p class="warning">Two approvals were open at the same time. Both are cancelled, and nothing was approved. Close every page of your identity \
+            provider that is still open.</p><p><strong>If you didn't start both, somebody else may be using your session.</strong> Don't sign in on any page \
+            that is open. Sign out here, and tell the owner of this server. <form method="post" action="
+            """)
+        page.path(home, "/sign-out")
+        page.markup("\"><button>Sign out</button></form></p><p>If it was you, wait. Minutes until you can approve something again: ")
+        page.number(Int((secondsLeft + 59) / 60))
+        page.markup(". Then <a href=\"")
+        page.path(path)
+        page.markup("\">go back</a> and press the button again. You can turn messages down in the meantime.</p>")
+        return page.response(.conflict)
     }
 
     /// A page that leads to the provider, instead of a redirect: our own policy lets forms go only to this site, and some browsers
@@ -393,6 +426,7 @@ struct PeoplePages: HTTPHandler {
     static func words(for reason: OwnerDecisions.Reason) -> StaticString {
         switch reason {
         case .notWaiting: "Nothing was approved. This message doesn't wait for you any more."
+        case .cancelled: "Nothing was approved. This sign-in was cancelled, took too long, or you asked again after it. Please press the button again."
         case .tooOld:
             "Nothing was approved. Your identity provider didn't ask you to sign in again, or its clock is behind PhotonMail's."
         case .clock: "Nothing was approved. Your identity provider's clock is ahead of PhotonMail's."
@@ -404,6 +438,7 @@ struct PeoplePages: HTTPHandler {
         case .ledger: "Sending is still stopped, because the count of recipients can't be read or written."
         }
     }
+
     static let wasOnItsWay: StaticString =
         "<p class=\"warning\">This message was on its way already when you turned it down, so it may have been sent. The list says what became of it.</p>"
 

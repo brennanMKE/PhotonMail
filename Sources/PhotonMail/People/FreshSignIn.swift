@@ -23,6 +23,8 @@ struct FreshSignIn: Sendable {
     let id: String
     let action: OwnerAction
     let person: PersonID
+    /// Of the question in ``PeopleDirectory`` that it answers.
+    let mark: String
     /// Seconds since 1970, by PhotonMail's clock.
     let askedAt: Int64
     /// When the person signed in, by the provider's clock.
@@ -34,23 +36,27 @@ struct FreshSignIn: Sendable {
         let parts = approval.action.split(separator: " ", omittingEmptySubsequences: false)
         guard let time = parts.last.flatMap({ Int64($0) }) else { return nil }
         switch parts.first {
-        case "approve" where parts.count == 4:
+        case "approve" where parts.count == 5:
             guard let digest = SHA256.words(hex: parts[2].utf8) else { return nil }
             action = .approve(message: String(parts[1]), digest: digest)
-        case "continue" where parts.count == 3:
+        case "continue" where parts.count == 4:
             action = .continueSending(mark: String(parts[1]))
         default: return nil
         }
+        mark = String(parts[parts.count - 2])
         (id, person, askedAt, signedInAt) = (approval.id, PersonID(approval.identity), time, approval.authenticatedAt)
     }
 
     /// Sends the person to the provider. Show them what they agree to first.
     ///
+    /// Open the question with ``OwnerDecisions/ask(for:by:at:)`` before, which gives the mark.
     /// The answer has the address of the provider in `Location`, or is a page that says what went wrong.
-    static func ask(for action: OwnerAction, at time: Int64, with signIn: SignIn, in session: Session, returnTo path: String) async -> HTTPResponse {
+    static func ask(
+        for action: OwnerAction, mark question: String, at time: Int64, with signIn: SignIn, in session: Session, returnTo path: String
+    ) async -> HTTPResponse {
         let text = switch action {
-        case .approve(let message, let digest): "approve \(message) \(SHA256.hex(digest)) \(time)"
-        case .continueSending(let mark): "continue \(mark) \(time)"
+        case .approve(let message, let digest): "approve \(message) \(SHA256.hex(digest)) \(question) \(time)"
+        case .continueSending(let mark): "continue \(mark) \(question) \(time)"
         }
         return await signIn.requestApproval(of: text, in: session, returnTo: path)
     }

@@ -11,8 +11,27 @@ machine.
 
 **Since #0054** people sign in with a browser ([SIGNING-IN.md](SIGNING-IN.md)). What that adds for an agent with a shell on the owner's
 machine: it can open the same pages, but it has no session. If it can read the browser's cookies, it can see what the owner sees and
-turn messages down, for up to 8 hours. It can't approve, because that needs a sign-in at the provider at that moment. **This holds only if the agent
-can't sign in there itself:** not with a saved password, and not with a passkey that asks for nothing. If PhotonMail runs as the owner's own
+turn messages down, for up to 8 hours. To approve it needs a sign-in at the provider at that moment. **It may still get one:**
+
+- **From the owner, by swapping the page.** With the copied session it asks to approve a message of its own, and opens the provider's page for that in
+  the owner's browser. The provider doesn't show the message. Two things make that harder:
+  - An answer of the provider counts once, in the first browser that brings it, also if it fails there. An agent gets around that if it is
+    first, or keeps the answer from arriving, such as by changing the address so that the provider answers in another way (`response_mode`).
+  - Each person has one open question. If the agent asks while the owner's is open, or the other way round, both are cancelled, the one who asked last
+    sees why, and `serve` says so. For 10 minutes after that, this person can't ask for anything that needs a sign-in. By then every page of the
+    provider from before has expired. So it doesn't help the agent to ask a second time while the owner is still at the provider.
+
+  **What is left:**
+  - If the owner has no question open and signs in on a page that the agent opened, that approves the agent's message.
+    The same goes for an owner who stays at the provider's page for more than 10 minutes, or while PhotonMail is started again: their question is over then.
+  - **The price: with a copied session the agent can keep the owner from approving, and from turning sending on, for as long as the session works,** up to
+    8 hours. Nothing goes out through that, and turning messages down always works.
+
+  So sign in only right after pressing the button yourself, and only on the page that this opened. That needs a browser that shows it: an agent that
+  controls the browser can fake even that.
+- **By itself,** if it can sign in there: with a saved password, or a passkey that asks for nothing.
+
+So keep the browser out of the agent's reach: another user, or another device such as a phone. If PhotonMail runs as the owner's own
 user, the agent can read its files, and none of this helps.
 
 **Question.** Which user and process hold the mail password, and how does PhotonMail tell the owner

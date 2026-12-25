@@ -117,8 +117,8 @@ final class PeopleWorld: Sendable {
 
     // MARK: Requests
 
-    func request(_ method: String, _ target: String, _ headers: [String], body: String? = nil) async throws -> (response: Response, text: String) {
-        let client = await TestClient(listener)
+    func request(_ method: String, _ target: String, _ headers: [String], body: String? = nil, at other: InMemoryListener? = nil) async throws -> (response: Response, text: String) {
+        let client = await TestClient(other ?? listener)
         var lines = ["\(method) \(target) HTTP/1.1", "Connection: close"] + headers
         if let body { lines.append("Content-Length: \(body.utf8.count)") }
         try await client.transport.send(ByteBuffer(bytes: (lines.joined(separator: "\r\n") + "\r\n\r\n" + (body ?? "")).utf8), endOfStream: false)
@@ -210,12 +210,14 @@ final class Browser {
     let world: PeopleWorld
     var cookies: [String: String] = [:]
     var host = PeopleWorld.host
+    /// Another server than the one of the world.
+    var listener: InMemoryListener?
 
     init(_ world: PeopleWorld) { self.world = world }
 
     func copy() -> Browser {
         let other = Browser(world)
-        other.cookies = cookies
+        (other.cookies, other.listener) = (cookies, listener)
         return other
     }
 
@@ -226,7 +228,7 @@ final class Browser {
 
     func send(_ method: String, _ address: String, _ headers: [String] = [], body: String? = nil) async throws -> Page {
         let path = address.hasPrefix(PeopleWorld.origin) ? String(address.dropFirst(PeopleWorld.origin.count)) : address
-        let (response, raw) = try await world.request(method, path, ownHeaders + headers, body: body)
+        let (response, raw) = try await world.request(method, path, ownHeaders + headers, body: body, at: listener)
         for line in raw.components(separatedBy: "\r\n\r\n")[0].components(separatedBy: "\r\n") where line.lowercased().hasPrefix("set-cookie: ") {
             let cookie = line.dropFirst("set-cookie: ".count)
             let pair = cookie.prefix { $0 != ";" }.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
