@@ -42,7 +42,7 @@ let package = Package(
     ],
     dependencies: [
         // HTTP/1.1 only.
-        .package(url: "https://github.com/brennanMKE/PhotonHTTP.git", exact: "0.1.1", traits: [
+        .package(url: "https://github.com/brennanMKE/PhotonHTTP.git", exact: "0.1.2", traits: [
             .trait(name: "OpenSSL", condition: .when(traits: ["OpenSSL"])),
         ]),
     ],
