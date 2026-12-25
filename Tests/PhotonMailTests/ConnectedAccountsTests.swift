@@ -119,7 +119,7 @@ private struct World {
         defer { try? FileManager.default.removeItem(atPath: folder) }
         try await prepare(folder)
         let world = try await World(folder, limit, actions, passwords ?? FakePasswords(Self.passwords.mapValues { .password($0) }), source?(folder))
-        let server = Server(listeners: [world.listener], protocols: [HTTP1()], handler: MailServer.MiddlewareHandler(mail: world.mail.mail))
+        let server = Server(listeners: [world.listener], protocols: [HTTP1.withoutTimeouts], handler: MailServer.MiddlewareHandler(mail: world.mail.mail))
         let all = [world.work, world.home]
         try await withThrowingTaskGroup(of: Void.self) { group in
             for servers in all {
