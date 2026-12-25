@@ -11,11 +11,13 @@ struct UsedSignIns: Sendable {
     /// One that is older than this can't come back, because PhotonHTTP lets nobody take longer than 10 minutes for a sign-in.
     static let lifetime: Int64 = 24 * 3600
     static let limit = 1000
+    /// Of one person. The server's owner always has room for as many, because they alone can turn sending on again.
+    static let personLimit = 100
 
     enum Problem: Error, Equatable {
         /// This sign-in was used, or not a newer one than the last of this person.
         case used
-        /// 1000 in a day. No person does that.
+        /// Too many in a day, by this person or by all of them. Nothing is forgotten to make room.
         case tooMany
         case file(PrivateFile.Problem)
     }
@@ -45,7 +47,9 @@ struct UsedSignIns: Sendable {
     ///
     /// One sign-in at the provider is good for one thing. So it must be later than every one that this person used before: some
     /// providers might answer a second question with the first sign-in.
-    func use(_ id: String, of person: PersonID, signedInAt: Int64, at time: Int64) async throws(Problem) {
+    ///
+    /// - Parameter isOwner: whether this person owns the server.
+    func use(_ id: String, of person: PersonID, signedInAt: Int64, at time: Int64, isOwner: Bool = false) async throws(Problem) {
         let result: Result<Problem?, PrivateFile.Problem> = await blocking { [file] in
             var problem: Problem?
             do throws(PrivateFile.Problem) {
@@ -56,7 +60,8 @@ struct UsedSignIns: Sendable {
                         return nil
                     }
                     entries.removeAll { $0.usedAt < time - Self.lifetime && $0.signedInAt < time - Self.lifetime }
-                    guard entries.count < Self.limit else {
+                    let own = entries.count(where: { $0.person == person })
+                    guard own < Self.personLimit, entries.count < (isOwner ? Self.limit : Self.limit - Self.personLimit) else {
                         problem = .tooMany
                         return nil
                     }

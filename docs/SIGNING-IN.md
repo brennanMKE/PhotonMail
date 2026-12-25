@@ -75,6 +75,7 @@ A message of an agent whose role needs an approval waits for at most 24 hours. T
 - **The provider's clock must not be behind PhotonMail's.** If it says that you signed in before you pressed the button, nothing is approved.
 - "Turn down" needs no sign-in, because it only stops something. The agent hears that the message wasn't sent. If the message is on
   its way already, it may be too late: the page says so, and the list says what became of it.
+- **At most 100 approvals a day for each person,** and 900 for all but the server's owner together.
 - The file `approvals` in the `dataFolder` has the sign-ins that were used, for a day. If it can't be read or written, nothing is
   approved, and `serve` says why. Don't remove it while PhotonMail runs.
 - The [audit log](PLAN.md#audit-log) has `approve`, `reject` and `continueSending` with the person, and the hash of the message. The same hash is in the

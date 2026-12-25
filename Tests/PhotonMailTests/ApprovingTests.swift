@@ -579,6 +579,34 @@ extension PeopleWorld {
         #expect(try Data(contentsOf: URL(filePath: path)).count < 300)
     }
 
+    /// One person has a limit, and all others together leave room for the server's owner. What was used stays used.
+    @Test func onePersonDoesNotUseUpTheRoomOfOthers() async throws {
+        let folder = try ReadingServer.makeFolder()
+        defer { try? FileManager.default.removeItem(atPath: folder) }
+        let file = UsedSignIns(dataFolder: folder)
+        func person(_ number: Int) -> PersonID { PersonID(issuer: "i", subject: "p\(number)") }
+        func write(_ people: Range<Int>) throws {
+            let entries = people.flatMap { person in
+                (1...UsedSignIns.personLimit).map { #"{"id":"\#(person)-\#($0)","issuer":"i","subject":"p\#(person)","signedInAt":\#($0),"usedAt":100}"# }
+            }
+            let path = folder + "/" + UsedSignIns.name
+            try? FileManager.default.removeItem(atPath: path)
+            #expect(FileManager.default.createFile(
+                atPath: path, contents: Data(#"{"version":1,"used":[\#(entries.joined(separator: ","))]}"#.utf8), attributes: [.posixPermissions: 0o600]))
+        }
+        try write(0..<1)
+        await #expect(throws: UsedSignIns.Problem.tooMany) { try await file.use("x", of: person(0), signedInAt: 200, at: 200) }
+        await #expect(throws: UsedSignIns.Problem.used) { try await file.use("0-1", of: person(0), signedInAt: 200, at: 200) }
+        try await file.use("x", of: person(1), signedInAt: 200, at: 200)
+
+        try write(0..<(UsedSignIns.limit / UsedSignIns.personLimit - 1))
+        await #expect(throws: UsedSignIns.Problem.tooMany) { try await file.use("y", of: person(50), signedInAt: 200, at: 200) }
+        for number in 0..<Int64(UsedSignIns.personLimit) {
+            try await file.use("owner-\(number)", of: person(99), signedInAt: 200 + number, at: 200, isOwner: true)
+        }
+        await #expect(throws: UsedSignIns.Problem.tooMany) { try await file.use("owner", of: person(99), signedInAt: 900, at: 200, isOwner: true) }
+    }
+
     // MARK: Turning sending on again
 
     @Test func onlyTheOwnerTurnsSendingOnAgain() async throws {

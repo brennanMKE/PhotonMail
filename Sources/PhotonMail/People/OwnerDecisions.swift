@@ -40,7 +40,7 @@ final class OwnerDecisions: Sendable {
     }
 
     enum Reason: Sendable, Equatable, CaseIterable {
-        case notWaiting, tooOld, used, noFile, noRecord, notStopped, ledger
+        case notWaiting, tooOld, used, tooMany, noFile, noRecord, notStopped, ledger
     }
 
     /// Whether mail can be sent, for the owner of the server.
@@ -248,14 +248,15 @@ final class OwnerDecisions: Sendable {
     private func reasonToRefuse(_ fresh: FreshSignIn) async -> (Reason, AuditRecord.Reason)? {
         guard fresh.signedInAt >= fresh.askedAt else { return (.tooOld, .signInTooOld) }
         do throws(UsedSignIns.Problem) {
-            try await used.use(fresh.id, of: fresh.person, signedInAt: fresh.signedInAt, at: now())
+            try await used.use(fresh.id, of: fresh.person, signedInAt: fresh.signedInAt, at: now(), isOwner: directory.member(fresh.person)?.person.isOwner == true)
             return nil
         } catch {
             switch error {
             case .used: return (.used, .signInUsed)
             case .tooMany:
-                reports.add("nothing more can be approved today: \(UsedSignIns.limit) sign-ins were used")
-                return (.noFile, .signInNotRecorded)
+                reports.add("somebody can't approve anything more for now: one person can use \(UsedSignIns.personLimit) sign-ins in a day, and all together "
+                    + "\(UsedSignIns.limit)")
+                return (.tooMany, .signInNotRecorded)
             case .file(let problem):
                 reports.add("nothing can be approved, because of the file \"\(UsedSignIns.name)\" in the dataFolder: \(UsedSignIns.words(for: problem))")
                 return (.noFile, .signInNotRecorded)

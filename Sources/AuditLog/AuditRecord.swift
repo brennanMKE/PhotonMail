@@ -187,7 +187,7 @@ package struct AuditRecord: Sendable, Hashable {
         case signInTooOld
         /// It approved something already, or a later one did.
         case signInUsed
-        /// It couldn't be written down that it is used.
+        /// It couldn't be written down that it is used, also because there are too many.
         case signInNotRecorded
         /// Sending wasn't stopped, or not any more as the owner saw it.
         case notStopped
