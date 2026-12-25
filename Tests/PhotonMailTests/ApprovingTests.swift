@@ -36,7 +36,7 @@ extension Browser {
     }
 
     /// Asks, signs in again and comes back.
-    fileprivate func approve(_ message: String, as subject: String) async throws -> Page {
+    fileprivate func agree(to message: String, as subject: String) async throws -> Page {
         let back = try world.provider.signIn(subject, at: try await ask(message))
         let page = try await get(back)
         guard page.status == 200 else { return page }
@@ -183,10 +183,10 @@ extension PeopleWorld {
             let ann = try await world.browser(of: PeopleWorld.ann)
             let message = try await ann.onlyMessage()
             world.provider.change { [now = world.time.now] in $0.claims["auth_time"] = "\(now - 1)" }
-            #expect(try await ann.approve(message, as: PeopleWorld.ann).text.contains("ask you to sign in again"))
+            #expect(try await ann.agree(to: message, as: PeopleWorld.ann).text.contains("ask you to sign in again"))
             #expect(try await world.refusal() == "signInTooOld")
             world.provider.change { [now = world.time.now] in $0.claims["auth_time"] = "\(now - 3600)" }
-            #expect(try await ann.approve(message, as: PeopleWorld.ann).status == 502)
+            #expect(try await ann.agree(to: message, as: PeopleWorld.ann).status == 502)
             try await world.expectWaiting(id)
         }
     }
@@ -198,7 +198,7 @@ extension PeopleWorld {
             // Signing in and looking work.
             let ann = try await world.browser(of: PeopleWorld.ann)
             let message = try await ann.onlyMessage()
-            let page = try await ann.approve(message, as: PeopleWorld.ann)
+            let page = try await ann.agree(to: message, as: PeopleWorld.ann)
             #expect(page.status >= 400, "\(page.text)")
             try await world.expectWaiting(id)
         }
@@ -230,14 +230,14 @@ extension PeopleWorld {
             let ann = try await world.browser(of: PeopleWorld.ann)
             let links = try await ann.get(firstPage).text.matches(of: /href="([^"]*\/messages\/[^"]*)">(.*?)<\/a>/).map { (String($0.1), String($0.2)) }
             let one = try #require(links.first { $0.1.contains("Boat") }).0, two = try #require(links.first { $0.1.contains("Second") }).0
-            _ = try await ann.approve(one, as: PeopleWorld.ann)
+            _ = try await ann.agree(to: one, as: PeopleWorld.ann)
             await world.waitForSent(1)
-            #expect(try await ann.approve(two, as: PeopleWorld.ann).text.contains("was used before"))
+            #expect(try await ann.agree(to: two, as: PeopleWorld.ann).text.contains("was used before"))
             #expect(try await world.refusal(2) == "signInUsed")
             #expect(try await world.state(second) == "waiting_for_approval" && world.smtp.sent.count == 1)
             // A new one counts.
             world.time.advance(1)
-            _ = try await ann.approve(two, as: PeopleWorld.ann)
+            _ = try await ann.agree(to: two, as: PeopleWorld.ann)
             await world.waitForSent(2)
         }
     }
@@ -251,7 +251,7 @@ extension PeopleWorld {
         try await PeopleWorld.run(in: folder, time: time, provider: provider) { (world: PeopleWorld) async throws in
             try await world.submit()
             let ann = try await world.browser(of: PeopleWorld.ann)
-            _ = try await ann.approve(try await ann.onlyMessage(), as: PeopleWorld.ann)
+            _ = try await ann.agree(to: try await ann.onlyMessage(), as: PeopleWorld.ann)
             await world.waitForSent(1)
             // Another one is left at the provider.
             time.advance(1)
@@ -269,7 +269,7 @@ extension PeopleWorld {
             #expect(left.status == 200)
             #expect(try await world.audit("approve", 2).last?["reason"] as? String == "notFound")
             // A sign-in as old as the one that was used before the restart.
-            #expect(try await ann.approve(try await ann.onlyMessage(), as: PeopleWorld.ann).text.contains("was used before"))
+            #expect(try await ann.agree(to: try await ann.onlyMessage(), as: PeopleWorld.ann).text.contains("was used before"))
             #expect(try await world.audit("approve", 3).last?["reason"] as? String == "signInUsed")
             #expect(try await world.state(id) == "waiting_for_approval" && world.smtp.sent.isEmpty)
         }
@@ -349,7 +349,7 @@ extension PeopleWorld {
             try Data("{}".utf8).write(to: URL(filePath: world.approvals))
             for (index, mode) in [0o600, 0o644].enumerated() {
                 try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: world.approvals)
-                #expect(try await ann.approve(message, as: PeopleWorld.ann).text.contains("couldn't write down that you signed in"))
+                #expect(try await ann.agree(to: message, as: PeopleWorld.ann).text.contains("couldn't write down that you signed in"))
                 #expect(try await world.refusal(index + 1) == "signInNotRecorded")
             }
             #expect(world.reports.all.contains { $0.contains("\"approvals\" in the dataFolder: it is damaged") && !$0.contains("password") })
@@ -357,7 +357,7 @@ extension PeopleWorld {
             #expect(try Data(contentsOf: URL(filePath: world.approvals)) == Data("{}".utf8))
 
             try FileManager.default.removeItem(atPath: world.approvals)
-            _ = try await ann.approve(message, as: PeopleWorld.ann)
+            _ = try await ann.agree(to: message, as: PeopleWorld.ann)
             await world.waitForSent(1)
             #expect(try FileManager.default.attributesOfItem(atPath: world.approvals)[.posixPermissions] as? Int == 0o600)
         }
@@ -466,7 +466,7 @@ extension PeopleWorld {
             let ann = try await world.browser(of: PeopleWorld.ann)
             let message = try await ann.onlyMessage()
             try await #require(world.mail.background?.ledger).stop()
-            _ = try await ann.approve(message, as: PeopleWorld.ann)
+            _ = try await ann.agree(to: message, as: PeopleWorld.ann)
             try await world.waitForState(id, "not_sent")
             #expect(world.smtp.sent.isEmpty)
         }

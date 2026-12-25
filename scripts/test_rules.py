@@ -3,7 +3,8 @@
 import copy
 import unittest
 
-from check_rules import approval_problems, ledger_problems, owner_problems, package_problems, source_problems, test_run_problems
+from check_rules import (approval_problems, ledger_problems, owner_problems, package_problems, source_problems, test_run_problems,
+                         without_comments)
 
 
 def target(name, *dependencies, kind="regular"):
@@ -104,6 +105,22 @@ class OwnerRules(unittest.TestCase):
         for path in ("PhotonMail/People/PeoplePages.swift", "PhotonMailCommand/People/OwnerDecisions.swift", "PhotonMailTests/OwnerDecisions.swift"):
             self.assertEqual(len(owner_problems({path: proof + "\n" + resume})), 2)
 
+    def test_no_other_way_to_approve(self):
+        for line in ("try await outbox.approve(.init(id: id, digest: digest, person: person))", "let approve = outbox.approve",
+                     "try await outbox\n    .approve ( .init(id: id) )", "try await people.outbox?.approve(proof)", "items().outbox.approve(make())"):
+            for path in ("PhotonMail/People/PeoplePages.swift", "PhotonMail/People/OwnerDecisions.swift", "PhotonMailTests/A.swift"):
+                self.assertEqual(len(owner_problems({path: line})), 1, f"{path}: {line}")
+        cases = ("case .approve(let message, let digest): 1\ncase .send, .approve, .continueSending: true\n"
+                 "action = .approve(message: id)\nrecord(.approve(to: people), .allowed)\nreturn .approve")
+        self.assertEqual(owner_problems({"PhotonMail/A.swift": cases}), [])
+
+    def test_strings_hide_nothing(self):
+        approve = "outbox.approve(.init(id: id))"
+        for line in (f'open("https://example.com"); {approve}', f'open(#"a"//"#); {approve}', f'let a = "\\\\"; open("//"); {approve}',
+                     f'open("\\(name("//"))//"); {approve}', f'"https://\\({approve})"', f'"""\nhttps:// \\({approve})\n"""',
+                     f'/* // */ {approve}', f'/* /* */ " */ {approve}', f'let r = /"/; open("a//b"); {approve}', f'let r = #/\n"//"\n/#; {approve}'):
+            self.assertEqual(len(owner_problems({"PhotonMail/A.swift": line})), 1, line)
+
     def test_what_is_allowed(self):
         for line in ("continuation.resume(returning: 1)", "continuation.resume(throwing: error)", "waiter.resume(with: result)",
                      "/// Never make an OwnerProof or call resume()."):
@@ -134,6 +151,13 @@ class ApprovalRules(unittest.TestCase):
                 self.assertEqual(len(approval_problems({path: "import OpenIDConnect\n" + line})), 1, f"{path}: {line}")
         # The setting of a role has the same name.
         self.assertEqual(approval_problems({"Policy/A.swift": "let approval: Approval = .always"}), [])
+
+
+class Comments(unittest.TestCase):
+    def test_only_comments_go(self):
+        for text, code in (("a // b", "a "), ("a /* b\n/* c */ d */ e", "a  \n e"), ('"a" // "b', '"a" '), ('"//" // b\nc', '"//" \nc'),
+                           ('"""\n// a\n""" // b', '"""\n// a\n""" '), ('#"\\"# // a', '#"\\"# '), ("a / b // c", "a / b // c")):
+            self.assertEqual(without_comments(text), code, text)
 
 
 class LedgerRules(unittest.TestCase):
