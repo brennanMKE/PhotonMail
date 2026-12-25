@@ -321,7 +321,8 @@ private func newMail(_ messages: String..., in folder: String = "INBOX") -> Stri
             mail.mailbox.deliver(FakeMail(uid: 6, header: ann))
             try await mail.pass(to: 10)
             #expect(mail.service.revoke(alice.tokenID))
-            let end = try await stream.read()
+            // The end of the stream. The connection stays open for the next request.
+            let end = try await stream.read { $0.hasSuffix("\r\n0\r\n\r\n") }
             #expect(end.contains("\"reason\":\"token_refused\"") && !end.contains("new_mail"))
             try await mail.waitUntilNobodyWatches()
             try await mail.waitForRecords(2)
@@ -346,7 +347,7 @@ private func newMail(_ messages: String..., in folder: String = "INBOX") -> Stri
             let stream = try await mail.watching("INBOX")
             mail.roles[alice.id] = nil
             mail.service.handOff.recheckStreams()
-            #expect(try await stream.read().contains("\"reason\":\"account_refused\""))
+            #expect(try await stream.read { $0.hasSuffix("\r\n0\r\n\r\n") }.contains("\"reason\":\"account_refused\""))
             try await mail.waitUntilNobodyWatches()
             try await mail.waitForRecords(2)
             #expect(try mail.auditSteps() == ["watch allowed", "watch refused otherAccount"])
