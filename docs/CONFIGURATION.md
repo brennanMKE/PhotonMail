@@ -51,7 +51,8 @@ that look alike, but doesn't notice letters of different scripts, such as Latin 
 accounts whose names differ only in how a letter such as `é` is encoded are an error.
 
 **An address** is `"ann@example.com"`. **A domain** is `{"domain": "example.com", "subdomains": false}`,
-which means every address there. With `true` it includes the domains below it.
+which means every address there. With `true` it includes the domains below it. `check` warns if either has other
+characters than ASCII, because a copied address can have a letter that only looks like the right one.
 
 **An account** has:
 

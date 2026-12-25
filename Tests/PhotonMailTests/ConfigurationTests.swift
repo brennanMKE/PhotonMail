@@ -245,6 +245,10 @@ private func check(replacing old: String = "", with new: String = "") -> Configu
         #expect(warnings(#"["support"]"#, #"["support", "support"]"#) == ["agents.helper.roles[1]: this is in the list already"])
         #expect(warnings(#"["Support"]"#, #"["INBOX", "Support", "inbox"]"#) == ["roles.support.folders[2]: this is in the list already"])
         #expect(warnings(#""ann@example.com","#, #""ann@example.com", "Ann@Example.com","#) == ["groups.Boats[1]: this is in the list already"])
+        // A Cyrillic letter in the name, and one in the domain.
+        #expect(warnings(#""ann@example.com","#, #""\u0430nn@example.com","#) == [
+            "groups.Boats[0]: has characters that aren't plain letters, digits or signs (U+0430); make sure that it is who you mean"])
+        #expect(warnings(#""ann@example.com","#, #"{"domain": "ex\u0430mple.com", "subdomains": false},"#).first?.contains("domain: has characters") == true)
         #expect(warnings("993", "143").first?.contains("without TLS") == true)
         #expect(warnings("465", "587").first?.contains("without TLS") == true)
     }
