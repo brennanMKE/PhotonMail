@@ -81,6 +81,7 @@ package enum PrivateFolderError: Error, Sendable, Hashable {
 /// An open file or folder, closed when it goes out of use.
 package struct Descriptor: ~Copyable {
     package let raw: Int32
+    private var isLocked = false
 
     package init(raw: Int32) { self.raw = raw }
 
@@ -98,7 +99,19 @@ package struct Descriptor: ~Copyable {
         guard status.st_uid == geteuid(), status.st_mode & forbidden == 0, !AccessList.opens(raw) else { throw .notPrivate }
     }
 
-    deinit { _ = close(raw) }
+    deinit {
+        // A program that is just being started has a copy, and closing this one alone would leave it locked.
+        if isLocked { flock(raw, LOCK_UN) }
+        close(raw)
+    }
+
+    /// Locks it against other programs until this goes out of use. Never waits, and returns the error if it fails:
+    /// `EWOULDBLOCK` if somebody else has the lock.
+    package mutating func lock() -> Int32? {
+        guard flock(raw, LOCK_EX | LOCK_NB) == 0 else { return errno }
+        isLocked = true
+        return nil
+    }
 
     package borrowing func status() throws(SystemError) -> stat {
         var status = stat()

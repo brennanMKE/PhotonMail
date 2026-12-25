@@ -88,12 +88,9 @@ struct AuditFile: Sendable {
                 let code = errno
                 throw code == ELOOP ? .fileNotPrivate : .system(.openFile, code: code)
             }
-            let file = Descriptor(raw: raw)
+            var file = Descriptor(raw: raw)
             // Never waits, so a process that keeps the lock can't make this one hang.
-            guard flock(file.raw, LOCK_EX | LOCK_NB) == 0 else {
-                let code = errno
-                throw code == EWOULDBLOCK ? .inUse : .system(.openFile, code: code)
-            }
+            if let code = file.lock() { throw code == EWOULDBLOCK ? .inUse : .system(.openFile, code: code) }
             let status = try status(of: file)
             guard file.isPrivateFile(status) else { throw .fileNotPrivate }
             guard let current = try self.status(of: Self.name, in: folder), current.isSameFile(as: status)

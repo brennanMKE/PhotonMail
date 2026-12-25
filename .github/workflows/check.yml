@@ -28,3 +28,27 @@ jobs:
         env:
           CHECK_TIMEOUT: 1500
           CHECK_JOBS: 3
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.machine }}
+    container: swift:6.4.4-noble
+    timeout-minutes: 45
+    steps:
+      - run: apt-get update && apt-get install -y --no-install-recommends libssl-dev openssl procps python3
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: swift --version
+      # Not as root, who may read every file: the tests check that others can't. They also need a folder for
+      # temporary files that nobody else can write to, unlike /tmp.
+      - run: |
+          useradd --create-home tester
+          chown -R tester .
+          runuser -u tester -- mkdir -m 700 /home/tester/tmp
+          runuser -u tester -- env HOME=/home/tester TMPDIR=/home/tester/tmp scripts/check.sh
+        env:
+          CHECK_TIMEOUT: 2400
+          CHECK_JOBS: 4

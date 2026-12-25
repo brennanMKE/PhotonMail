@@ -122,13 +122,12 @@ package struct PrivateFile: Sendable {
     ///   - patience: how often to try again if another program is changing a file in the folder, every 50 ms.
     ///   - edit: gets what is in the file, or `nil` if there is none. Returns what belongs there, or `nil` to leave it.
     func change(owner: uid_t? = nil, patience: Int = 0, _ edit: ([UInt8]?) throws(Problem) -> [UInt8]?) throws(Problem) -> Bool {
-        let folder = try openFolder()
+        var folder = try openFolder()
         let found = try self.owner(of: folder)
         guard owner == nil || owner == found else { throw .folderChanged }
         // Nothing else locks this folder.
         var tries = 0
-        while flock(folder.raw, LOCK_EX | LOCK_NB) != 0 {
-            let code = errno
+        while let code = folder.lock() {
             guard code == EWOULDBLOCK else { throw .system(.lock, code: code) }
             guard tries < patience else { throw .inUse }
             tries += 1

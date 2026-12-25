@@ -14,7 +14,7 @@ enum CreateLedgerCommand {
     /// Returns the exit status: 0 only if there is a new ledger now.
     static func run(path: String) async -> Int32 {
         func refuse(_ reason: String) -> Int32 {
-            fputs("photonmail: no ledger was made: \(reason)\n", stderr)
+            Output.complain("photonmail: no ledger was made: \(reason)\n")
             return 1
         }
         let check: ConfigurationCheck
@@ -28,7 +28,7 @@ enum CreateLedgerCommand {
         let folder = CheckReport.shown(LedgerSetup.folder(in: dataFolder))
         do throws(LedgerSetup.Problem) { try await LedgerSetup.create(in: dataFolder) }
         catch { return refuse("\(folder): \(error)") }
-        print("""
+        Output.say("""
             Made a new send ledger in \(folder).
 
             It knows of no mail that was sent. So every limit starts at zero, and a message that an agent submits again is

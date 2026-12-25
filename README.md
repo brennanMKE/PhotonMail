@@ -69,7 +69,7 @@ read the passwords. Nobody has done that on a real Mac yet.
 
 ## Platforms
 
-macOS 15 or later. Building needs Swift 6.4.2 or later, such as in Xcode 27.2. It also builds for Linux, but has never run there: see [docs/LINUX.md](docs/LINUX.md).
+macOS 15 or later. Building needs Swift 6.4.2 or later, such as in Xcode 27.2. The tests also pass on Linux, but no mailbox can be connected from there yet: see [docs/LINUX.md](docs/LINUX.md).
 
 ## Releasing
 

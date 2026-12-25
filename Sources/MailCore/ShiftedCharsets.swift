@@ -13,9 +13,9 @@ enum ShiftedCharset: Sendable {
     /// Returns `nil` for a character set that needs no rewriting. `name` is in lower case.
     init?(name: [UInt8]) {
         switch String(decoding: name, as: UTF8.self) {
-        case "iso-2022-jp", "csiso2022jp", "iso-2022-jp-1": self = .shifts(.iso2022JP)
-        case "iso-2022-kr", "csiso2022kr": self = .shifts(.iso2022KR)
-        case "hz-gb-2312", "hz": self = .shifts(.hz)
+        case "iso-2022-jp", "csiso2022jp", "iso-2022-jp-1", "iso2022-jp", "iso2022-jp1": self = .shifts(.iso2022JP)
+        case "iso-2022-kr", "csiso2022kr", "iso2022-kr": self = .shifts(.iso2022KR)
+        case "hz-gb-2312", "hz", "hz-gb2312", "hz8": self = .shifts(.hz)
         case "utf-7", "utf7", "unicode-1-1-utf-7": self = .utf7(UTF7Decoder())
         case "utf-16", "utf16": self = .byteOrder(ByteOrderReader(unit: 2))
         case "utf-32", "utf32": self = .byteOrder(ByteOrderReader(unit: 4))

@@ -785,6 +785,7 @@ struct ConfigurationReader {
             let domain = fields["domain"].flatMap { text($0) }
             let subdomains = fields["subdomains"].flatMap { boolean($0) }
             guard let domain, let subdomains, let place = fields["domain"] else { return nil }
+            warnAboutLookalikes(domain, at: place)
             return checked(at: place) { () throws(RoleError) in
                 try AddressRule.domain(domain, includingSubdomains: subdomains)
             }
@@ -793,7 +794,16 @@ struct ConfigurationReader {
             error("must be an address, or an object such as {\"domain\": \"example.com\", \"subdomains\": false}", at: node)
             return nil
         }
+        warnAboutLookalikes(text, at: node)
         return checked(at: node) { () throws(RoleError) in try AddressRule.address(text) }
+    }
+
+    /// A copied address can have a letter of another script that looks like a plain one, and be somebody else's.
+    private mutating func warnAboutLookalikes(_ text: String, at node: Node) {
+        let others = text.unicodeScalars.filter { !$0.isASCII }
+        guard !others.isEmpty else { return }
+        let codes = others.prefix(5).map { "U+" + String(repeating: "0", count: max(0, 4 - String($0.value, radix: 16).count)) + String($0.value, radix: 16, uppercase: true) }
+        warn("has characters that aren't plain letters, digits or signs (\(codes.joined(separator: ", "))\(others.count > 5 ? ", ..." : "")); make sure that it is who you mean", at: node)
     }
 
     private mutating func address(_ node: Node) -> EmailAddress? {

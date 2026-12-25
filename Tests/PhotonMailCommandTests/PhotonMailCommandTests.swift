@@ -11,10 +11,11 @@ import Testing
 var program: URL {
     get throws {
         var folder = Bundle(for: Marker.self).bundleURL
+        // On Linux it is the folder of the program itself.
         while folder.path() != "/" {
-            folder.deleteLastPathComponent()
             let program = folder.appending(path: "photonmail")
             if FileManager.default.isExecutableFile(atPath: program.path()) { return program }
+            folder.deleteLastPathComponent()
         }
         throw CocoaError(.fileNoSuchFile)
     }

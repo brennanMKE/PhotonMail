@@ -1,7 +1,8 @@
 # PhotonMail on Linux
 
-**Nothing here has run on Linux yet.** The program is built on a Mac, and what follows comes from reading the
-code, the SDK's files and Linux's documentation. [What to run there](#to-run-on-a-linux-machine) is at the end.
+**All tests that exist for Linux run at GitHub for each push,** with glibc, on Ubuntu 24.04 (#0061). **The static program has
+never run,** and no mailbox can be connected from Linux yet. The rest comes from reading the code, the SDK's files and
+Linux's documentation. [What to run by hand](#to-run-on-a-linux-machine) is at the end.
 
 ## Two builds
 
@@ -89,7 +90,8 @@ LEDGER_ROUNDS=1500 swift test -j 2 --filter LedgerModelTests
 MALFORMED_ROUNDS=20000 swift test -j 2 --filter MalformedMessageTests
 ```
 
-This has never been compiled with glibc, so expect something to fix. Not built there: `TLSClientTests`, and the tests in
+Run it as a user of its own, never as root, and with `TMPDIR` set to a folder that only this user can write to: below `/tmp` the
+checks of files refuse everything, as they should. The first line runs at GitHub too. Not built there: `TLSClientTests`, and the tests in
 `ConfiguredServerTests.swift` that need a TLS client, which PhotonHTTP has only on macOS. They cover tokens and names
 over HTTPS, a renewed certificate and a changed configuration. Check those by hand with step 4.
 

@@ -79,11 +79,18 @@ private final class TestTerminal {
     let program: FileHandle
 
     init() throws {
+        #if canImport(Glibc)
+        // Swift doesn't see glibc's `posix_openpt`.
+        var (one, other): (Int32, Int32) = (-1, -1)
+        try #require(openpty(&one, &other, nil, nil, nil) == 0)
+        person = one
+        #else
         person = posix_openpt(O_RDWR | O_NOCTTY)
         try #require(person >= 0 && grantpt(person) == 0 && unlockpt(person) == 0)
         let name = try #require(ptsname(person))
         let other = open(name, O_RDWR | O_NOCTTY)
         try #require(other >= 0)
+        #endif
         program = FileHandle(fileDescriptor: other, closeOnDealloc: true)
         // Reading what the terminal shows must not wait.
         _ = fcntl(person, F_SETFL, O_NONBLOCK)

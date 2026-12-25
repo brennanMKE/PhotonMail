@@ -6,11 +6,16 @@ import Glibc
 import Musl
 #endif
 
+/// Shows each line at once, also in a file.
+func print(_ text: String) {
+    Swift.print(text)
+    fflush(nil)
+}
+
 /// Benchmarks. They print Markdown, for docs/benchmarks/.
 @main
 struct MailBench {
     static func main() async throws {
-        setvbuf(stdout, nil, _IOLBF, 0)
         #if DEBUG
         print("**This is a debug build, so the numbers mean nothing.** Use `swift run -c release MailBench`.\n")
         #endif
