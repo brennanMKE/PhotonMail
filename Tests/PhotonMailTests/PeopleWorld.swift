@@ -95,7 +95,7 @@ final class PeopleWorld: Sendable {
         let provider = try provider ?? FakeProvider { time.now }
         let world = try await PeopleWorld(
             path, time, tokens ?? ["helper": .random(), "mate": .random()], provider, transport ?? provider, change)
-        let server = Server(listeners: [world.listener], protocols: [HTTP1()], handler: MailServer.MiddlewareHandler(mail: world.mail.mail))
+        let server = Server(listeners: [world.listener], protocols: [HTTP1.withoutTimeouts], handler: MailServer.MiddlewareHandler(mail: world.mail.mail))
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask { await world.imap.run() }
             group.addTask { await world.smtp.run() }

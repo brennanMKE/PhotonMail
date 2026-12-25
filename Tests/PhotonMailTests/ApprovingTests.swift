@@ -568,7 +568,7 @@ extension PeopleWorld {
                 people: PeopleAccess(directory: people.directory, desk: people.desk, outbox: people.outbox, decisions: decisions, now: people.now),
                 submissions: nil)
             let listener = InMemoryListener()
-            let server = Server(listeners: [listener], protocols: [HTTP1()], handler: OnlyPeople(site: site))
+            let server = Server(listeners: [listener], protocols: [HTTP1.withoutTimeouts], handler: OnlyPeople(site: site))
             try await withThrowingTaskGroup(of: Void.self) { group in
                 group.addTask { try await server.run() }
                 defer { group.cancelAll() }
