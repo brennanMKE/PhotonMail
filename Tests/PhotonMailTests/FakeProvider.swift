@@ -36,6 +36,8 @@ final class FakeProvider: ProviderTransport {
         var claims: [String: String?] = [:]
         var codes: [String: (query: [String: String], subject: String)] = [:]
         var isDown = false
+        /// Forgets that a code was used, as a bad provider might.
+        var codesStay = false
         /// What came to the address for tokens.
         var forms: [[String: String]] = []
         var authorizations: [String] = []
@@ -93,7 +95,9 @@ final class FakeProvider: ProviderTransport {
                 state.forms.append(form)
                 if let authorization = request.authorization { state.authorizations.append(authorization) }
                 // A code works once, and only for whoever started it.
-                guard let (query, subject) = state.codes.removeValue(forKey: form["code"] ?? ""), form["redirect_uri"] == query["redirect_uri"],
+                let known = state.codes[form["code"] ?? ""]
+                if !state.codesStay { state.codes[form["code"] ?? ""] = nil }
+                guard let (query, subject) = known, form["redirect_uri"] == query["redirect_uri"],
                       Self.base64(SHA256Digest.of(form["code_verifier"] ?? "")) == query["code_challenge"]
                 else { return ProviderResponse(status: 400, body: Array(#"{"error":"invalid_grant"}"#.utf8)) }
                 var claims: [String: String?] = [

@@ -21,9 +21,10 @@ FORBIDDEN_CODE = {
     r"\bimport\s+Security\b|\bSecItem\w+": "the Keychain can raise a system prompt",
 }
 
-# What only the owner may cause (docs/OUTBOX.md). Nothing in the program does, until #0010 is decided. Tests of
+# What only the owner may cause (docs/OUTBOX.md). In the program there is one place for each, after a fresh sign-in. Tests of
 # `Outbox` play the owner, and no others do.
 OWNER_TESTS = "OutboxTests/"
+OWNER_PLACE = "PhotonMail/People/OwnerDecisions.swift"
 RESUME = r"\bresume\b(?!\s*\(\s*(?:returning|throwing|with)\s*:)"
 
 
@@ -35,6 +36,10 @@ def owner_problems(files):
             continue
         code = re.sub(r"//.*", "", text)
         resume = RESUME
+        if path == OWNER_PLACE:
+            # Each once, and nothing else about them.
+            for once in (r"\boutbox\.approve\(OwnerProof\(", r"\btry await ledger\.resume\(\)"):
+                code = re.sub(once, "", code, count=1)
         if path.startswith("Outbox/"):
             # Its own declarations. The ledger's records and commands have a `resume` too, with arguments.
             for known in (r"\bstruct OwnerProof\b", r"\bconsuming OwnerProof\b", r"\bfunc resume\(\)", r"\bfile\.resume\(\)"):
@@ -45,6 +50,32 @@ def owner_problems(files):
         # MailTestSupport can't reach the ledger, and its clock resumes continuations.
         if re.search(resume, code) and not path.startswith("MailTestSupport/"):
             problems.append(f"{path}: only the owner may resume sending")
+    return problems
+
+
+# Only what `SignIn` of PhotonHTTP hands over after a fresh sign-in becomes a `FreshSignIn`, and only in its own file
+# (docs/SIGNING-IN.md). The compiler keeps its initializer private.
+FRESH = "PhotonMail/People/FreshSignIn.swift"
+SITE = "PhotonMail/People/PeopleSite.swift"
+
+
+def approval_problems(files):
+    """Places in `files`, a dictionary of path below Sources/ to text, that touch the approvals of PhotonHTTP."""
+    problems = []
+    for path, text in sorted(files.items()):
+        code = re.sub(r"//.*", "", text)
+        if path == FRESH:
+            if re.findall(r"^.*\binit\b.*$", code, re.M) != ["    private init?(_ approval: Approval) {"]:
+                problems.append(f"{path}: a FreshSignIn must have one initializer, a private one that needs an Approval")
+            if re.search(r"\bextension\b|\bApproval\s*(?:\.\s*init\s*)?\(", code):
+                problems.append(f"{path}: only PhotonHTTP may make an Approval")
+            continue
+        if path == SITE:
+            code = re.sub(r"\bapproved: FreshSignIn\.receiver \{", "", code, count=1)
+        if "OpenIDConnect" in code and re.search(r"(?<!\.)\bApproval\b|\bapproved\s*:|OpenIDConnect\s*\.\s*Approval", code):
+            problems.append(f"{path}: only {FRESH} may use an Approval")
+        if re.search(r"\brequestApproval\b|\bFreshSignIn\s*\.\s*receiver\b|\bextension\s+FreshSignIn\b", code):
+            problems.append(f"{path}: only {FRESH} may ask for a fresh sign-in, and only {SITE} may receive one")
     return problems
 
 

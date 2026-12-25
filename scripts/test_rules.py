@@ -3,7 +3,7 @@
 import copy
 import unittest
 
-from check_rules import ledger_problems, owner_problems, package_problems, source_problems, test_run_problems
+from check_rules import approval_problems, ledger_problems, owner_problems, package_problems, source_problems, test_run_problems
 
 
 def target(name, *dependencies, kind="regular"):
@@ -94,6 +94,16 @@ class OwnerRules(unittest.TestCase):
                 self.assertEqual(len(owner_problems({path: line})), 1, f"{path}: {line}")
             self.assertEqual(owner_problems({"OutboxTests/A.swift": line}), [])
 
+    def test_the_one_place(self):
+        place = "PhotonMail/People/OwnerDecisions.swift"
+        proof, resume = "try await outbox.approve(OwnerProof(id: item.id, digest: digest, person: person))", "do { try await ledger.resume() }"
+        self.assertEqual(owner_problems({place: proof + "\n" + resume}), [])
+        for more in (proof, resume, "let proof: OwnerProof", "let make = OwnerProof.init", "let go = ledger.resume", "typealias Proof = OwnerProof"):
+            self.assertEqual(len(owner_problems({place: "\n".join((proof, resume, more))})), 1, more)
+        # The same words in another file are still wrong, also in a file of the same name.
+        for path in ("PhotonMail/People/PeoplePages.swift", "PhotonMailCommand/People/OwnerDecisions.swift", "PhotonMailTests/OwnerDecisions.swift"):
+            self.assertEqual(len(owner_problems({path: proof + "\n" + resume})), 2)
+
     def test_what_is_allowed(self):
         for line in ("continuation.resume(returning: 1)", "continuation.resume(throwing: error)", "waiter.resume(with: result)",
                      "/// Never make an OwnerProof or call resume()."):
@@ -101,6 +111,29 @@ class OwnerRules(unittest.TestCase):
         declarations = "struct OwnerProof: ~Copyable {}\nfunc approve(_ proof: consuming OwnerProof) {}\nfunc resume() async {}\ntry file.resume()"
         self.assertEqual(owner_problems({"Outbox/A.swift": declarations}), [])
         self.assertEqual(len(owner_problems({"PhotonMail/A.swift": declarations})), 2)
+
+
+class ApprovalRules(unittest.TestCase):
+    FRESH, SITE = "PhotonMail/People/FreshSignIn.swift", "PhotonMail/People/PeopleSite.swift"
+
+    def test_only_one_file_makes_a_fresh_sign_in(self):
+        good = "import OpenIDConnect\n    private init?(_ approval: Approval) {\n        await signIn.requestApproval(of: text)"
+        self.assertEqual(approval_problems({self.FRESH: good}), [])
+        for more in ("    init(id: String) {", "let approval = Approval(id: id)", "let approval: Approval = Approval.init(id: id)",
+                     "extension FreshSignIn {}"):
+            self.assertTrue(approval_problems({self.FRESH: good + "\n" + more}), more)
+        self.assertEqual(len(approval_problems({self.FRESH: good.replace("private ", "")})), 1)
+
+    def test_nobody_else_touches_approvals(self):
+        site = "import OpenIDConnect\nSignIn(approved: FreshSignIn.receiver { fresh in use(fresh) })"
+        self.assertEqual(approval_problems({self.SITE: site}), [])
+        self.assertEqual(len(approval_problems({"PhotonMail/A.swift": site})), 2)
+        for line in ("SignIn(approved: { approval in use(approval) })", "let approval = Approval(id: id)", "signIn.requestApproval(of: text)",
+                     "FreshSignIn.receiver(use)", "extension FreshSignIn {}", "typealias A = OpenIDConnect.Approval"):
+            for path in ("PhotonMail/A.swift", self.SITE, "PhotonMailCommand/A.swift"):
+                self.assertEqual(len(approval_problems({path: "import OpenIDConnect\n" + line})), 1, f"{path}: {line}")
+        # The setting of a role has the same name.
+        self.assertEqual(approval_problems({"Policy/A.swift": "let approval: Approval = .always"}), [])
 
 
 class LedgerRules(unittest.TestCase):

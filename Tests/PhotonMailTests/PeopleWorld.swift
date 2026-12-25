@@ -203,7 +203,7 @@ final class Browser {
         }
         /// The address of the first link that has `part`.
         func link(_ part: String) -> String? {
-            text.matches(of: /(?:href|action)="([^"]*)"/).map { String($0.1).replacing("&amp;", with: "&") }.first { $0.contains(part) }
+            text.matches(of: /(?:href|action)="([^"]*)"/).map { String($0.1).replacing("&amp;", with: "&").replacing("&#38;", with: "&") }.first { $0.contains(part) }
         }
     }
 

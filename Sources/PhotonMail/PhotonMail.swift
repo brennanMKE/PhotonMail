@@ -152,9 +152,15 @@ public struct PhotonMail: HTTPMiddleware, ServerComponent {
             }
         }
         let people = setup.map { setup in
-            PeopleAccess(
-                directory: PeopleDirectory(setup.configuration),
-                desk: PeopleDesk(log: log, outbox: desk?.outbox, file: setup.file, now: now, report: setup.report), outbox: desk?.outbox, now: now)
+            let directory = PeopleDirectory(setup.configuration)
+            var decisions: OwnerDecisions?
+            if let ledger, let outbox = desk?.outbox, let folder = setup.configuration.dataFolder {
+                decisions = OwnerDecisions(
+                    directory: directory, outbox: outbox, ledger: ledger, log: log, used: UsedSignIns(dataFolder: folder), now: now, report: setup.report)
+            }
+            return PeopleAccess(
+                directory: directory, desk: PeopleDesk(log: log, outbox: desk?.outbox, file: setup.file, now: now, report: setup.report),
+                outbox: desk?.outbox, decisions: decisions, now: now)
         }
         var site: PeopleSite?
         if let setup, let people {

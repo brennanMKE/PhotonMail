@@ -286,9 +286,11 @@ package struct MailBackground: Sendable {
                 await withTaskGroup(of: Void.self) { sending in
                     if let sender { sending.addTask { await sender.run() } }
                     if let people { sending.addTask { await people.desk.run() } }
+                    if let decisions = people?.decisions { sending.addTask { await decisions.run() } }
                     do { try await serve() } catch { failure = error }
                     sender?.stop()
                     people?.desk.stop()
+                    people?.decisions?.stop()
                 }
                 counting.cancelAll()
             }

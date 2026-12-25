@@ -158,7 +158,7 @@ package struct ConfiguredMail: Sendable {
 
     package let mail: PhotonMail
     /// `nil` if no account is connected.
-    private let background: MailBackground?
+    let background: MailBackground?
     private let service: any TokenService
     private let tokens: TokenRegistry
     private let roles: Roles

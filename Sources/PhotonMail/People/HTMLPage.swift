@@ -24,10 +24,17 @@ struct HTMLPage {
 
     private(set) var bytes: [UInt8] = []
 
-    /// - Parameter refresh: loads the page again every few seconds, for something that is about to change.
-    init(title: StaticString, refresh: Bool = false) {
+    /// - Parameters:
+    ///   - refresh: loads the page again every few seconds, for something that is about to change.
+    ///   - next: an address of another site that is opened at once.
+    init(title: StaticString, refresh: Bool = false, next: String? = nil) {
         markup("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\">")
         if refresh { markup("<meta http-equiv=\"refresh\" content=\"3\">") }
+        if let next {
+            markup("<meta http-equiv=\"refresh\" content=\"0;url=")
+            address(next)
+            markup("\">")
+        }
         markup("<title>")
         markup(title)
         markup(" - PhotonMail</title><style>")
@@ -86,6 +93,20 @@ struct HTMLPage {
             }
             precondition(isPlain, "only for paths of our own")
             bytes += part.utf8
+        }
+    }
+
+    /// An address of another site, for the value of an attribute. Anything but `https` leads nowhere.
+    mutating func address(_ address: String) {
+        guard address.hasPrefix("https://"), address.utf8.allSatisfy({ (0x21...0x7E).contains($0) }) else { return }
+        for byte in address.utf8 {
+            switch byte {
+            case 0x22, 0x26, 0x27, 0x3C, 0x3E:
+                markup("&#")
+                number(Int(byte))
+                markup(";")
+            default: bytes.append(byte)
+            }
         }
     }
 

@@ -18,8 +18,9 @@ package struct PeopleSetup: Sendable {
 struct PeopleAccess: Sendable {
     let directory: PeopleDirectory
     let desk: PeopleDesk
-    /// `nil` if nothing can be sent.
+    /// Both are `nil` if nothing can be sent.
     let outbox: MessageOutbox?
+    let decisions: OwnerDecisions?
     let now: @Sendable () -> Int64
 }
 
@@ -53,7 +54,9 @@ struct PeopleSite: Sendable {
             },
             // No path is open: a spelling that was forgotten here then needs a session and isn't let through.
             keys: keys, access: .required(), signInPath: home + "/sign-in", signOutPath: home + "/sign-out", cookieSuffix: "mail",
-            transport: setup.transport, clock: AuthClock(people.now), accepts: { directory.accepts($0) }, log: { reports.add($0) },
+            transport: setup.transport, clock: AuthClock(people.now), accepts: { directory.accepts($0) },
+            approved: FreshSignIn.receiver { [decisions = people.decisions] fresh in PeoplePages.cameBack(fresh, home: home, decisions) },
+            log: { reports.add($0) },
             admits: { token, _ in
                 let id = PersonID(token.identity)
                 guard let member = directory.member(id) else {
@@ -62,7 +65,7 @@ struct PeopleSite: Sendable {
                 }
                 return desk.noteSignIn(of: member)
             })
-        pages = PeoplePages(home: home, people: people, submissions: submissions)
+        pages = PeoplePages(home: home, people: people, submissions: submissions, signIn: signIn)
         self.home = home
         address = settings.address
         host = String(settings.address.dropFirst("https://".count))

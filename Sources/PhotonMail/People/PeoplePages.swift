@@ -7,7 +7,8 @@ import Policy
 /// The pages that somebody sees after signing in. All of them show only what belongs to this person, also to the owner of the
 /// server.
 ///
-/// They only read what is in memory, and wait for no mail work and no disk.
+/// They only read what is in memory, and wait for no mail work and no disk. What a person decides goes into the queue of
+/// ``OwnerDecisions``, and the page that follows shows what came of it.
 struct PeoplePages: HTTPHandler {
     /// The most bytes of a message's text on a page.
     static let textLimit = 256 * 1024
@@ -17,6 +18,7 @@ struct PeoplePages: HTTPHandler {
     let home: String
     let people: PeopleAccess
     let submissions: Submissions?
+    let signIn: SignIn
 
     func handle(_ request: HTTPRequest, context: RequestContext) async throws -> HTTPResponse {
         // Asked again, because the configuration may have changed since the session was checked.
@@ -29,11 +31,81 @@ struct PeoplePages: HTTPHandler {
             return overview(for: member)
         }
         let parts = path.dropFirst(home.count + 1).split(separator: "/", omittingEmptySubsequences: false)
-        guard parts.count == 2, parts[0] == "messages" else { return Self.notFound }
-        guard request.method == .get else { return Self.wrongMethod("GET") }
-        guard let item = item(parts[1], of: member) else { return Self.notFound }
-        return message(item)
+        if parts == ["continue"] {
+            guard request.method == .post else { return Self.wrongMethod("POST") }
+            return await askToContinue(try await Self.field("mark", of: request), member, session)
+        }
+        guard parts.count == 2 || (parts.count == 3 && ["approve", "reject"].contains(parts[2])), parts[0] == "messages" else {
+            return Self.notFound
+        }
+        guard request.method == (parts.count == 2 ? .get : .post) else { return Self.wrongMethod(parts.count == 2 ? "GET" : "POST") }
+        let item = item(parts[1], of: member)
+        guard parts.count == 3 else {
+            let answer = people.decisions?.answer(for: String(parts[1]), to: member.person.id)
+            return if let item { message(item, answer) } else if let answer { gone(answer) } else { Self.notFound }
+        }
+        guard let item, let decisions = people.decisions else { return Self.notFound }
+        guard parts[2] == "approve" else {
+            guard decisions.add(.reject(item.id, by: member.person.id)) else { return Self.tooBusy }
+            return .redirect(home + "/messages/\(item.id)")
+        }
+        return await askToApprove(item, try await Self.field("digest", of: request), session)
     }
+
+    // MARK: Decisions
+
+    /// Somebody saw the message with this hash, and is sent to sign in for exactly that.
+    private func askToApprove(_ item: MessageOutbox.Item, _ shown: String?, _ session: Session) async -> HTTPResponse {
+        guard item.status == .waitingForApproval, shown == SHA256.hex(item.digest.words), Self.isShownWhole(item) else {
+            return Self.problem(.conflict, "This message can't be approved, or isn't the one that you saw. Nothing was approved.")
+        }
+        return Self.leave(await FreshSignIn.ask(
+            for: .approve(message: item.id.description, digest: item.digest.words), at: people.now(), with: signIn, in: session,
+            returnTo: home + "/messages/\(item.id)"))
+    }
+
+    private func askToContinue(_ mark: String?, _ member: Member, _ session: Session) async -> HTTPResponse {
+        guard member.person.isOwner, let decisions = people.decisions else { return Self.notFound }
+        guard let mark, case .stopped(_, mark) = decisions.sendingState else {
+            return Self.problem(.conflict, "Sending isn't stopped any more, or was stopped again. Nothing was changed. Please look again.")
+        }
+        return Self.leave(await FreshSignIn.ask(for: .continueSending(mark: mark), at: people.now(), with: signIn, in: session, returnTo: home))
+    }
+
+    /// A page that leads to the provider, instead of a redirect: our own policy lets forms go only to this site, and some browsers
+    /// apply that to the redirect after a form too.
+    private static func leave(_ response: HTTPResponse) -> HTTPResponse {
+        guard response.status == .seeOther, let location = response.headers.firstValueString(for: .location),
+              let cookie = response.headers.firstValueString(for: .setCookie)
+        else { return response }
+        var page = HTMLPage(title: "Sign in again", next: location)
+        page.markup("<p>Your identity provider will ask you to sign in again. <a href=\"")
+        page.address(location)
+        page.markup("\">Go there now</a></p>")
+        var left = page.response()
+        left.headers.append(.setCookie, string: cookie)
+        return left
+    }
+
+    /// Somebody comes back from the provider with a fresh sign-in. Whether it counts is decided later. The page that follows has no code
+    /// of the provider in its address.
+    static func cameBack(_ fresh: FreshSignIn, home: String, _ decisions: OwnerDecisions?) -> HTTPResponse {
+        guard let decisions, decisions.add(.signedIn(fresh)) else { return tooBusy }
+        return switch fresh.action {
+        case .approve(let message, _): .redirect(home + "/messages/" + message)
+        case .continueSending: .redirect(home)
+        }
+    }
+
+    /// The only field of a form of ours. `nil` if there is anything else.
+    private static func field(_ name: String, of request: HTTPRequest) async throws -> String? {
+        let body = try await request.body.collect(upTo: 256)
+        let parts = body.readableView.string(in: body).split(separator: "=", omittingEmptySubsequences: false)
+        guard parts.count == 2, parts[0] == name else { return nil }
+        return parts[1].utf8.allSatisfy { (0x30...0x39).contains($0) || (0x61...0x66).contains($0) } ? String(parts[1]) : nil
+    }
+
+    private static func isShownWhole(_ item: MessageOutbox.Item) -> Bool { item.preview.text.utf8.count <= textLimit }
 
     // MARK: What belongs to a person
 
@@ -47,13 +119,16 @@ struct PeoplePages: HTTPHandler {
     // MARK: Pages
 
     private func overview(for member: Member) -> HTTPResponse {
-        var page = HTMLPage(title: "Your mail")
+        let decisions = member.person.isOwner ? people.decisions : nil
+        let (sending, answer) = (decisions?.sendingState, decisions?.answerForSending(to: member.person.id))
+        var page = HTMLPage(title: "Your mail", refresh: decisions != nil && (sending == nil || answer == .beingChecked))
         page.markup("<p>Signed in as ")
         page.text(member.person.name)
         page.markup(". <form method=\"post\" action=\"")
         page.path(home, "/sign-out")
         page.markup("\"><button>Sign out</button></form></p>")
 
+        if decisions != nil { show(sending, answer, in: &page) }
         page.markup("<h2>Messages that wait</h2>")
         let items = items(of: member)
         if items.isEmpty {
@@ -129,6 +204,25 @@ struct PeoplePages: HTTPHandler {
         return page.response()
     }
 
+    /// Whether anything is sent at all. Only for the owner of the server.
+    private func show(_ sending: OwnerDecisions.SendingState?, _ answer: OwnerDecisions.Answer?, in page: inout HTMLPage) {
+        page.markup("<h2>Sending</h2>")
+        if case .refused(let reason) = answer { warn(reason, in: &page) }
+        switch sending {
+        case nil: page.markup("<p>One moment.</p>")
+        case .works: page.markup("<p>Mail can be sent.</p>")
+        case .unavailable: page.markup("<p class=\"warning\">Nothing can be sent. The output of PhotonMail says why.</p>")
+        case .stopped(let isByLimits, let mark):
+            page.markup("<p class=\"warning\">")
+            page.markup(isByLimits ? "Nothing is sent, because agents went over their limits again and again." : "Nothing is sent. It was stopped.")
+            page.markup(" The audit log shows what agents tried.</p><form method=\"post\" action=\"")
+            page.path(home, "/continue")
+            page.markup("\"><input type=\"hidden\" name=\"mark\" value=\"")
+            page.path(mark)
+            page.markup("\"><button>Sign in to send again</button></form>")
+        }
+    }
+
     private func list(_ names: [String], in page: inout HTMLPage) {
         guard !names.isEmpty else { return page.markup("<p>None.</p>") }
         page.markup("<ul>")
@@ -141,9 +235,10 @@ struct PeoplePages: HTTPHandler {
     }
 
     /// Everything that ``MessagePreview`` has, from the bytes that would be sent.
-    private func message(_ item: MessageOutbox.Item) -> HTTPResponse {
+    private func message(_ item: MessageOutbox.Item, _ answer: OwnerDecisions.Answer?) -> HTTPResponse {
         let preview = item.preview
-        var page = HTMLPage(title: "Message")
+        let isWaiting = item.status == .waitingForApproval
+        var page = HTMLPage(title: "Message", refresh: answer == .beingChecked || !isWaiting)
         page.markup("<p><a href=\"")
         page.path(home)
         page.markup("\">Back</a></p><p>The agent ")
@@ -153,6 +248,8 @@ struct PeoplePages: HTTPHandler {
         page.markup(". ")
         page.markup(Self.words(for: item.status))
         page.markup(".</p>")
+        if isWaiting, case .refused(let reason) = answer { warn(reason, in: &page) }
+        if answer == .beingChecked { page.markup("<p>Your decision is being checked.</p>") }
         for warning in preview.warnings { show(warning, in: &page) }
 
         page.markup("<table>")
@@ -192,7 +289,7 @@ struct PeoplePages: HTTPHandler {
             page.markup(" bytes")
         }
         page.markup("</td></tr></table><h2>Text</h2>")
-        let isWhole = preview.text.utf8.count <= Self.textLimit
+        let isWhole = Self.isShownWhole(item)
         if isWhole { page.lines(preview.text) } else {
             page.markup("<p class=\"warning\">This text is too long to show all of it. This is only its beginning.</p>")
             page.lines(String(decoding: preview.text.utf8.prefix(Self.textLimit), as: UTF8.self))
@@ -200,7 +297,44 @@ struct PeoplePages: HTTPHandler {
         page.markup("<p>End of the message. Its hash is ")
         page.path(SHA256.hex(item.digest.words))
         page.markup(".</p>")
+        // After everything that they agree to.
+        guard people.decisions != nil, answer != .beingChecked, item.status != .sending else { return page.response() }
+        if isWaiting {
+            if isWhole {
+                page.markup("<p>To approve exactly this message, sign in again. It is then sent once, soon.</p><form method=\"post\" action=\"")
+                page.path(home, "/messages/", item.id.description, "/approve")
+                page.markup("\"><input type=\"hidden\" name=\"digest\" value=\"")
+                page.path(SHA256.hex(item.digest.words))
+                page.markup("\"><button>Sign in to approve</button></form>")
+            } else {
+                page.markup("<p class=\"warning\">It can't be approved, because nobody can see all of it here.</p>")
+            }
+        }
+        page.markup("<form method=\"post\" action=\"")
+        page.path(home, "/messages/", item.id.description, "/reject")
+        page.markup("\"><button>Turn down</button></form>")
         return page.response()
+    }
+
+    /// What this person decided about a message that isn't here any more.
+    private func gone(_ answer: OwnerDecisions.Answer) -> HTTPResponse {
+        var page = HTMLPage(title: "Message", refresh: answer == .beingChecked)
+        switch answer {
+        case .beingChecked: page.markup("<p>Your decision is being checked.</p>")
+        case .done: page.markup("<p>You approved this message. It isn't here any more: the list says what became of it.</p>")
+        case .turnedDown: page.markup("<p>You turned this message down.</p>")
+        case .refused(let reason): warn(reason, in: &page)
+        }
+        page.markup("<p><a href=\"")
+        page.path(home)
+        page.markup("\">Back</a></p>")
+        return page.response()
+    }
+
+    private func warn(_ reason: OwnerDecisions.Reason, in page: inout HTMLPage) {
+        page.markup("<p class=\"warning\">")
+        page.markup(Self.words(for: reason))
+        page.markup("</p>")
     }
 
     private func show(_ warning: MessagePreview.Warning, in page: inout HTMLPage) {
@@ -248,7 +382,22 @@ struct PeoplePages: HTTPHandler {
         }
     }
 
+    static func words(for reason: OwnerDecisions.Reason) -> StaticString {
+        switch reason {
+        case .notWaiting: "Nothing was approved. This message doesn't wait for you any more."
+        case .tooOld:
+            "Nothing was approved. Your identity provider didn't ask you to sign in again, or its clock is behind PhotonMail's."
+        case .used: "Nothing was approved. This sign-in was used before. Please try again."
+        case .noFile: "Nothing was approved, because PhotonMail couldn't write down that you signed in. Its output says why."
+        case .noRecord: "Nothing was approved, because the audit log can't be written. The output of PhotonMail says why."
+        case .notStopped: "Nothing was changed. Sending wasn't stopped any more, or was stopped again."
+        case .ledger: "Sending is still stopped, because the count of recipients can't be read or written."
+        }
+    }
+
     // MARK: Other answers
+
+    static var tooBusy: HTTPResponse { problem(.serviceUnavailable, "PhotonMail is busy. Nothing was decided. Please try again in a moment.") }
 
     static func problem(_ status: HTTPStatus, _ text: StaticString) -> HTTPResponse {
         var page = HTMLPage(title: "PhotonMail")
