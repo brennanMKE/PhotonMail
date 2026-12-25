@@ -44,10 +44,11 @@ extension ReadingServer {
     }
 
     /// Moves the clock, a second at a time, until `isEnough`. Returns the seconds. On a busy machine there can be
-    /// more than needed, never fewer.
+    /// more than needed, never fewer. The clock stands still while `isBusy`.
     @discardableResult
-    fileprivate func pass(atMost limit: Int, until isEnough: () -> Bool) async -> Int {
+    fileprivate func pass(atMost limit: Int, pausingWhile isBusy: () -> Bool = { false }, until isEnough: () -> Bool) async -> Int {
         for second in 0..<limit {
+            while isBusy(), !isEnough() { await Task.yield() }
             for _ in 0..<20 {
                 if isEnough() { return second }
                 for _ in 0..<50 { await Task.yield() }
@@ -259,11 +260,11 @@ private func detail(_ outcome: Response) throws -> String { try #require(try out
             for _ in 0..<4 { ids.append(try await mail.submit().id) }
             try await mail.wait(for: "not_sent", of: ids[0])
             var seconds: [Int] = []
-            for count in 2...3 { seconds.append(await mail.pass(atMost: 400) { world.server.logins.count >= count }) }
+            for count in 2...3 { seconds.append(await mail.pass(atMost: 400, pausingWhile: { world.server.isBusy }) { world.server.logins.count >= count }) }
             for (second, wait) in zip(seconds, [60, 120]) { #expect(second >= wait - 1, "\(seconds)") }
             // It works again, so nothing is held back any more.
             world.server.set(nil)
-            await mail.pass(atMost: 400) { world.server.sent.count == 1 }
+            await mail.pass(atMost: 400, pausingWhile: { world.server.isBusy }) { world.server.sent.count == 1 }
             try await mail.wait(for: "sent", of: ids[3])
             let (last, _) = try await mail.submit()
             try await mail.wait(for: "sent", of: last)
