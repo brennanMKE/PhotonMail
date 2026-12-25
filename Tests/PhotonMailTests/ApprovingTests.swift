@@ -338,6 +338,30 @@ extension PeopleWorld {
         }
     }
 
+    /// "Turned down" would be a promise that nobody can keep.
+    @Test func aMessageOnItsWayIsNotSimplyTurnedDown() async throws {
+        try await PeopleWorld.run { (world: PeopleWorld) async throws in
+            let id = try await world.submit()
+            let ann = try await world.browser(of: PeopleWorld.ann)
+            let message = try await ann.onlyMessage()
+            // The server has all of it, and hasn't answered yet.
+            world.smtp.set(.holdsAnswer)
+            _ = try await ann.get(try world.provider.signIn(PeopleWorld.ann, at: try await ann.ask(message)))
+            await world.smtp.waitUntilHolding()
+            _ = try await ann.settled(message)
+            for _ in 0..<5 {
+                #expect(try await ann.post(message + "/reject").location == message)
+                let page = try await ann.settled(message)
+                #expect(page.text.contains("on its way already") && !page.text.contains("You turned this message down"), "\(page.text)")
+            }
+            world.smtp.release()
+            try await world.waitForState(id, "sent")
+            #expect(try await ann.settled(message).text.contains("on its way already"))
+            #expect(try await ann.get(firstPage).text.contains("Sent"))
+            #expect(try world.auditLines().filter { $0["action"] as? String == "reject" }.count == 1)
+        }
+    }
+
     // MARK: The file of used sign-ins
 
     /// Nothing is approved that can't be written down first.

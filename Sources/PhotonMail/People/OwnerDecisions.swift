@@ -30,6 +30,8 @@ final class OwnerDecisions: Sendable {
         case beingChecked
         case done
         case turnedDown
+        /// They turned it down while it was on its way. Whether it went out isn't known here.
+        case beingSent
         /// Nothing was approved. It has the reason.
         case refused(Reason)
     }
@@ -230,8 +232,10 @@ final class OwnerDecisions: Sendable {
         guard let member = directory.member(person), let item = outbox.items().first(where: { $0.id == id }),
               member.accounts.contains(item.submitter.account)
         else { return .refused(.notWaiting) }
-        do throws(OutboxRefusal) { _ = try await outbox.reject(id, by: member.auditPerson) } catch { return .refused(.notWaiting) }
-        return .turnedDown
+        do throws(OutboxRefusal) {
+            let withdrawal = try await outbox.reject(id, by: member.auditPerson)
+            return withdrawal == .removed ? .turnedDown : .beingSent
+        } catch { return .refused(.notWaiting) }
     }
 
     private func readState() async {

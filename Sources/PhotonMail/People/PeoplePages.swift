@@ -46,6 +46,10 @@ struct PeoplePages: HTTPHandler {
         }
         guard let item, let decisions = people.decisions else { return Self.notFound }
         guard parts[2] == "approve" else {
+            // It can be held back once, and that was tried.
+            guard item.status != .sending || decisions.answer(for: item.id.description, to: member.person.id) != .beingSent else {
+                return .redirect(home + "/messages/\(item.id)")
+            }
             guard decisions.add(.reject(item.id, by: member.person.id)) else { return Self.tooBusy }
             return .redirect(home + "/messages/\(item.id)")
         }
@@ -252,6 +256,7 @@ struct PeoplePages: HTTPHandler {
         page.markup(".</p>")
         if isWaiting, case .refused(let reason) = answer { warn(reason, in: &page) }
         if answer == .beingChecked { page.markup("<p>Your decision is being checked.</p>") }
+        if answer == .beingSent { page.markup(Self.wasOnItsWay) }
         for warning in preview.warnings { show(warning, in: &page) }
 
         page.markup("<table>")
@@ -325,6 +330,7 @@ struct PeoplePages: HTTPHandler {
         case .beingChecked: page.markup("<p>Your decision is being checked.</p>")
         case .done: page.markup("<p>You approved this message. It isn't here any more: the list says what became of it.</p>")
         case .turnedDown: page.markup("<p>You turned this message down.</p>")
+        case .beingSent: page.markup(Self.wasOnItsWay)
         case .refused(let reason): warn(reason, in: &page)
         }
         page.markup("<p><a href=\"")
@@ -396,6 +402,8 @@ struct PeoplePages: HTTPHandler {
         case .ledger: "Sending is still stopped, because the count of recipients can't be read or written."
         }
     }
+    static let wasOnItsWay: StaticString =
+        "<p class=\"warning\">This message was on its way already when you turned it down, so it may have been sent. The list says what became of it.</p>"
 
     // MARK: Other answers
 
