@@ -125,6 +125,18 @@ package struct PersonID: Sendable, Hashable {
     package let subject: String
 
     package init(issuer: String, subject: String) { (self.issuer, self.subject) = (issuer, subject) }
+
+    /// Compares bytes. `==` of two texts takes some that differ as equal, such as `K` and the sign for kelvin.
+    package static func == (one: PersonID, other: PersonID) -> Bool {
+        one.issuer.utf8.elementsEqual(other.issuer.utf8) && one.subject.utf8.elementsEqual(other.subject.utf8)
+    }
+
+    package func hash(into hasher: inout Hasher) {
+        for text in [issuer, subject] {
+            hasher.combine(text.utf8.count)
+            for byte in text.utf8 { hasher.combine(byte) }
+        }
+    }
 }
 
 /// Something wrong with the file, or worth a look.

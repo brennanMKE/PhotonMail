@@ -133,6 +133,18 @@ private let address = "https://mail.example.com:8443"
         #expect(check.problems.contains { $0.severity == .warning && $0.path == "people.Bo.subject" && $0.message.contains("email address") })
     }
 
+    /// Swift takes these two texts as equal.
+    @Test func peopleAreComparedByteForByte() {
+        let (plain, kelvin) = ("K", "\u{212A}")
+        #expect(plain == kelvin)
+        let ids = [
+            PersonID(issuer: "https://id.example.com", subject: plain), PersonID(issuer: "https://id.example.com", subject: kelvin),
+            PersonID(issuer: "https://id.example.com/" + kelvin, subject: plain), PersonID(issuer: "https://id.example.com/K", subject: plain),
+        ]
+        #expect(Set(ids).count == 4 && ids[0] != ids[1] && ids[2] != ids[3])
+        #expect(ids[0] == PersonID(issuer: "https://id.example.com", subject: "K"))
+    }
+
     @Test func theReportExplainsPeopleAndProviders() throws {
         let text = CheckReport(checkPeople(), clientSecrets: .states([.missing])).text
         for part in [

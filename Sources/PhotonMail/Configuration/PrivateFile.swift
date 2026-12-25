@@ -115,13 +115,16 @@ package struct PrivateFile: Sendable {
         return try read(in: folder, owner: try owner(of: folder))
     }
 
+    /// 2 seconds. A change takes milliseconds, and `serve` and the commands change files in the same folder.
+    static let patience = 40
+
     /// Replaces the file. Returns `false` if there was nothing to change.
     ///
     /// - Parameters:
     ///   - owner: what ``owner()`` said before, or `nil` if nobody asked.
-    ///   - patience: how often to try again if another program is changing a file in the folder, every 50 ms.
+    ///   - patience: see ``patience``. How often to try again if another program is changing a file in the folder, every 50 ms.
     ///   - edit: gets what is in the file, or `nil` if there is none. Returns what belongs there, or `nil` to leave it.
-    func change(owner: uid_t? = nil, patience: Int = 0, _ edit: ([UInt8]?) throws(Problem) -> [UInt8]?) throws(Problem) -> Bool {
+    func change(owner: uid_t? = nil, patience: Int = Self.patience, _ edit: ([UInt8]?) throws(Problem) -> [UInt8]?) throws(Problem) -> Bool {
         var folder = try openFolder()
         let found = try self.owner(of: folder)
         guard owner == nil || owner == found else { throw .folderChanged }

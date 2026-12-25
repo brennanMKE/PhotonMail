@@ -85,7 +85,7 @@ package struct SignInFile: Sendable {
     package func prepare() async throws(Problem) -> Secrets {
         try await waiting { file throws(PrivateFile.Problem) in
             var secrets = Secrets(cookieKey: [], clients: [])
-            _ = try file.change(patience: 40) { bytes throws(PrivateFile.Problem) in
+            _ = try file.change() { bytes throws(PrivateFile.Problem) in
                 secrets = try bytes.map(Self.secrets) ?? Self.empty()
                 return bytes == nil ? Self.text(secrets) : nil
             }
@@ -119,7 +119,7 @@ package struct SignInFile: Sendable {
     /// the old one.
     func replaceKey() async throws(Problem) {
         try await waiting { file throws(PrivateFile.Problem) in
-            _ = try file.change(patience: 40) { bytes throws(PrivateFile.Problem) in
+            _ = try file.change() { bytes throws(PrivateFile.Problem) in
                 guard let bytes else { return nil }
                 return Self.text(Secrets(cookieKey: Self.newKey(), clients: try Self.secrets(bytes).clients))
             }

@@ -1,5 +1,6 @@
 import AuditLog
 import Foundation
+import HTTPCore
 import MailTransport
 import Synchronization
 import Testing
@@ -323,6 +324,22 @@ private func statesProblem(_ file: PasswordFile, _ accounts: [MailConfiguration.
         try #require(flock(folder, LOCK_EX | LOCK_NB) == 0)
         #expect(problem { () throws(PasswordFile.Problem) in try place.file.store("hunter2", for: account, owner: geteuid()) } == .inUse)
         #expect(try place.names() == [])
+    }
+
+    /// Such as `serve`, which writes down a sign-in in the same folder.
+    @Test func aCommandWaitsForAShortChange() async throws {
+        let place = try Place()
+        let account = try Place.accounts()[0]
+        let folder = open(place.data, O_RDONLY)
+        defer { close(folder) }
+        try #require(flock(folder, LOCK_EX | LOCK_NB) == 0)
+        async let other: Void = {
+            try? await Task.sleep(for: .milliseconds(150))
+            flock(folder, LOCK_UN)
+        }()
+        try await blocking { [file = place.file] in try file.store("hunter2", for: account, owner: geteuid()) }
+        await other
+        #expect(try place.names() == ["passwords"])
     }
 
     @Test func aPasswordIsNeverShown() throws {

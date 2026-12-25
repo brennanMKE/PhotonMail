@@ -49,7 +49,7 @@ struct UsedSignIns: Sendable {
         let result: Result<Problem?, PrivateFile.Problem> = await blocking { [file] in
             var problem: Problem?
             do throws(PrivateFile.Problem) {
-                _ = try file.change(patience: 40) { bytes throws(PrivateFile.Problem) in
+                _ = try file.change() { bytes throws(PrivateFile.Problem) in
                     var entries = try bytes.map(Self.entries) ?? []
                     guard !entries.contains(where: { $0.id == id || ($0.person == person && $0.signedInAt >= signedInAt) }) else {
                         problem = .used
