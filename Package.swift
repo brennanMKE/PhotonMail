@@ -42,7 +42,8 @@ let package = Package(
     ],
     dependencies: [
         // HTTP/1.1 only.
-        .package(url: "https://github.com/brennanMKE/PhotonHTTP.git", exact: "0.1.1", traits: [
+        // A revision, only on this branch: `OpenIDConnect` is in no release yet. Don't merge this before it is (#0054).
+        .package(url: "https://github.com/brennanMKE/PhotonHTTP.git", revision: "06128945848a7cadb7db66444de94e062ece1021", traits: [
             .trait(name: "OpenSSL", condition: .when(traits: ["OpenSSL"])),
         ]),
     ],
