@@ -12,7 +12,8 @@ extension AuditRecord {
     ///      "folder":"INBOX","uidValidity":7,"uid":42,"result":"refused","reason":"tooOld"}
     ///
     /// A move adds `destination`. The actions about a message to send, from `submit` to `send`, add
-    /// `recipients` and `recipientCount`, and `digest` if there is one. If a refused one has more recipients
+    /// `recipients` and `recipientCount`, and `digest` if there is one. What a person did ends with `person`, `issuer`
+    /// and `subject`. If a refused one has more recipients
     /// than fit, the first ones are listed and the count is still right. Any other that long is an error,
     /// because its record would hide where mail went.
     func line() throws(AuditLogError) -> [UInt8] {
@@ -20,9 +21,9 @@ extension AuditRecord {
         line.raw("{\"time\":\"")
         line.time(time)
         line.raw("\",\"agent\":")
-        line.string(agent.text)
+        if let agent { line.string(agent.text) } else { line.raw("null") }
         line.raw(",\"account\":")
-        line.string(account.text)
+        if let account { line.string(account.text) } else { line.raw("null") }
         line.raw(",\"action\":")
         line.string(action.name)
 
@@ -56,10 +57,19 @@ extension AuditRecord {
             line.raw(",\"destination\":")
             line.string(destination.text)
         }
+        var end = LineWriter()
+        if let person {
+            end.raw(",\"person\":")
+            if let name = person.name { end.string(name) } else { end.raw("null") }
+            end.raw(",\"issuer\":")
+            end.string(person.issuer)
+            end.raw(",\"subject\":")
+            end.string(person.subject)
+        }
         if let recipients = action.recipients {
             line.raw(",\"recipients\":[")
             // Room for the end of the line.
-            let limit = Self.lineLimit - 160
+            let limit = Self.lineLimit - 160 - end.bytes.count
             for (index, recipient) in recipients.enumerated() {
                 let length = line.bytes.count
                 if index > 0 { line.raw(",") }
@@ -73,6 +83,7 @@ extension AuditRecord {
             line.raw("],\"recipientCount\":\(recipients.count)")
             if let digest { line.raw(",\"digest\":\"\(SHA256.hex(digest))\"") }
         }
+        line.bytes += end.bytes
         line.raw("}\n")
         return line.bytes
     }

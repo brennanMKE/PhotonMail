@@ -415,6 +415,44 @@ import Testing
         }
     }
 
+    /// Their person may not use PhotonMail any more.
+    @Test func allMessagesOfAnAccountCanBeDroppedAtOnce() async throws {
+        let person = try AuditRecord.Person(name: "Ann", issuer: "https://id.example.com", subject: "ann-1")
+        try await world.run { outbox, ledger in
+            let (waiting, ready, sending) = (Reports(), Reports(), Reports())
+            _ = try await outbox.submit(makeSubmission(1, report: waiting.add))
+            let second = try await outbox.submit(makeSubmission(2, report: ready.add)).id
+            let third = try await outbox.submit(makeSubmission(3, report: sending.add)).id
+            for id in [second, third] { try await outbox.approveAsOwner(id) }
+            #expect(outbox.removeAll(in: [try .init("other")]).isEmpty && outbox.items().count == 3)
+
+            let sender = world.sender()
+            sender.beforeDot = {
+                let dropped = outbox.removeAll(in: [try! .init("work")])
+                #expect(dropped.count == 3)
+                await outbox.record(dropped, of: person)
+            }
+            #expect(try await outbox.send(third, through: sender).heldBack == .cancelled)
+            #expect(world.wire.sent.isEmpty && outbox.items().isEmpty)
+            #expect(waiting.list == [.ended(.rejected)] && ready.list == [.ready(second), .ended(.rejected)])
+            #expect(sending.list == [.ready(third), .ended(.rejected)])
+            let records = world.recorder.records.filter { $0.action.shortName == "drop" }
+            #expect(records.count == 3 && records.allSatisfy { $0.person == person && $0.digest != nil })
+        }
+    }
+
+    /// The token is revoked and the account is cleared while a message is being taken in. It doesn't stay behind.
+    @Test func aMessageThatComesTooLateDoesNotStay() async throws {
+        try await world.run { outbox, _ in
+            world.recorder.meanwhile { [authorities = world.authorities] _ in
+                authorities["support"] = nil
+                #expect(outbox.removeAll(in: [try! .init("work")]).isEmpty)
+            }
+            await #expect(throws: OutboxRefusal.notAuthorized) { _ = try await outbox.submit(makeSubmission()) }
+            #expect(outbox.items().isEmpty)
+        }
+    }
+
     // MARK: What the submitter hears
 
     @Test func eachMessageHasOneEnding() async throws {

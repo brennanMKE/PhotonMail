@@ -37,7 +37,10 @@ package enum QuotedText {
         }
     }
 
-    private static func mustEscape(_ scalar: Unicode.Scalar, canCombine: Bool) -> Bool {
+    /// Whether `scalar` can't be seen, or changes how the text around it is shown.
+    ///
+    /// - Parameter canCombine: whether a mark may change the character before it.
+    package static func mustEscape(_ scalar: Unicode.Scalar, canCombine: Bool) -> Bool {
         if scalar.isASCII { return scalar.value < 0x20 || scalar.value == 0x7F }
         // The empty Braille pattern is blank. U+FFFD stands for bytes that aren't UTF-8.
         if scalar == "\u{2800}" || scalar == "\u{FFFD}" { return true }

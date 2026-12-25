@@ -3,7 +3,7 @@ package import MailCore
 /// What an agent asked for and what was decided or what came of it.
 ///
 /// There is no field for free text, so message text, subjects, passwords and tokens have no place
-/// here. The only text is the names of the agent, the account and the folder, each with its own type
+/// here. The only text is the names of the agent, the account, the folder and the person, each with its own type
 /// and a limit, and the addresses of a message to send.
 package struct AuditRecord: Sendable, Hashable {
     /// The name of an agent, from the config. Never its token.
@@ -23,6 +23,23 @@ package struct AuditRecord: Sendable, Hashable {
 
         package init(_ text: String) throws(AuditLogError) {
             self.text = try checked(text, limit: Self.limit)
+        }
+    }
+
+    /// Somebody who signed in with a browser.
+    package struct Person: Sendable, Hashable {
+        /// Of the issuer, the subject and the name, each.
+        package static let limit = 512
+        /// From the config. `nil` for somebody who isn't in it.
+        let name: String?
+        /// The identity provider, and its ID for the person.
+        let issuer: String
+        let subject: String
+
+        package init(name: String?, issuer: String, subject: String) throws(AuditLogError) {
+            self.name = try name.map { name throws(AuditLogError) in try checked(name, limit: Self.limit) }
+            self.issuer = try checked(issuer, limit: Self.limit)
+            self.subject = try checked(subject, limit: Self.limit)
         }
     }
 
@@ -59,13 +76,17 @@ package struct AuditRecord: Sendable, Hashable {
         case cancel(to: [EmailAddress])
         /// A message waited too long.
         case expire(to: [EmailAddress])
+        /// A message went because its person was taken out of the config.
+        case drop(to: [EmailAddress])
+        /// Somebody signed in with a browser, or tried to. It has a person, but no agent and no account.
+        case signIn
 
         /// `nil` for an action that isn't about a message to send.
         var recipients: [EmailAddress]? {
             switch self {
             case .send(let people), .submit(let people), .approve(let people), .reject(let people), .cancel(let people),
-                 .expire(let people): people
-            case .folders, .search, .headers, .read, .attachments, .label, .move, .trash, .draft, .watch, .notify: nil
+                 .expire(let people), .drop(let people): people
+            case .folders, .search, .headers, .read, .attachments, .label, .move, .trash, .draft, .watch, .notify, .signIn: nil
             }
         }
 
@@ -88,6 +109,8 @@ package struct AuditRecord: Sendable, Hashable {
             case .reject: "reject"
             case .cancel: "cancel"
             case .expire: "expire"
+            case .drop: "drop"
+            case .signIn: "signIn"
             }
         }
     }
@@ -152,6 +175,8 @@ package struct AuditRecord: Sendable, Hashable {
         case tooLarge
         /// Too odd to take apart safely.
         case unreadable
+        /// The config doesn't have the person who signed in, or shuts them out.
+        case unknownPerson
 
         /// A number or a grant follows after a colon.
         var code: String {
@@ -186,24 +211,28 @@ package struct AuditRecord: Sendable, Hashable {
             case .mailServerRefused: "mailServerRefused"
             case .tooLarge: "tooLarge"
             case .unreadable: "unreadable"
+            case .unknownPerson: "unknownPerson"
             }
         }
     }
 
     /// Seconds since 1970.
     package let time: Int64
-    package let agent: AgentName
-    package let account: AccountName
+    /// `nil` if only a person did it.
+    package let agent: AgentName?
+    package let account: AccountName?
     package let action: Action
     package let subject: Subject
     package let result: Result
     /// SHA-256 of a message to send with its envelope, as the ledger has it. It connects the records of one
     /// message. `nil` for other actions, and before the message was written.
     package let digest: SIMD8<UInt32>?
+    /// Who did it or whom it is about, for what people do with a browser.
+    package let person: Person?
 
     package init(
-        time: Int64, agent: AgentName, account: AccountName, action: Action, subject: Subject, result: Result,
-        digest: SIMD8<UInt32>? = nil
+        time: Int64, agent: AgentName?, account: AccountName?, action: Action, subject: Subject, result: Result,
+        digest: SIMD8<UInt32>? = nil, person: Person? = nil
     ) {
         self.time = time
         self.agent = agent
@@ -212,6 +241,7 @@ package struct AuditRecord: Sendable, Hashable {
         self.subject = subject
         self.result = result
         self.digest = digest
+        self.person = person
     }
 
     /// Whether the record must be on the disk itself before the action goes on, so that it also

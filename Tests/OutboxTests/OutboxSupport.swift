@@ -56,6 +56,7 @@ extension AuditRecord.Action {
         case .reject: "reject"
         case .cancel: "cancel"
         case .expire: "expire"
+        case .drop: "drop"
         case .send: "send"
         default: "other"
         }
@@ -63,7 +64,8 @@ extension AuditRecord.Action {
 
     var people: [EmailAddress] {
         switch self {
-        case .submit(let people), .approve(let people), .reject(let people), .cancel(let people), .expire(let people), .send(let people): people
+        case .submit(let people), .approve(let people), .reject(let people), .cancel(let people), .expire(let people), .drop(let people),
+             .send(let people): people
         default: []
         }
     }

@@ -40,6 +40,20 @@ import Testing
         }
     }
 
+    /// Only what people did has these fields, so all other lines are as they were.
+    @Test func whatAPersonDidSaysWho() throws {
+        let known = try AuditRecord.Person(name: "Ann", issuer: "https://id.example.com", subject: "a\"\u{202E}")
+        let signIn = AuditRecord(time: 0, agent: nil, account: nil, action: .signIn, subject: .account, result: .allowed, person: known)
+        #expect(try text(signIn) == #"{"time":"1970-01-01T00:00:00Z","agent":null,"account":null,"action":"signIn","folder":null,"uidValidity":null,"uid":null,"#
+            + #""result":"allowed","reason":null,"person":"Ann","issuer":"https://id.example.com","subject":"a\"\u202e"}"# + "\n")
+        let stranger = AuditRecord(
+            time: 0, agent: nil, account: nil, action: .signIn, subject: .account, result: .refused(.unknownPerson),
+            person: try .init(name: nil, issuer: "https://id.example.com", subject: "eve"))
+        #expect(try text(stranger).hasSuffix(#""reason":"unknownPerson","person":null,"issuer":"https://id.example.com","subject":"eve"}"# + "\n"))
+        let long = String(repeating: "x", count: 513)
+        #expect(failure { () throws(AuditLogError) in _ = try AuditRecord.Person(name: long, issuer: "", subject: "") } == .tooLong(limit: 512))
+    }
+
     @Test func aMoveSaysWhereTo() throws {
         let line = try text(try makeRecord(action: .move(to: try .init("a\"\u{202E}")), result: .done))
         #expect(line.hasSuffix(#""action":"move","folder":"INBOX","uidValidity":7,"uid":42,"result":"done","reason":null,"destination":"a\"\u202e"}"# + "\n"))

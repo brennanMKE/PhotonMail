@@ -1,7 +1,7 @@
 package import AuditLog
 import HTTPCore
 import MailCore
-import Policy
+package import Policy
 import Synchronization
 
 /// Holds messages until they may be sent, and sends each at most once.
@@ -58,6 +58,11 @@ package final class MessageOutbox: Sendable {
         package let submitter: Submitter
     }
 
+    /// A message that ``removeAll(in:)`` took out.
+    package struct Dropped: Sendable {
+        fileprivate let entry: Entry
+    }
+
     package enum Withdrawal: Sendable, Equatable {
         case removed
         /// It is on its way. It is held back if it isn't out yet; the result of sending tells.
@@ -73,7 +78,7 @@ package final class MessageOutbox: Sendable {
         package let isRecorded: Bool
     }
 
-    private struct Entry: Sendable {
+    fileprivate struct Entry: Sendable {
         let submitter: Submitter
         let subject: AuditRecord.Subject
         let operation: SubmittedOperation
@@ -193,6 +198,8 @@ package final class MessageOutbox: Sendable {
             return true
         }
         guard isNew else { throw .alreadyWaiting }
+        // The agent may have lost its token since the check above, and then ``removeAll(in:)`` may have come too early.
+        guard authorize(submission.submitter) != nil else { throw .notAuthorized }
         if entry.status == .ready { entry.report(.ready(id)) }
         return entry.status
     }
@@ -290,6 +297,31 @@ package final class MessageOutbox: Sendable {
         // Sending it reports the end otherwise.
         if !isBeingSent { entry.report(.ended(ending)) }
         return isBeingSent ? .beingSent : .removed
+    }
+
+    /// Drops every message of these accounts at once, because their person may not use PhotonMail any more. Doesn't wait.
+    /// Revoke the tokens first, so that none comes after it. One that is being sent is held back if it isn't out yet.
+    ///
+    /// Give the result to ``record(_:of:)``.
+    package func removeAll(in accounts: Set<Policy.AccountName>) -> [Dropped] {
+        let dropped = state.withLock { state in
+            let found = state.entries.filter { accounts.contains($0.value.submitter.account) }
+            for (id, entry) in found {
+                if entry.status == .sending { state.entries[id]?.withdrawal = entry.withdrawal ?? .rejected } else { state.remove(id) }
+            }
+            return found.values.map { Dropped(entry: $0) }
+        }
+        for dropped in dropped where dropped.entry.status != .sending { dropped.entry.report(.ended(.rejected)) }
+        return dropped
+    }
+
+    /// Writes down what ``removeAll(in:)`` did. It holds without that.
+    package func record(_ dropped: [Dropped], of person: AuditRecord.Person) async {
+        for entry in dropped.map(\.entry) {
+            try? await record(
+                .drop(to: entry.message.recipients), entry.status == .sending ? .allowed : .done, entry.submitter, entry.subject,
+                entry.message.digest, person)
+        }
     }
 
     /// Drops the messages that waited too long, and returns them so that their agents can be told. Nothing
@@ -461,12 +493,12 @@ package final class MessageOutbox: Sendable {
 
     private func record(
         _ action: AuditRecord.Action, _ result: AuditRecord.Result, _ submitter: Submitter, _ subject: AuditRecord.Subject,
-        _ digest: MessageDigest?
+        _ digest: MessageDigest?, _ person: AuditRecord.Person? = nil
     ) async throws(OutboxRefusal) {
         do throws(AuditLogError) {
             try await write(AuditRecord(
                 time: clock.read().wall, agent: submitter.agent, account: .init(submitter.account.description), action: action,
-                subject: subject, result: result, digest: digest?.words))
+                subject: subject, result: result, digest: digest?.words, person: person))
         } catch { throw .notRecorded(error) }
     }
 
