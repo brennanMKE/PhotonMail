@@ -406,8 +406,13 @@ import Testing
             let third = try await outbox.submitAndApprove(makeSubmission(3))
             let sender = world.sender()
             sender.beforeDot = {
-                let answer = try? await outbox.cancel(third, by: support)
-                #expect(answer == .beingSent)
+                let before = world.recorder.records.count
+                for _ in 0..<3 {
+                    let answer = try? await outbox.cancel(third, by: support)
+                    #expect(answer == .beingSent)
+                }
+                // Written down once.
+                #expect(world.recorder.records.count == before + 1)
             }
             let report = try await outbox.send(third, through: sender)
             #expect(report.heldBack == .cancelled)

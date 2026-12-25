@@ -13,7 +13,10 @@ import Synchronization
 /// `scripts/check_rules.py` makes sure that there is one of each.
 final class OwnerDecisions: Sendable {
     /// How many decisions may wait.
-    static let limit = 32
+    static let limit = 256
+    /// How many of one person may wait, of those that turn down a message and of the others, each. So nobody can fill the queue, and somebody
+    /// with a copied session can't keep the person from approving.
+    static let share = 3
     /// How many answers are kept for the pages.
     static let answerLimit = 200
     /// How old the state of the ledger may be when a page shows it, in seconds.
@@ -48,7 +51,16 @@ final class OwnerDecisions: Sendable {
         case unavailable
     }
 
+    /// One decision that waits or is being carried out.
+    private struct Pending: Hashable {
+        let key: String
+        let person: PersonID
+    }
+
     private struct State {
+        /// With whether it turns a message down.
+        var pending: [Pending: Bool] = [:]
+        var isReading = false
         /// Each is only for the person who decided.
         var answers: [String: (answer: Answer, person: PersonID)] = [:]
         /// The keys of `answers`, the oldest first.
@@ -82,17 +94,35 @@ final class OwnerDecisions: Sendable {
 
     // MARK: Called by the pages. Nothing waits.
 
-    /// Returns `false` if too much is waiting. Then nothing is approved.
+    /// Returns `false` if too much is waiting, or a decision on the same message. Then nothing is approved.
     func add(_ decision: Decision) -> Bool {
-        let about: (key: String, person: PersonID)? = switch decision {
-        case .signedIn(let fresh): (Self.key(of: fresh.action), fresh.person)
-        case .reject(let id, let person): (id.description, person)
-        case .readState: nil
+        let pending: Pending, isRejection: Bool
+        switch decision {
+        case .signedIn(let fresh): (pending, isRejection) = (Pending(key: Self.key(of: fresh.action), person: fresh.person), false)
+        case .reject(let id, let person): (pending, isRejection) = (Pending(key: id.description, person: person), true)
+        case .readState:
+            guard state.withLock({ state in
+                defer { state.isReading = true }
+                return !state.isReading
+            }) else { return true }
+            guard decisions.trySend(decision) else {
+                state.withLock { $0.isReading = false }
+                return false
+            }
+            return true
         }
+        let hasRoom = state.withLock { state in
+            guard state.pending[pending] == nil,
+                  state.pending.count(where: { $0.key.person == pending.person && $0.value == isRejection }) < Self.share else { return false }
+            state.pending[pending] = isRejection
+            return true
+        }
+        guard hasRoom else { return false }
         // Before the task can answer.
-        if let about { note(.beingChecked, for: about.key, about.person) }
+        note(.beingChecked, for: pending.key, pending.person)
         guard decisions.trySend(decision) else {
-            if let about { forget(about.key) }
+            forget(pending.key)
+            state.withLock { $0.pending[pending] = nil }
             return false
         }
         return true
@@ -109,7 +139,7 @@ final class OwnerDecisions: Sendable {
     var sendingState: SendingState? {
         let time = now()
         let known = state.withLock { state in state.sending.flatMap { abs(time - $0.readAt) <= Self.stateAge ? $0.state : nil } }
-        if known == nil { _ = decisions.trySend(.readState) }
+        if known == nil { _ = add(.readState) }
         return known
     }
 
@@ -125,6 +155,12 @@ final class OwnerDecisions: Sendable {
             if state.answers.updateValue((answer, person), forKey: key) == nil { state.order.append(key) }
             if state.order.count > Self.answerLimit { state.answers[state.order.removeFirst()] = nil }
         }
+    }
+
+    /// The task is done with a decision.
+    private func settle(_ answer: Answer, for key: String, _ person: PersonID) {
+        note(answer, for: key, person)
+        state.withLock { $0.pending[Pending(key: key, person: person)] = nil }
     }
 
     private func forget(_ key: String) {
@@ -146,8 +182,8 @@ final class OwnerDecisions: Sendable {
                 case .approve(let message, let digest): answer = await approve(message, MessageDigest(digest), fresh)
                 case .continueSending(let mark): answer = await continueSending(mark, fresh)
                 }
-                note(answer, for: Self.key(of: fresh.action), fresh.person)
-            case .reject(let id, let person): note(await reject(id, by: person), for: id.description, person)
+                settle(answer, for: Self.key(of: fresh.action), fresh.person)
+            case .reject(let id, let person): settle(await reject(id, by: person), for: id.description, person)
             case .readState: await readState()
             }
         }
@@ -245,7 +281,7 @@ final class OwnerDecisions: Sendable {
             found = stop.map { .stopped(byLimits: $0 == .limits, mark: state.withLock { $0.mark }) } ?? .works
         } catch { found = .unavailable }
         let time = now()
-        state.withLock { $0.sending = (found, time) }
+        state.withLock { ($0.sending, $0.isReading) = ((found, time), false) }
     }
 
     @discardableResult

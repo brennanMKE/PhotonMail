@@ -292,6 +292,8 @@ package final class MessageOutbox: Sendable {
         }
         guard let entry = found else { throw .notFound }
         let isBeingSent = entry.status == .sending
+        // Once is enough. Otherwise somebody could fill the log while a message is on its way.
+        guard entry.withdrawal == nil else { return .beingSent }
         // It holds already, so a failed record changes nothing.
         try? await record(
             action(entry.message.recipients), isBeingSent ? .allowed : .done, entry.submitter, entry.subject, entry.message.digest, person)

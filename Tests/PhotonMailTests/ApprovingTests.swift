@@ -2,7 +2,7 @@ import Foundation
 import HTTPCore
 import MailCore
 import OpenIDConnect
-import Outbox
+@testable import Outbox
 import Testing
 @testable import PhotonMail
 
@@ -453,6 +453,31 @@ extension PeopleWorld {
         #expect((CallbackGate.perMinute - 5...CallbackGate.perMinute).contains(passed))
         let own = (0..<100).filter { gate.check("code=ann-\($0)", hasAttempt: true, person: ann, address: "192.0.2.1", at: 0) == .pass }.count
         #expect((CallbackGate.perPerson - 2...CallbackGate.perPerson).contains(own))
+    }
+
+    // MARK: One person and the others
+
+    /// Without its task, so that everything waits.
+    @Test func nobodyFillsTheQueue() async throws {
+        try await PeopleWorld.run { (world: PeopleWorld) async throws in
+            let background = try #require(world.mail.background), people = try #require(background.people)
+            let decisions = OwnerDecisions(
+                directory: people.directory, outbox: try #require(people.outbox), ledger: try #require(background.ledger), log: background.log,
+                used: UsedSignIns(dataFolder: world.folder), now: people.now, report: { _ in })
+            let ann = PersonID(issuer: "https://id.example.com", subject: "ann-1"), bo = PersonID(issuer: "https://id.example.com", subject: "bo-2")
+            let message = OutboxID()
+            #expect(decisions.add(.reject(message, by: ann)) && !decisions.add(.reject(message, by: ann)))
+            let accepted = (0..<500).filter { _ in decisions.add(.reject(OutboxID(), by: ann)) }.count
+            #expect(accepted == OwnerDecisions.share - 1)
+            #expect(decisions.answer(for: message.description, to: ann) == .beingChecked)
+            for _ in 0..<500 { #expect(decisions.sendingState == nil) }
+            #expect(decisions.add(.reject(OutboxID(), by: bo)))
+
+            // Once they are done there is room again.
+            decisions.stop()
+            await decisions.run()
+            #expect(decisions.answer(for: message.description, to: ann) == .refused(.notWaiting))
+        }
     }
 
     /// "Turned down" would be a promise that nobody can keep.
