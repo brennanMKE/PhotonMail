@@ -60,6 +60,31 @@ You need HTTPS, a name for the machine and a `dataFolder`: see [Serving over HTT
   for the owner of the server.
 - **One person has `"owner": true`.** Only they can turn sending on again after it was stopped. It gives nothing else.
 
+## Approving a message
+
+A message of an agent whose role needs an approval waits for at most 24 hours. The first page lists it.
+
+1. **Open it and read all of it.** The page shows what would really go out: every recipient with those in Bcc, the subject, the text and all
+   warnings. Look at the addresses, not at the names: the agent chose those.
+2. **Press "Sign in to approve".** The provider asks you to sign in again. It doesn't show the message, so **only sign in there right after
+   you read a message here.** If it asks when you didn't press anything, don't.
+3. Back in PhotonMail, the page says whether it worked. The message is then sent within 15 minutes, once.
+
+- **Each approval needs a sign-in of its own,** at that moment, by the person whose account it is. It is good for exactly the bytes and
+  recipients that you saw.
+- "Turn down" needs no sign-in, because it only stops something. The agent hears that the message wasn't sent.
+- **The provider's clock must not be behind PhotonMail's.** If it says that you signed in before you pressed the button, nothing is approved.
+- The file `approvals` in the `dataFolder` has the sign-ins that were used, for a day. If it can't be read or written, nothing is
+  approved, and `serve` says why. Don't remove it while PhotonMail runs.
+- The [audit log](PLAN.md#audit-log) has `approve`, `reject` and `continueSending` with the person, and the hash of the message. The same hash is in the
+  records about sending it. A refused approval has the reason, such as `signInTooOld`, `signInUsed` or `otherPerson`.
+
+### Turning sending on again
+
+If agents go over their limits again and again, PhotonMail [stops all sending](SEND-LEDGER.md#the-stop-switch). Then the first page of the
+server's owner says so, and has a button for turning it on, which needs a fresh sign-in too. First look into the audit log. Recipients that were
+counted still count.
+
 ## Taking somebody out
 
 Write `"revoked": true` in their entry. A running `serve` sees it about 5 seconds later. Then at once:
@@ -104,7 +129,7 @@ It is in the `dataFolder`, as private as the [passwords](PASSWORDS.md), and neve
 
 ## Providers that can't be used for approving
 
-Approving a message needs a sign-in at that moment. The provider must ask again when PhotonMail says so, and tell in the ID token
+Approving needs a sign-in at that moment. The provider must ask again when PhotonMail says so, and tell in the ID token
 when it did, as `auth_time`.
 
 | Provider | What `check` says |

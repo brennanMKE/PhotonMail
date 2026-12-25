@@ -112,7 +112,7 @@ An agent can't have roles for the accounts of two people.
 
 ### Limits on sending
 
-**Only roles that need no approval can send,** because nothing can approve a message yet (#0055).
+**Without `people`, only roles that need no approval can send,** because nobody can [approve a message](SIGNING-IN.md#approving-a-message).
 
 - To, Cc and Bcc count together, for the role, for the account's `recipientsPerDay`, and for the whole service: 500 in a
   day, fixed in the code. The lowest one wins. A message that then can't be sent counts too.
@@ -122,7 +122,7 @@ An agent can't have roles for the accounts of two people.
 - **A message that needs your approval** waits at most 24 hours, and is dropped then. After the approval it is sent within
   15 minutes or dropped. A restart drops all of them.
 
-**`dataFolder`** is for files that PhotonMail writes itself: `audit.jsonl`, the record of what agents did, [`passwords`](PASSWORDS.md), [`sign-in`](SIGNING-IN.md#the-file-sign-in), and `ledger/ledger`, the
+**`dataFolder`** is for files that PhotonMail writes itself: `audit.jsonl`, the record of what agents did, [`passwords`](PASSWORDS.md), [`sign-in`](SIGNING-IN.md#the-file-sign-in), [`approvals`](SIGNING-IN.md#approving-a-message), and `ledger/ledger`, the
 [count of recipients](SEND-LEDGER.md). Without the folder no account can be connected, because nothing is done that can't be recorded.
 
 ```bash

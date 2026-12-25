@@ -150,7 +150,7 @@ Then ask it for the newest messages in the inbox. If that fails, the log says wh
 
 ## Later: sending
 
-**Nothing can approve a message yet (#0055).** So an agent can only send with a role that needs no approval, to addresses that you list. Add `"recipientsPerDay": 5`
+**Approving messages needs [people and an identity provider](SIGNING-IN.md).** Without them an agent can only send with a role that needs no approval, to addresses that you list. Add `"recipientsPerDay": 5`
 to the account, and to a role the action `send` with:
 
 ```json

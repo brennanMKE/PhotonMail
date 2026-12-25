@@ -139,7 +139,7 @@ running. It never stays locked, because time goes on while PhotonMail runs.
 - **10 requests over a limit within an hour, from all agents together, turn it on.** One faulty agent can
   stop the others that way. That is intended: somebody should look.
 - `resume()` is **only for the owner**. It forgets those requests, but gives no recipients back. If it
-  fails, sending stays stopped. Until #0010 is decided, no code may call it on behalf of anybody else.
+  fails, sending stays stopped. Only the page of the server's owner leads to it, after a [fresh sign-in](SIGNING-IN.md#turning-sending-on-again).
 
 ## On the disk
 

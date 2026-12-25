@@ -105,7 +105,7 @@ now if that is known, and sometimes a `note`.
 
 | `state` | Meaning |
 |---|---|
-| `waiting_for_approval` | The owner has to approve it, within 24 hours. How they do that isn't built yet (#0010), so until then it ends as `expired` |
+| `waiting_for_approval` | The person whose account it is has to [approve it](SIGNING-IN.md#approving-a-message), within 24 hours. If the configuration names no people, nobody can, and it ends as `expired` |
 | `ready` | It goes out as soon as the mail server can be reached, or expires after 15 minutes |
 | `sending` | On its way |
 | `sent` | The mail server took it. It can still come back later as undeliverable |

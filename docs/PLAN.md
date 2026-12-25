@@ -114,7 +114,8 @@ request ──> check ──> bounded queue ──> mail system (tasks) ──> 
   folder of its own in there.
 
 - **People** (#0054). `PeopleSite` answers everything below `/mail/people` for browsers, with `SignIn` of PhotonHTTP. It reads what is in
-  memory, and puts what needs the disk into the bounded queue of `PeopleDesk`, one task that runs in `MailBackground`. During a sign-in, and
+  memory, and puts what needs the disk into the bounded queue of `PeopleDesk`, one task that runs in `MailBackground`. What somebody approves or turns down goes the same way to
+  `OwnerDecisions` (#0055), and the page that follows shows what came of it. During a sign-in, and
   only then, a request waits for the identity provider. [SIGNING-IN.md](SIGNING-IN.md) describes it.
 
 Requests still share three things, each behind a short lock that is never held while waiting, nor
@@ -314,7 +315,8 @@ A role may skip approval only if it also has a fixed list of allowed recipients.
 - The role, the token and the stop switch are asked again right before the final dot.
 - There is one attempt. A refused or failed one needs a new approval.
 - `SMTP` accepts only an `ApprovedMessage`, which only the outbox can make.
-- Nothing can approve yet: that is #0055.
+- A person approves with a fresh sign-in (#0055). `OwnerDecisions` in `PhotonMail` is the only place that makes an `OwnerProof` or turns sending on
+  again, and `scripts/check_rules.py` makes sure of it.
 
 ### Rate limits
 

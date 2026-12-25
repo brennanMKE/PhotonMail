@@ -25,12 +25,25 @@ limits and the stop switch. `Sources/PhotonMail/Sending` calls it (#0045).
 
 ## Who may approve
 
-`OwnerProof` can only be made in the `Outbox` module, and **nothing in PhotonMail makes one** until #0010 is
-decided. So a message that needs an approval can't be sent yet. Only code that has just made sure that the
-owner saw the preview and agreed may ever make one: never an agent, a request with an agent's token, a timer
-or a setting. The same goes for `SendLedger.resume()`.
+Only the person whose account it is, with a fresh sign-in at their identity provider for exactly this message (#0055).
+[SIGNING-IN.md](SIGNING-IN.md#approving-a-message) describes it for them. In the code:
 
-`items()` and `reject()` are for the owner too. They can't send anything, but show what other agents wrote.
+1. `PeoplePages` shows the whole preview, and below it a button that has the hash.
+2. `FreshSignIn` sends the person to the provider. The ID and the hash of the message, and the time, are in the signed cookie of
+   this sign-in. When they come back, PhotonHTTP has checked the provider's token, and that it is the same person in the same session.
+3. The request only puts the `FreshSignIn` into a queue. It waits for nothing.
+4. `OwnerDecisions`, one task, checks in this order: the person has this account now; the message waits, with this hash; the sign-in came
+   after the question; it wasn't used before, which is then forced to the disk in the file `approvals`; the person still has the account.
+5. It makes the `OwnerProof` and calls `approve`, which writes the audit record with the person and checks again.
+
+If anything is in doubt, nothing is approved, and the message goes on waiting. **After a crash between 4 and 5 the sign-in is used and nothing
+was approved.** The other way round can't happen.
+
+**`OwnerDecisions` is the only place that makes an `OwnerProof`, and the only one that calls `SendLedger.resume()`.** Only `FreshSignIn.swift`
+touches what PhotonHTTP says about approvals. `scripts/check_rules.py` fails if there is a second place. No agent, request with an agent's token,
+timer, setting or command leads there, and there is no hook for tests.
+
+`items()` and `reject()` are for people too. They can't send anything, but show what agents wrote, so the pages show each person only their own.
 
 ## The hash
 
@@ -76,7 +89,7 @@ taken once, so a second connection can't send it again.
 - **`Submission.report`** tells what became of a message: `ready` at most once, and exactly one ending. `Submissions` keeps
   the state for the agent, without any part of the message.
 - **What an agent is told:** the state, and the answer to a refusal by its own role. Not why the ledger, the log or the owner
-  stopped a message. One that the owner turns down is `not_sent`.
+  stopped a message. One that is turned down is `not_sent`, and an approved one goes on as `ready`, `sending` and `sent`.
 - **Shutting down.** No new message is started once the server drains, and connections that aren't open yet are given up. A
   message on its way has 10 seconds to get its result. Then it is broken off, and the result is written down as it is, often
   *unknown*. The ledger and the audit log stop after that.
