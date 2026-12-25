@@ -192,13 +192,10 @@ package struct PasswordFile: PasswordSource {
 
     /// - Parameter edit: returns whether it changed anything.
     private func change(owner: uid_t, _ edit: (inout [StoredPassword]) -> Bool) throws(Problem) -> Bool {
-        let folder = try openFolder()
+        var folder = try openFolder()
         guard try self.owner(of: folder) == owner else { throw .folderChanged }
         // Never waits. Nothing else locks this folder.
-        guard flock(folder.raw, LOCK_EX | LOCK_NB) == 0 else {
-            let code = errno
-            throw code == EWOULDBLOCK ? .inUse : .system(.lock, code: code)
-        }
+        if let code = folder.lock() { throw code == EWOULDBLOCK ? .inUse : .system(.lock, code: code) }
         // Part of a new file that a crash left. It may have passwords in it.
         try removeNew(in: folder)
         var all = try read(in: folder, owner: owner)

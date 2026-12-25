@@ -397,7 +397,7 @@ struct LedgerFile: ~Copyable {
     /// Opens and locks the folder, unless that is done.
     private mutating func openFolder() throws(LedgerError) {
         if folder != nil { return try checkFolder() }
-        let opened: Descriptor
+        var opened: Descriptor
         do {
             opened = try Descriptor(privateFolder: path, forbidden: 0o077)
         } catch {
@@ -408,10 +408,7 @@ struct LedgerFile: ~Copyable {
             }
         }
         // Never waits. The folder is locked, not a file in it, because a file can be deleted.
-        guard flock(opened.raw, LOCK_EX | LOCK_NB) == 0 else {
-            let code = errno
-            throw code == EWOULDBLOCK ? .inUse : .system(.lock, code: code)
-        }
+        if let code = opened.lock() { throw code == EWOULDBLOCK ? .inUse : .system(.lock, code: code) }
         folder = consume opened
         try checkFolder()
     }

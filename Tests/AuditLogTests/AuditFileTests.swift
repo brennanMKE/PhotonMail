@@ -104,6 +104,27 @@ import Testing
         #expect(append("one\n", to: &file) == nil)
     }
 
+    /// A program that is being started has a copy of every open file, until it runs.
+    @Test func aCopyDoesNotKeepTheLock() throws {
+        try folder.write("")
+        func openAgain() -> Descriptor { Descriptor(raw: open(folder.path(), O_RDWR | O_CLOEXEC)) }
+        let copy: Int32
+        do {
+            var file = openAgain()
+            let first = file.lock()
+            #expect(first == nil)
+            copy = dup(file.raw)
+            var other = openAgain()
+            let second = other.lock()
+            #expect(second == EWOULDBLOCK)
+        }
+        // The other one never had the lock, so its end didn't free it, but the end of the first one did.
+        var next = openAgain()
+        let third = next.lock()
+        #expect(third == nil && copy >= 0)
+        close(copy)
+    }
+
     // MARK: Failures
 
     @Test func aLineCutShortDoesNotDamageTheNext() throws {
