@@ -34,7 +34,7 @@ in the file it looks only at `dataFolder`, and there at which accounts have a pa
 
 ## Keys
 
-All but `listen` and `dataFolder` are required. Write `{}` if there are none of a kind.
+All but `listen`, `dataFolder`, `people` and `signIn` are required. Write `{}` if there are none of a kind.
 
 | Key | Value |
 |---|---|
@@ -45,6 +45,8 @@ All but `listen` and `dataFolder` are required. Write `{}` if there are none of 
 | `agents` | Agents by name |
 | `listen` | Where `photonmail serve` answers. Without it, the file can only be checked |
 | `dataFolder` | [The folder for PhotonMail's own files](#limits-on-sending). Required if a role may send, and to connect accounts |
+| `people` | [Who may sign in with a browser](#people), by name. Without it, nobody can |
+| `signIn` | Where and how they sign in |
 
 Names are compared byte for byte, so `Support` and `support` are different. `check` warns about names
 that look alike, but doesn't notice letters of different scripts, such as Latin and Cyrillic `a`. Two agents or
@@ -61,6 +63,7 @@ which means every address there. With `true` it includes the domains below it.
 | `user` | The name to log in with |
 | `imap`, `smtp` | `{"server": "imap.example.com", "port": 993}`. TLS from the start is needed, so usually 993 and 465 |
 | `recipientsPerDay` | 1 to 500: how many recipients all agents together may send to in a day. Required if a role may send for the account, and there is no default. 100 is a good start |
+| `person` | A name from `people`. Required if the file has `people`, and an error without it |
 
 **An agent** has `roles`, a list of names. It can have one role for each account. It also has `tokens`, see
 [Tokens](#tokens). Without one that works, it can't connect.
@@ -87,6 +90,26 @@ which means every address there. With `true` it includes the domains below it.
 | `recipientsPerHour` | 1 to 500, or 20 if it is missing |
 | `recipientsPerDay` | 1 to 500, or 50 if it is missing |
 
+### People
+
+[SIGNING-IN.md](SIGNING-IN.md) is the guide. **A person** has:
+
+| Key | Value |
+|---|---|
+| `issuer` | The address of their identity provider. It must be one of those in `signIn` |
+| `subject` | The provider's ID for the person. Not an email address. `serve` says what to write when somebody signs in who isn't in the file |
+| `owner` | `true` for exactly one person, who owns the server |
+| `revoked` | `true` shuts the person out, with their agents, also while `serve` runs. Their accounts can stay in the file |
+
+**`signIn`** has:
+
+| Key | Value |
+|---|---|
+| `address` | PhotonMail's address as browsers show it, such as `"https://mail.example.com:8443"`. The name must be in `names` of `listen`, with a certificate, and the port the same. Leave out port 443 |
+| `providers` | Identity providers by name, at most 10. Each has an `issuer`, with `https`, and a `clientID`. A client secret is stored with `photonmail set-client-secret <provider>`, never here |
+
+An agent can't have roles for the accounts of two people.
+
 ### Limits on sending
 
 **Only roles that need no approval can send,** because nothing can approve a message yet (#0055).
@@ -99,7 +122,7 @@ which means every address there. With `true` it includes the domains below it.
 - **A message that needs your approval** waits at most 24 hours, and is dropped then. After the approval it is sent within
   15 minutes or dropped. A restart drops all of them.
 
-**`dataFolder`** is for files that PhotonMail writes itself: `audit.jsonl`, the record of what agents did, [`passwords`](PASSWORDS.md), and `ledger/ledger`, the
+**`dataFolder`** is for files that PhotonMail writes itself: `audit.jsonl`, the record of what agents did, [`passwords`](PASSWORDS.md), [`sign-in`](SIGNING-IN.md#the-file-sign-in), and `ledger/ledger`, the
 [count of recipients](SEND-LEDGER.md). Without the folder no account can be connected, because nothing is done that can't be recorded.
 
 ```bash
@@ -169,9 +192,11 @@ standard error what it did.
 
 - **A file with an error changes nothing,** nor one that can't be read safely, because what it means isn't certain. The
   old tokens and roles stay in use, **also a token that the file revokes.**
-- **A restart is needed** for changes to `listen`, `accounts` and `dataFolder`. If a file has any, its new tokens and changed roles aren't
+- **A restart is needed** for changes to `listen`, `accounts`, `dataFolder` and `signIn`, and if a name in `people` is somebody else now. If a file has any, its new tokens and changed roles aren't
   used. **But every token that isn't valid in it is revoked at once,** because that only takes access away. The same
   holds if its tokens can't be used, for example because one was revoked before. The next good file is used in full.
+- **People who are taken out** lose everything at once in the same way: their sessions, their agents' tokens and their waiting
+  messages. See [SIGNING-IN.md](SIGNING-IN.md#taking-somebody-out).
 - **Putting an old file back** therefore revokes the tokens that were added since, and doesn't bring the revoked ones back.
 - What was revoked, what wasn't used, and why, is written once for each change of the file.
 - **A revoked token** is refused from then on. Its open streams end, and its commands that haven't started aren't done.

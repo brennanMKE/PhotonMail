@@ -113,6 +113,10 @@ request ──> check ──> bounded queue ──> mail system (tasks) ──> 
   each connection. They are in a file ([PASSWORDS.md](PASSWORDS.md), #0030). The audit log is in `dataFolder`, the ledger in a
   folder of its own in there.
 
+- **People** (#0054). `PeopleSite` answers everything below `/mail/people` for browsers, with `SignIn` of PhotonHTTP. It reads what is in
+  memory, and puts what needs the disk into the bounded queue of `PeopleDesk`, one task that runs in `MailBackground`. During a sign-in, and
+  only then, a request waits for the identity provider. [SIGNING-IN.md](SIGNING-IN.md) describes it.
+
 Requests still share three things, each behind a short lock that is never held while waiting, nor
 together with another:
 
@@ -125,6 +129,8 @@ together with another:
 |---|---|
 | The token registry (#0032) | Copies a reference to the list of token hashes, then compares outside the lock |
 | The roles of the agents (#0044) | Copies a reference to them. They change with the configuration |
+| The people (#0054), only for their pages | Copies one person's entry. Whether a session counts is asked without a lock |
+| The outbox and the list of submissions, only for people's pages | Copies references to the messages |
 
 A request also reads the map of accounts, which never changes, and its own stream, which it shares
 only with the account's task. Opening a stream is a command too, so it needs no shared table.
@@ -143,7 +149,7 @@ Proposed targets:
 | `Outbox` | Drafts, approvals, send limits, the send ledger. `SMTP` imports it, never the reverse |
 | `AuditLog` | Append-only record of requests and decisions |
 | `AgentInterface` | Agent tokens, the MCP messages, and strict JSON reading and writing, which the configuration uses too. It doesn't import `Outbox`, so it can't approve |
-| `PhotonMail` | The PhotonHTTP middleware and component that ties the rest together, with the REST routes and MCP tools, and the configuration with its explanation in words |
+| `PhotonMail` | The PhotonHTTP middleware and component that ties the rest together, with the REST routes and MCP tools, the pages for people, and the configuration with its explanation in words. The only target with PhotonHTTP's `OpenIDConnect` |
 | `PhotonMailCommand` | The `photonmail` program: command line, and a server with only PhotonMail in it, with TLS from PEM files, which PhotonHTTP's `ACME` product reads on macOS. Named so because `photonmail` and `PhotonMail` collide on a case-insensitive disk |
 | `MailTestSupport` | Transport faults and scripted IMAP and SMTP servers, over PhotonHTTP's in-memory transports |
 | `MailBench` | Benchmarks, for development only; not a product |
@@ -214,6 +220,7 @@ of its own.
 - **No record, no action.** The mail system records first and refuses the action if that fails. HTTP
   handlers never record, because it waits for the disk. For reading, the action is giving the mail to
   the agent: the record is written when the mailbox has answered, because only then the decision is known.
+- **People** (#0054) have their name from the configuration, their issuer and their subject in the records of what they did.
 - **No free text.** Reasons are a fixed list. The module can't import `Policy`, so `PhotonMail`
   translates its refusals. Only sending records addresses.
 - **Power cuts.** A record about sending is forced onto the disk before the action goes on. The others

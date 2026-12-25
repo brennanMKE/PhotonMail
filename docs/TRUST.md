@@ -9,6 +9,12 @@ homelab ([PLAN.md](PLAN.md) section 10). This paper assumed agents on the same m
 socket. What it says about files, users and approval still holds when an agent runs on PhotonMail's
 machine.
 
+**Since #0054** people sign in with a browser ([SIGNING-IN.md](SIGNING-IN.md)). What that adds for an agent with a shell on the owner's
+machine: it can open the same pages, but it has no session. If it can read the browser's cookies, it can see what the owner sees and
+turn messages down, for up to 8 hours. It can't approve, because that needs a sign-in at the provider at that moment. **This holds only if the agent
+can't sign in there itself:** not with a saved password, and not with a passkey that asks for nothing. If PhotonMail runs as the owner's own
+user, the agent can read its files, and none of this helps.
+
 **Question.** Which user and process hold the mail password, and how does PhotonMail tell the owner
 from an agent running as the owner?
 

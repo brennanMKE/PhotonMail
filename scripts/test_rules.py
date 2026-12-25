@@ -48,6 +48,13 @@ class PackageRules(unittest.TestCase):
     def test_second_user_of_smtp(self):
         self.assertIn("only PhotonMail may depend on SMTP, not IMAP", self.broken("IMAP", "SMTP"))
 
+    def test_second_user_of_sign_in(self):
+        for name in ("AgentInterface", "Outbox", "PhotonMailCommand"):
+            package = copy.deepcopy(GOOD)
+            package["targets"].append(target("PhotonMailCommand"))
+            next(t for t in package["targets"] if t["name"] == name)["dependencies"].append({"product": ["OpenIDConnect", "PhotonHTTP", None, None]})
+            self.assertEqual(package_problems(package), [f"only PhotonMail may sign people in, not {name}"])
+
     def test_test_support_in_shipped_target(self):
         for support in ("MailTestSupport", "HTTPTestSupport"):
             self.assertIn("IMAP ships and must not depend on test support", self.broken("IMAP", support))

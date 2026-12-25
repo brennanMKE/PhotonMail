@@ -1,0 +1,114 @@
+# Signing in
+
+People open PhotonMail in a browser and sign in with an identity provider of their own, such as Portiko (#0054). Any
+provider with OpenID Connect works. PhotonMail has no passwords of people and stores none.
+
+Without `people` and `signIn` in the [configuration](CONFIGURATION.md) there are no such pages, and nothing else is different.
+
+**No real provider was tried yet:** all of this is tested with an invented one on the same machine.
+
+## Setting it up
+
+You need HTTPS, a name for the machine and a `dataFolder`: see [Serving over HTTPS](CONFIGURATION.md#serving-over-https).
+
+1. **Register PhotonMail at the provider** as an application for the web, with this address to return to. `home` is your name for
+   the provider, in lower case letters, digits and `-`:
+
+   ```
+   https://mail.example.com:8443/mail/people/sign-in/home/callback
+   ```
+
+2. **Add the provider** to the configuration. The issuer must be written exactly as the provider writes it, with `https`:
+
+   ```json
+   "signIn": {
+     "address": "https://mail.example.com:8443",
+     "providers": {"home": {"issuer": "https://id.example.com", "clientID": "photonmail"}}
+   }
+   ```
+
+3. **Store the client secret,** if the provider gave you one, and start PhotonMail again:
+
+   ```bash
+   photonmail set-client-secret home --config photonmail.json
+   ```
+
+4. **Find out who you are.** Open `https://mail.example.com:8443/mail/people` and sign in. You are refused, because nobody is in
+   the file yet. `serve` writes on standard error, or in its `--log`, what belongs there:
+
+   ```
+   somebody signed in who isn't in "people", … "people": {"name": {"issuer": "https://id.example.com", "subject": "248289761001"}}
+   ```
+
+   Make sure that this was you: anybody with an account at the provider can cause such a line.
+
+5. **Add yourself,** and write whose each account is. Then start PhotonMail again:
+
+   ```json
+   "people": {"Ann": {"issuer": "https://id.example.com", "subject": "248289761001", "owner": true}},
+   "accounts": {"work": {"person": "Ann", "address": "ann@example.com", …}}
+   ```
+
+`photonmail check` explains all of it, and shows the address to register.
+
+## Who is who
+
+- **A person is an issuer and a subject,** the provider's own ID for them. Never an email address, because an address can pass to
+  somebody else.
+- **Every account belongs to one person,** and so does every agent: its roles can't be for accounts of two people.
+- **Each person sees only what is theirs:** their accounts and agents, the messages that wait, and what became of others. This also goes
+  for the owner of the server.
+- **One person has `"owner": true`.** Only they can turn sending on again after it was stopped. It gives nothing else.
+
+## Taking somebody out
+
+Write `"revoked": true` in their entry. A running `serve` sees it about 5 seconds later. Then at once:
+
+- they can't sign in, and their sessions are over, in every browser;
+- the tokens of their agents are revoked;
+- their waiting messages are dropped.
+
+This holds also if you remove their entry with their accounts, although that needs a restart for the rest. As always, **a file with an
+error changes nothing**, so read what `serve` says.
+
+Somebody who comes back has to sign in again, and their agents need new tokens or a restart. If you take somebody out while `serve`
+isn't running, and let them in again within 8 hours, a browser that was signed in before still is. To prevent that, remove the
+file `sign-in` as described below.
+
+## What protects the pages
+
+- **A session lasts 8 hours.** It is a signed cookie, only for this name and only over HTTPS. Signing out removes it from the browser.
+  A copy of it would work until it ends.
+- **Agents' tokens open no page,** and a session is no token. A request with an `Authorization` is refused there.
+- Forms of other sites are refused. No page can be shown inside another, none has a script, and browsers keep no copy.
+- Text from mail and agents is shown as text. What can't be seen, such as direction marks, is shown as its number.
+- **PhotonMail asks the provider directly, over HTTPS.** An issuer with `http` is refused, also on this machine: another program could take
+  its port and sign in as anybody.
+- The [audit log](PLAN.md#audit-log) has every sign-in, `signIn` with `allowed` or `refused`, and the person. It is written just after
+  the decision, because a page never waits for the disk. If too much waits to be written, nobody gets in. Of refused strangers it has at most
+  1,000 between two starts, and `serve` names at most 20.
+
+## The file `sign-in`
+
+It is in the `dataFolder`, as private as the [passwords](PASSWORDS.md), and never in the configuration or a log. One line of JSON:
+
+| Key | Value |
+|---|---|
+| `version` | `1` |
+| `cookieKey` | 64 hexadecimal digits. PhotonMail makes it, and signs the cookies with it |
+| `clients` | For each provider with a client secret: `provider`, `issuer`, `clientID` and `secret` |
+
+- A client secret is only sent to the issuer and for the client that it was stored for. If the configuration names another, it isn't used.
+- **To sign everybody out,** stop PhotonMail, remove the file, store the client secrets again and start it. Nothing else is lost.
+- If the file is damaged or others can read it, nobody can sign in, and `serve` says why. Agents go on.
+
+## Providers that can't be used for approving
+
+Approving a message needs a sign-in at that moment. The provider must ask again when PhotonMail says so, and tell in the ID token
+when it did, as `auth_time`.
+
+| Provider | What `check` says |
+|---|---|
+| Apple | It can't: its tokens have no `auth_time` |
+| Google | Probably not: its documentation doesn't promise it |
+| Others | It can't be known without asking. If `auth_time` is missing, every approval is refused |

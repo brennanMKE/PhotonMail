@@ -107,6 +107,8 @@ def package_problems(package):
             continue
         if "SMTP" in dependencies and name != "PhotonMail":
             problems.append(f"only PhotonMail may depend on SMTP, not {name}")
+        if "OpenIDConnect" in dependencies and name != "PhotonMail":
+            problems.append(f"only PhotonMail may sign people in, not {name}")
         if "MailTestSupport" in dependencies or ("HTTPTestSupport" in dependencies and name != "MailTestSupport"):
             problems.append(f"{name} ships and must not depend on test support")
     for product in package["products"]:
