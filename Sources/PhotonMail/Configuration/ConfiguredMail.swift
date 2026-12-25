@@ -4,6 +4,7 @@ package import HTTPCore
 package import IMAP
 import MailCore
 import MailTransport
+package import OpenIDConnect
 import Outbox
 import Policy
 import Synchronization
@@ -39,9 +40,15 @@ package struct ConfiguredMail: Sendable {
         package let agents: [String]
         /// No token works, so nobody can connect.
         package let isClosed: Bool
+        /// The names of people who can't sign in any more. Their sessions ended, and their waiting messages were dropped.
+        package var peopleOut: [String] = []
+        /// The names of people who can sign in now.
+        package var peopleIn: [String] = []
 
         package var description: String {
             var parts: [String] = []
+            if !peopleOut.isEmpty { parts.append("shut out \(ConfiguredMail.list(peopleOut))") }
+            if !peopleIn.isEmpty { parts.append("let in \(ConfiguredMail.list(peopleIn))") }
             for (words, names) in [("revoked", revoked), ("new", added)] where !names.isEmpty {
                 parts.append("\(words) \(ConfiguredMail.tokens(names))")
             }
@@ -86,10 +93,13 @@ package struct ConfiguredMail: Sendable {
         package let unchangedAgents: [String]
         /// No token works, so nobody can connect.
         package let isClosed: Bool
+        /// The names of people who can't sign in any more, as in ``Change/peopleOut``.
+        package var peopleOut: [String] = []
 
         package var description: String {
             var text = revoked.isEmpty
                 ? "no token had to be revoked" : "revoked \(ConfiguredMail.tokens(revoked))"
+            if !peopleOut.isEmpty { text = "shut out \(ConfiguredMail.list(peopleOut)); " + text }
             if isClosed { text += "; no token works now, so nobody can connect" }
             text += ". Nothing else was applied"
             var parts: [String] = []
@@ -113,6 +123,18 @@ package struct ConfiguredMail: Sendable {
 
         func accounts(of agent: AgentID) -> [AccountID] { (all[agent] ?? []).map { AccountID($0.account.description) } }
         func role(of agent: AgentID, for account: Policy.AccountName) -> Role? { all[agent]?.first { $0.account == account } }
+    }
+
+    /// The people and agents of the configuration that is in use, for comparing it with the next one.
+    private final class People: Sendable {
+        private let current: Mutex<MailConfiguration>
+
+        init(_ configuration: MailConfiguration) { current = Mutex(configuration) }
+
+        var configuration: MailConfiguration {
+            get { current.withLock { $0 } }
+            set { current.withLock { $0 = newValue } }
+        }
     }
 
     /// Why no account can be connected at all.
@@ -140,10 +162,13 @@ package struct ConfiguredMail: Sendable {
     private let service: any TokenService
     private let tokens: TokenRegistry
     private let roles: Roles
+    /// Who is in the configuration that is in use.
+    private let people: People
     /// These never change.
     private let listening: MailConfiguration.Listening?
     private let accounts: [MailConfiguration.Account]
     private let dataFolder: String?
+    private let signIn: MailConfiguration.SignInSettings?
 
     /// Connects no account.
     package init(_ configuration: MailConfiguration) throws {
@@ -169,11 +194,12 @@ package struct ConfiguredMail: Sendable {
     ///   - now: seconds since 1970.
     ///   - report: told when the server of an account can't be used, and when it works again. It has no secret and no
     ///     text from a server. It must return at once.
+    ///   - provider: asks the identity providers where people sign in.
     ///   - connector: for one server. It must use TLS and check the certificate.
     package static func connected<Connector: MailConnector, C: Clock>(
         _ configuration: MailConfiguration, passwords: any PasswordSource, clock: C, sending: SendingSettings = SendingSettings(),
         now: @escaping @Sendable () -> Int64, report: @escaping @Sendable (String) -> Void,
-        connector: (MailConfiguration.Server) -> Connector
+        provider: any ProviderTransport = URLSessionProviderTransport(), connector: (MailConfiguration.Server) -> Connector
     ) async throws(StartProblem) -> ConfiguredMail where C.Duration == Duration {
         guard let dataFolder = configuration.dataFolder else { throw .noDataFolder }
         let reports = AccountReports(report)
@@ -195,6 +221,17 @@ package struct ConfiguredMail: Sendable {
         }
         let canSend = configuration.accounts.contains { $0.limit != nil }
         guard let (tokens, roles) = try? access(in: configuration) else { throw .invalid }
+        var people: PeopleSetup?
+        if let signIn = configuration.signIn {
+            let file = SignInFile(dataFolder: dataFolder)
+            do throws(SignInFile.Problem) {
+                people = PeopleSetup(
+                    configuration: configuration, signIn: signIn, secrets: try await file.prepare(), file: file, transport: provider, report: report)
+            } catch {
+                // Agents don't need it, so they go on.
+                report("nobody can sign in, because of the file \(ShownText.quoted(dataFolder + "/" + SignInFile.name)): \(error)")
+            }
+        }
         do {
             let log = AuditLog(folder: dataFolder) { problem in
                 report("the audit log in \(ShownText.quoted(dataFolder)): "
@@ -202,7 +239,7 @@ package struct ConfiguredMail: Sendable {
             }
             let (mail, service, background) = try await PhotonMail.serving(
                 accounts, log: log, ledger: canSend ? SendLedger(folder: LedgerSetup.folder(in: dataFolder)) : nil,
-                tokens: tokens, clock: clock, configuration: settings(for: configuration), sending: sending, now: now
+                tokens: tokens, clock: clock, configuration: settings(for: configuration), sending: sending, people: people, now: now
             ) { roles.role(of: $0, for: $1) }
             return ConfiguredMail(configuration, mail: mail, service: service, background: background, tokens: tokens, roles: roles)
         } catch {
@@ -230,12 +267,17 @@ package struct ConfiguredMail: Sendable {
         (self.mail, self.service, self.background) = (mail, service, background)
         self.tokens = tokens
         self.roles = roles
+        people = People(configuration)
         listening = configuration.listening
         accounts = configuration.accounts
         dataFolder = configuration.dataFolder
+        signIn = configuration.signIn
     }
 
     package var isConnected: Bool { background != nil }
+
+    /// Where people sign in. `nil` if they can't.
+    package var peopleAddress: String? { background?.people == nil ? nil : signIn.map { $0.address + PeoplePaths.home } }
 
     /// Why nothing can be sent until PhotonMail is started again.
     package var ledgerProblem: LedgerSetup.Problem? { background?.ledgerProblem.map { LedgerSetup.Problem(reason: $0) } }
@@ -253,31 +295,61 @@ package struct ConfiguredMail: Sendable {
     /// a token that leaked must not wait. New tokens and other roles could give access, so they count only
     /// together with everything else.
     ///
+    /// The same goes for people. Somebody who isn't in `new` any more, is revoked there or is somebody else now loses their
+    /// sessions, the tokens of their agents and their waiting messages, whatever else is in `new`.
+    ///
     /// Tokens that aren't in `new` any more are revoked, then roles change, then new tokens are accepted.
     /// What agents can connect to stays as it is, so what was checked at the start for other machines
     /// still holds: TLS and names. A token was needed too, but without any, nobody gets in.
     package func apply(_ new: MailConfiguration) throws(Refusal) -> Change {
+        let current = people.configuration
         let (old, newRoles) = (roles.all, Self.roles(in: new))
         let agents = Set(old.keys).union(newRoles.keys).filter { !Self.areSame(old[$0] ?? [], newRoles[$0] ?? []) }
             .map(\.name).sorted()
         let stored = new.agents.flatMap(\.tokens)
+
+        let lost = current.people.filter { person in !person.isRevoked && !new.people.contains { $0.isSame(as: person) && !$0.isRevoked } }
+        // First, because it needs nothing else. No page shows them anything from here on.
+        let time = background?.people?.now() ?? 0
+        background?.people?.directory.end(lost.map(\.id), at: time)
 
         let reason: Reason
         let keys = keysThatNeedARestart(new)
         if keys.isEmpty {
             do throws(TokenRegistry.Problem) {
                 let change = try service.replaceTokens(with: stored) { roles.all = newRoles }
-                return Change(added: change.added, revoked: change.revoked, agents: agents, isClosed: tokens.isClosed)
+                drop(lost, current)
+                background?.people?.directory.use(new, at: time)
+                people.configuration = new
+                let added = new.people.filter { person in !person.isRevoked && !current.people.contains { $0.isSame(as: person) && !$0.isRevoked } }
+                return Change(
+                    added: change.added, revoked: change.revoked, agents: agents, isClosed: tokens.isClosed, peopleOut: lost.map(\.name),
+                    peopleIn: added.map(\.name))
             } catch {
                 reason = .token(error)
             }
         } else {
             reason = .needsRestart(keys)
         }
-        let revoked = service.revokeTokens(except: stored)
+        // Their agents too, even if the file still has the tokens, perhaps for somebody else.
+        let names = Set(lost.map(\.name))
+        let theirs = Set(current.agents.filter { agent in current.person(of: agent).map { names.contains($0.name) } ?? false }.map(\.name))
+        let revoked = service.revokeTokens(except: stored.filter { !theirs.contains($0.agent.id.name) })
+        drop(lost, current)
+        // Otherwise the next change would shut them out once more.
+        people.configuration.people.removeAll { names.contains($0.name) }
         throw Refusal(
             reason: reason, revoked: revoked, unusedTokens: stored.map(\.agent).filter { !tokens.isValid($0) }.map(\.tokenID),
-            unchangedAgents: agents, isClosed: tokens.isClosed)
+            unchangedAgents: agents, isClosed: tokens.isClosed, peopleOut: lost.map(\.name))
+    }
+
+    /// The last step for people who were taken out. After their agents' tokens, so that no new message follows.
+    private func drop(_ lost: [MailConfiguration.Person], _ old: MailConfiguration) {
+        guard let people = background?.people else { return }
+        people.desk.noteEnd(of: lost.compactMap { person in
+            let messages = people.outbox?.removeAll(in: Set(old.accounts.filter { $0.person == person.name }.map(\.name))) ?? []
+            return person.auditPerson.map { ($0, messages) }
+        })
     }
 
     private static func roles(in configuration: MailConfiguration) -> [AgentID: [Role]] {
@@ -301,6 +373,10 @@ package struct ConfiguredMail: Sendable {
             keys.append("listen")
         }
         if dataFolder != new.dataFolder { keys.append("dataFolder") }
+        if signIn != new.signIn { keys.append("signIn") }
+        let others = people.configuration.people.filter { person in new.people.contains { $0.name == person.name && $0.id != person.id } }
+        if !others.isEmpty { keys.append("people (\(Self.list(others.map(\.name))))") }
+        if let directory = background?.people?.directory, !directory.hasRoom(for: new) { keys.append("people") }
         let changed = accounts.filter { !new.accounts.contains($0) }.map(\.name)
             + new.accounts.map(\.name).filter { name in !accounts.contains { $0.name == name } }
         if !changed.isEmpty { keys.append("accounts (\(Self.list(changed.map(\.description))))") }

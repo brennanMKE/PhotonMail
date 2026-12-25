@@ -132,10 +132,10 @@ private struct TLSClient {
 
     /// The same on a connection of its own.
     static func status(
-        port: UInt16, expecting certificate: TestCertificate, host: String = "localhost", token: AgentToken?
+        port: UInt16, expecting certificate: TestCertificate, _ path: String = "/mail/status", host: String = "localhost", token: AgentToken?
     ) async throws -> String {
         let client = try await TLSClient(port: port, expecting: certificate)
-        let status = try await client.status(host: host, token: token)
+        let status = try await client.status(path, host: host, token: token)
         await client.transport.close(.normal)
         return status
     }
@@ -272,6 +272,33 @@ private final class Reports: Sendable {
             #expect(!output.contains("pmail_") && !output.contains(folder.token.hash.description) && !output.contains("PRIVATE KEY"))
         }
         #expect(child.stdout.contains("each account is connected when an agent first needs it") && child.stdout.contains("certificate valid until "))
+    }
+
+    /// The real program with only what the owner needs to find out who they are: no people and no accounts. The provider is never asked,
+    /// because nothing here starts a sign-in.
+    @Test func theServerForPeopleStartsBeforeThereAreAny() async throws {
+        let certificate = try await TestCertificate.named(mailName)
+        let folder = try ServerFolder(certificate)
+        try folder.write("""
+            {"version": 1, "groups": {}, "accounts": {}, "roles": {}, "dataFolder": "\(folder.path)/files",
+             "listen": {"address": "127.0.0.1", "port": 0, "names": ["\(mailName)"], "certificate": "cert.pem", "privateKey": "key.pem"},
+             "agents": {"helper": {"roles": [], "tokens": [{"id": "h2", "sha256": "\(folder.token.hash)"}]}},
+             "signIn": {"address": "https://\(mailName):8443", "providers": {"home": {"issuer": "https://id.example.com", "clientID": "photonmail"}}}}
+            """, to: "c.json")
+        let child = try ChildProcess(executable: program, arguments: ["serve", "--config", folder.configuration])
+        defer { child.kill() }
+        let port = try await child.waitForLine { line in
+            line.hasPrefix("listening on 127.0.0.1:") ? UInt16(line.dropLast(" with HTTPS".count).split(separator: ":").last ?? "") : nil
+        }
+        // 401 without a session, and 403 for a token, which no other path answers so.
+        for (token, status) in [(nil, "401"), (folder.token, "403")] as [(AgentToken?, String)] {
+            #expect(try await TLSClient.status(port: port, expecting: certificate, "/mail/people", host: mailName + ":8443", token: token) == status)
+        }
+        child.signal(SIGTERM)
+        #expect(try await child.waitForExit(timeout: .seconds(5)) == 0)
+        #expect(child.stdout.contains("people sign in at https://\(mailName):8443/mail/people\n") && child.stderr.isEmpty, "\(child.stderr)")
+        let file = folder.path + "/files/sign-in"
+        #expect(try FileManager.default.attributesOfItem(atPath: file)[.posixPermissions] as? Int == 0o600)
     }
     #endif
 

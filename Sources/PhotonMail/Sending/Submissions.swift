@@ -140,6 +140,23 @@ final class Submissions: Sendable {
         }
     }
 
+    // MARK: For the person whose account it is
+
+    struct Ended: Sendable, Equatable {
+        let agent: AgentID
+        let account: Policy.AccountName
+        let state: SubmissionState
+        /// Seconds since 1970.
+        let submitted: Int64
+    }
+
+    /// Messages of any agent that left the outbox, the newest first.
+    func ended(in accounts: Set<Policy.AccountName>, limit: Int) -> [Ended] {
+        state.withLock { $0.entries }.values.filter { $0.state.isFinal && accounts.contains($0.account) }
+            .sorted { $0.number > $1.number }.prefix(limit)
+            .map { Ended(agent: $0.agent, account: $0.account, state: $0.state, submitted: $0.submitted) }
+    }
+
     // MARK: Called by an account's worker
 
     /// Call it before the outbox gets the message, and then ``accept(_:as:)`` or ``remove(_:)``.

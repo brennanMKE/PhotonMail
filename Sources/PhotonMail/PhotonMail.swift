@@ -38,6 +38,8 @@ package struct MailAccount<Connector: MailConnector, C: Clock>: Sendable where C
 ///    depends only on the connection and headers, never on the token.
 /// 2. The token: 401. Before the path is looked at, so it doesn't tell which paths exist.
 ///
+/// The pages below `/people` are for people with a browser, if the configuration names any: see ``PeopleSite``.
+///
 /// Agents read, change and submit mail through REST or MCP, as docs/API.md describes. Accounts and roles can't be configured
 /// through the public interface yet, so ``init(configuration:)`` accepts nobody.
 public struct PhotonMail: HTTPMiddleware, ServerComponent {
@@ -54,6 +56,8 @@ public struct PhotonMail: HTTPMiddleware, ServerComponent {
         /// The path must start with `/`, must not end with one, and may have only letters, digits,
         /// `-`, `_` and `.` in its segments. Segments of only dots are not allowed.
         case invalidPath(String)
+        /// Nobody can sign in with these settings.
+        case invalidSignIn
     }
 
     @usableFromInline let path: [UInt8]
@@ -91,6 +95,7 @@ public struct PhotonMail: HTTPMiddleware, ServerComponent {
     ///     here, before any request. If that fails, nothing is sent until PhotonMail is started again, and
     ///     ``MailBackground/ledgerProblem`` says why.
     ///   - tokens: Revoke one with ``MailService/revoke(_:)`` of the returned service.
+    ///   - setup: for the pages where people sign in. Without it there are none.
     ///   - now: seconds since 1970.
     ///   - role: the agent's role for an account, or `nil` if it has none. Asked for every request and
     ///     command, so it must be quick, and it may change. If tokens change too, use
@@ -98,7 +103,7 @@ public struct PhotonMail: HTTPMiddleware, ServerComponent {
     package static func serving<Connector: MailConnector, C: Clock>(
         _ accounts: [Policy.AccountName: MailAccount<Connector, C>], log: AuditLog, ledger: SendLedger? = nil, tokens: TokenRegistry,
         clock: C, configuration: Configuration = Configuration(), limits: ReadingLimits = ReadingLimits(),
-        sending settings: SendingSettings = SendingSettings(), watching: WatchSettings = WatchSettings(),
+        sending settings: SendingSettings = SendingSettings(), watching: WatchSettings = WatchSettings(), people setup: PeopleSetup? = nil,
         now: @escaping @Sendable () -> Int64,
         role: @escaping @Sendable (AgentID, Policy.AccountName) -> Role?
     ) async throws(ConfigurationError) -> (mail: PhotonMail, service: MailService<ReadingWorker<Connector, C>, C>, background: MailBackground) {
@@ -146,7 +151,20 @@ public struct PhotonMail: HTTPMiddleware, ServerComponent {
                 handOff.tell(.submission(news.report), to: news.agent, in: AccountID(news.account.description))
             }
         }
-        let mail = try PhotonMail(configuration: configuration, service: service) { [watches] server, serve in
+        let people = setup.map { setup in
+            PeopleAccess(
+                directory: PeopleDirectory(setup.configuration),
+                desk: PeopleDesk(log: log, outbox: desk?.outbox, file: setup.file, now: now, report: setup.report), outbox: desk?.outbox, now: now)
+        }
+        var site: PeopleSite?
+        if let setup, let people {
+            do {
+                site = try PeopleSite(setup, below: configuration.path, access: configuration.access, people: people, submissions: desk?.submissions)
+            } catch {
+                throw .invalidSignIn
+            }
+        }
+        let mail = try PhotonMail(configuration: configuration, service: service, people: site) { [watches] server, serve in
             await withTaskGroup(of: Void.self) { group in
                 for account in accounts.values { group.addTask { await account.mailbox.run() } }
                 for (name, desk) in watches {
@@ -165,18 +183,29 @@ public struct PhotonMail: HTTPMiddleware, ServerComponent {
                 group.cancelAll()
             }
         }
-        return (mail, service, MailBackground(log: log, ledger: ledger, ledgerProblem: ledgerProblem, sender: sender))
+        return (mail, service, MailBackground(log: log, ledger: ledger, ledgerProblem: ledgerProblem, sender: sender, people: people))
     }
 
+    /// Without pages for people.
+    ///
     /// - Parameter around: runs what the workers need while the service runs, which is its last argument.
     package init<Worker, C>(
         configuration: Configuration = Configuration(), service: MailService<Worker, C>,
         around: @escaping @Sendable (_ server: ServerHandle, _ serve: () async -> Void) async -> Void = { await $1() }
     ) throws(ConfigurationError) {
+        try self.init(configuration: configuration, service: service, people: nil, around: around)
+    }
+
+    private init<Worker, C>(
+        configuration: Configuration, service: MailService<Worker, C>, people: PeopleSite?,
+        around: @escaping @Sendable (_ server: ServerHandle, _ serve: () async -> Void) async -> Void
+    ) throws(ConfigurationError) {
         guard Self.isValid(configuration.path) else { throw .invalidPath(configuration.path) }
         let path = Array(configuration.path.utf8)
         self.path = path
         answer = { [access = configuration.access] request, context in
+            // Before everything else, because these pages have rules of their own and never accept a token.
+            if let people, people.isMine(request.string(of: request.path)) { return try await people.answer(request, context: context) }
             // First, and the same for every reason and path, so it tells the sender nothing.
             guard access.allow(request, from: context.connection) else { return .mail(HTTPStatus(code: 403)) }
             return try await service.answer(request, below: path.count)

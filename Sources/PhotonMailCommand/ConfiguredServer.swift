@@ -74,8 +74,8 @@ struct ConfiguredServer: Sendable {
         with passwords: @escaping @Sendable (_ dataFolder: String) -> any PasswordSource, report: @escaping @Sendable (String) -> Void
     ) -> Connecting {
         { (configuration) async throws(ConfiguredMail.StartProblem) in
-            // Without accounts there is nothing to write down either.
-            if configuration.accounts.isEmpty, let empty = try? ConfiguredMail(configuration) { return empty }
+            // Without accounts there is nothing to write down either, unless people sign in.
+            if configuration.accounts.isEmpty, configuration.signIn == nil, let empty = try? ConfiguredMail(configuration) { return empty }
             guard let folder = configuration.dataFolder else { throw .noDataFolder }
             return try await ConfiguredMail.connected(
                 configuration, passwords: passwords(folder), now: { Int64(time(nil)) }, report: report, isNamed: CertificateFiles.isCertificate(_:for:))
@@ -137,8 +137,20 @@ struct ConfiguredServer: Sendable {
                     + "\(ledgerProblem)")
         }
         if configured.isConnected { problems += await passwordProblems(configuration) }
+        if configured.peopleAddress != nil { problems += await clientSecretProblems(configuration) }
         return ConfiguredServer(
             path: path, contents: contents, configured: configured, listening: listening, tls: tls, problems: problems)
+    }
+
+    /// A provider without a secret may be right, but not one with a secret that was stored for something else.
+    private static func clientSecretProblems(_ configuration: MailConfiguration) async -> [String] {
+        guard let folder = configuration.dataFolder, let providers = configuration.signIn?.providers,
+              let states = try? await SignInFile(dataFolder: folder).states(of: providers)
+        else { return [] }
+        return zip(providers, states).filter { $0.1 == .storedForOther }.map { provider, _ in
+            "the client secret of the provider \(CheckReport.shown(provider.name)) is for another issuer or client, so it isn't used. If the "
+                + "configuration is right, store it again with photonmail set-client-secret"
+        }
     }
 
     /// What the owner should know about the passwords at the start. The server starts all the same, because they can be
@@ -191,7 +203,8 @@ struct ConfiguredServer: Sendable {
         let mailbox = configured.isConnected
             ? "each account is connected when an agent first needs it"
             : "no mailbox is connected: agents can sign in, but every mail command is refused"
-        return tls.map { "certificate valid until \($0.first.notAfter)\n\(mailbox)" } ?? mailbox
+        let people = configured.peopleAddress.map { "\npeople sign in at \($0)" } ?? ""
+        return (tls.map { "certificate valid until \($0.first.notAfter)\n" } ?? "") + mailbox + people
     }
 
     var addressEnding: String { tls == nil ? "" : " with HTTPS" }

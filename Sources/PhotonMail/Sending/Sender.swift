@@ -256,8 +256,8 @@ final class Sender<C: Clock>: Sendable where C.Duration == Duration {
     }
 }
 
-/// What must go on after PhotonHTTP has stopped the mail system: the sender, and the ledger and the audit log that
-/// take down its results.
+/// What must go on after PhotonHTTP has stopped the mail system: the sender, what people decided, and the ledger and the
+/// audit log that take down the results.
 ///
 /// PhotonHTTP cancels its components as soon as the last connection is closed. A message that is on its way then
 /// would be broken off with an unknown result. So this isn't part of the component: the program runs the server
@@ -268,6 +268,8 @@ package struct MailBackground: Sendable {
     /// Why nothing can be sent until PhotonMail is started again: the ledger couldn't be read at the start.
     package var ledgerProblem: LedgerError? = nil
     let sender: (any BackgroundSender)?
+    /// `nil` if nobody can sign in.
+    var people: PeopleAccess? = nil
 
     /// Runs `serve`, which must run the server until it has stopped, and everything else around it.
     ///
@@ -283,8 +285,10 @@ package struct MailBackground: Sendable {
                 if let ledger { counting.addTask { await ledger.run() } }
                 await withTaskGroup(of: Void.self) { sending in
                     if let sender { sending.addTask { await sender.run() } }
+                    if let people { sending.addTask { await people.desk.run() } }
                     do { try await serve() } catch { failure = error }
                     sender?.stop()
+                    people?.desk.stop()
                 }
                 counting.cancelAll()
             }

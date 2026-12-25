@@ -39,6 +39,9 @@ package struct MailConfiguration: Sendable, Equatable {
         package let isOwner: Bool
         /// Shut out, with their agents. It is in the file only so that their accounts can stay there.
         package let isRevoked: Bool
+
+        /// The same human under the same name. Being the owner of the server is another matter.
+        func isSame(as other: Person) -> Bool { name == other.name && id == other.id }
     }
 
     /// How people sign in.
