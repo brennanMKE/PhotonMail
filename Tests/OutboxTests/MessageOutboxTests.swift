@@ -374,7 +374,7 @@ import Testing
                 #expect(again == (outcome == .notSent ? nil : .ledger(.alreadyTried(outcome))))
                 // The same message needs a new approval.
                 #expect(outbox.items().map(\.status) == (outcome == .notSent ? [.waitingForApproval] : []))
-                for item in outbox.items() { _ = try await outbox.reject(item.id) }
+                for item in outbox.items() { _ = try await outbox.reject(item.id, by: nil) }
             }
             let status = try await ledger.status()
             #expect(status.countedToday == cases.count)
@@ -397,7 +397,7 @@ import Testing
             let second = try await outbox.submitAndApprove(makeSubmission(2))
             // It holds even if it can't be recorded.
             world.recorder.fail()
-            let rejected = try await outbox.reject(second)
+            let rejected = try await outbox.reject(second, by: nil)
             world.recorder.fail(false)
             #expect(rejected == .removed)
             let sending = await outbox.refusalOfSending(second, world.sender())
@@ -482,7 +482,7 @@ import Testing
             _ = try await outbox.cancel(cancelled, by: support)
             #expect(first.list == [.ended(.cancelled)])
             let (rejected, second) = try await submit(11, isReady: false)
-            _ = try await outbox.reject(rejected)
+            _ = try await outbox.reject(rejected, by: nil)
             #expect(second.list == [.ended(.rejected)])
             _ = try? await outbox.cancel(rejected, by: support)
             #expect(second.list.count == 1)
@@ -492,7 +492,7 @@ import Testing
                 let (id, reports) = try await submit(number)
                 let sender = world.sender()
                 sender.beforeDot = {
-                    if isOwner { _ = try? await outbox.reject(id) }
+                    if isOwner { _ = try? await outbox.reject(id, by: nil) }
                     _ = try? await outbox.cancel(id, by: support)
                     #expect(reports.list.count == 1)
                 }

@@ -80,13 +80,16 @@ package struct AuditRecord: Sendable, Hashable {
         case drop(to: [EmailAddress])
         /// Somebody signed in with a browser, or tried to. It has a person, but no agent and no account.
         case signIn
+        /// The server's owner turned sending on again after it was stopped. It has a person, but no agent and no account.
+        case continueSending
 
         /// `nil` for an action that isn't about a message to send.
         var recipients: [EmailAddress]? {
             switch self {
             case .send(let people), .submit(let people), .approve(let people), .reject(let people), .cancel(let people),
                  .expire(let people), .drop(let people): people
-            case .folders, .search, .headers, .read, .attachments, .label, .move, .trash, .draft, .watch, .notify, .signIn: nil
+            case .folders, .search, .headers, .read, .attachments, .label, .move, .trash, .draft, .watch, .notify, .signIn,
+                 .continueSending: nil
             }
         }
 
@@ -111,6 +114,7 @@ package struct AuditRecord: Sendable, Hashable {
             case .expire: "expire"
             case .drop: "drop"
             case .signIn: "signIn"
+            case .continueSending: "continueSending"
             }
         }
     }
@@ -177,6 +181,16 @@ package struct AuditRecord: Sendable, Hashable {
         case unreadable
         /// The config doesn't have the person who signed in, or shuts them out.
         case unknownPerson
+        /// The message is in somebody else's account, or only the server's owner may do this.
+        case otherPerson
+        /// The sign-in was from before the question, so it proves nothing.
+        case signInTooOld
+        /// It approved something already, or a later one did.
+        case signInUsed
+        /// It couldn't be written down that it is used.
+        case signInNotRecorded
+        /// Sending wasn't stopped, or not any more as the owner saw it.
+        case notStopped
 
         /// A number or a grant follows after a colon.
         var code: String {
@@ -212,6 +226,11 @@ package struct AuditRecord: Sendable, Hashable {
             case .tooLarge: "tooLarge"
             case .unreadable: "unreadable"
             case .unknownPerson: "unknownPerson"
+            case .otherPerson: "otherPerson"
+            case .signInTooOld: "signInTooOld"
+            case .signInUsed: "signInUsed"
+            case .signInNotRecorded: "signInNotRecorded"
+            case .notStopped: "notStopped"
             }
         }
     }
@@ -245,12 +264,12 @@ package struct AuditRecord: Sendable, Hashable {
     }
 
     /// Whether the record must be on the disk itself before the action goes on, so that it also
-    /// survives a power cut. Only for sending, which can't be undone, and for the approval before it. Any
+    /// survives a power cut. Only for sending, which can't be undone, for the approval before it and for turning sending on again. Any
     /// other record is handed to the system: it survives a crash of PhotonMail, but a power cut may lose the
     /// last ones.
     package var mustReachDisk: Bool {
         switch action {
-        case .send, .approve: true
+        case .send, .approve, .continueSending: true
         default: false
         }
     }

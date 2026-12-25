@@ -1,3 +1,4 @@
+package import AuditLog
 package import HTTPCore
 package import MailCore
 import Synchronization
@@ -6,17 +7,19 @@ import Synchronization
 ///
 /// **Who may make one.** Only code that has just made sure that the owner, a person, saw this message's
 /// ``MessagePreview`` and agreed to it. No agent, no HTTP request with an agent's token, no timer and no
-/// setting may lead to one. How the owner proves who they are isn't decided (#0010), so **nothing in
-/// PhotonMail makes one now**, and no message that needs an approval can be sent. The initializer is
-/// `internal`, so that other targets can't; only tests use it.
+/// setting may lead to one. The proof is a fresh sign-in at the person's identity provider, for exactly this message.
 ///
-/// `SendLedger.resume()` is only for the owner in the same way.
+/// **Only `OwnerDecisions` in `PhotonMail` makes one,** in one place, and `SendLedger.resume()` is called only there too.
+/// `scripts/check_rules.py` fails otherwise. Tests of this module play the owner; no others do.
 package struct OwnerProof: ~Copyable, Sendable {
     let id: OutboxID
     let digest: MessageDigest
+    /// Who approved it, for the audit log.
+    let person: AuditRecord.Person
 
     /// Read the rule above before calling this.
-    init(id: OutboxID, digest: MessageDigest) {
+    package init(id: OutboxID, digest: MessageDigest, person: AuditRecord.Person) {
+        self.person = person
         self.id = id
         self.digest = digest
     }

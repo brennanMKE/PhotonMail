@@ -149,7 +149,7 @@ private final class OutboxModel {
         case 0..<15:
             guard let id = randomMessage() else { return }
             note("taken back")
-            if chance(50) { _ = try? await outbox.reject(id) } else { _ = try? await outbox.cancel(id, by: messages[id]!.submission.submitter.agent) }
+            if chance(50) { _ = try? await outbox.reject(id, by: nil) } else { _ = try? await outbox.cancel(id, by: messages[id]!.submission.submitter.agent) }
             messages[id]?.isGone = true
         case 15..<40: world.clock.advance(Int64.random(in: 0...[60_000, 16 * 60_000, hour, day].randomElement(using: &random)!, using: &random))
         case 40..<65: try setRole(Self.agents.randomElement(using: &random)!, Kind.allCases.randomElement(using: &random)!)

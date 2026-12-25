@@ -148,7 +148,7 @@ import Testing
                     // The agent may ask again. That a new approval is needed then is in `MessageOutboxTests`.
                     #expect(again == nil)
                     #expect(outbox.items().count == 1)
-                    for item in outbox.items() { _ = try await outbox.reject(item.id) }
+                    for item in outbox.items() { _ = try await outbox.reject(item.id, by: nil) }
                 }
             }
             let status = try await ledger.status()

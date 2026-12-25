@@ -242,3 +242,8 @@ extension MessageOutbox {
         return id
     }
 }
+
+extension OwnerProof {
+    static var person: AuditRecord.Person { try! AuditRecord.Person(name: "Ann", issuer: "https://id.example.com", subject: "ann-1") }
+    init(id: OutboxID, digest: MessageDigest) { self.init(id: id, digest: digest, person: Self.person) }
+}

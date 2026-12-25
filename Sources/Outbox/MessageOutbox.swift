@@ -247,7 +247,7 @@ package final class MessageOutbox: Sendable {
     package func approve(_ proof: consuming OwnerProof) async throws(OutboxRefusal) {
         let (id, digest) = (proof.id, proof.digest)
         let entry = try waitingEntry(id, digest)
-        try await record(.approve(to: entry.message.recipients), .allowed, entry.submitter, entry.subject, digest)
+        try await record(.approve(to: entry.message.recipients), .allowed, entry.submitter, entry.subject, digest, proof.person)
         // It may have expired or been cancelled while the record was written, or approved by another call.
         let now = self.now
         try change { (state) throws(OutboxRefusal) in
@@ -274,14 +274,15 @@ package final class MessageOutbox: Sendable {
     }
 
     /// Turns a message down. It needs no proof, because it only stops something. Don't offer it to agents.
-    package func reject(_ id: OutboxID) async throws(OutboxRefusal) -> Withdrawal {
-        try await withdraw(id, of: nil, .rejected) { .reject(to: $0) }
+    package func reject(_ id: OutboxID, by person: AuditRecord.Person?) async throws(OutboxRefusal) -> Withdrawal {
+        try await withdraw(id, of: nil, .rejected, person) { .reject(to: $0) }
     }
 
     // MARK: Leaving without being sent
 
     private func withdraw(
-        _ id: OutboxID, of agent: AuditRecord.AgentName?, _ ending: Progress.Ending, _ action: ([EmailAddress]) -> AuditRecord.Action
+        _ id: OutboxID, of agent: AuditRecord.AgentName?, _ ending: Progress.Ending, _ person: AuditRecord.Person? = nil,
+        _ action: ([EmailAddress]) -> AuditRecord.Action
     ) async throws(OutboxRefusal) -> Withdrawal {
         let found = state.withLock { state -> Entry? in
             guard let entry = state.entries[id], agent == nil || entry.submitter.agent == agent else { return nil }
@@ -293,7 +294,7 @@ package final class MessageOutbox: Sendable {
         let isBeingSent = entry.status == .sending
         // It holds already, so a failed record changes nothing.
         try? await record(
-            action(entry.message.recipients), isBeingSent ? .allowed : .done, entry.submitter, entry.subject, entry.message.digest)
+            action(entry.message.recipients), isBeingSent ? .allowed : .done, entry.submitter, entry.subject, entry.message.digest, person)
         // Sending it reports the end otherwise.
         if !isBeingSent { entry.report(.ended(ending)) }
         return isBeingSent ? .beingSent : .removed
